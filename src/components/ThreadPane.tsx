@@ -408,6 +408,8 @@ export function ThreadPane({
   const [actionError, setActionError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const done = new Set(completedReminderIds);
+  const repliesAvailable = caps.canSend && canReply(thread);
+  const importedLabel = repliesAvailable ? 'Imported RCS · Replies via SMS' : 'Imported RCS';
 
   // Plain DOM list (threads page in 50 at a time): the browser scrolls it on
   // the compositor with no per-frame JS. Off-screen bubbles skip layout and
@@ -460,7 +462,7 @@ export function ThreadPane({
   const handleSend = async (e: FormEvent) => {
     e.preventDefault();
     const body = replyText.trim();
-    if (!body || sending || !caps.canSend) return;
+    if (!body || sending || !repliesAvailable) return;
     setSending(true);
     setSendError(null);
     try {
@@ -535,7 +537,7 @@ export function ThreadPane({
               <span aria-hidden="true"> · </span>
               <span>
                 {thread.isRcsCapable
-                  ? (caps.rcs ? 'RCS Encrypted Chat' : 'Imported RCS · Replies via SMS')
+                  ? (caps.rcs ? 'RCS Encrypted Chat' : importedLabel)
                   : formatSenderKindLabel(thread.senderKind)}
               </span>
               <span aria-hidden="true"> · </span>
@@ -620,7 +622,7 @@ export function ThreadPane({
                   {thread.isRcsCapable
                     ? (caps.rcs
                       ? 'RCS Universal Profile (SMS fallback)'
-                      : 'SMS fallback (RCS unavailable to 3rd-party apps)')
+                      : repliesAvailable ? 'SMS fallback (RCS unavailable to 3rd-party apps)' : 'Imported RCS')
                     : `Telephony SMS · SIM ${thread.simSlot + 1}`}
                 </span>
               </p>
@@ -717,7 +719,7 @@ export function ThreadPane({
           {actionError}
         </p>
       )}
-      {caps.canSend && !canReply(thread) ? (
+      {caps.canSend && !repliesAvailable ? (
         <div className="bg-white dark:bg-slate-900 glass-chrome border-t border-slate-200 dark:border-slate-800 px-4 md:px-6 py-2.5 mb-16 md:mb-0 text-[11px] text-slate-500 dark:text-slate-400">
           {thread.displayName} is a business sender ID: it cannot receive replies.
         </div>
