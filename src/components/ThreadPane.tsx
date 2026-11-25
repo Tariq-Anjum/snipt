@@ -535,7 +535,7 @@ export function ThreadPane({
               <span aria-hidden="true"> · </span>
               <span>
                 {thread.isRcsCapable
-                  ? 'RCS Encrypted Chat'
+                  ? (caps.rcs ? 'RCS Encrypted Chat' : 'Imported RCS · Replies via SMS')
                   : formatSenderKindLabel(thread.senderKind)}
               </span>
               <span aria-hidden="true"> · </span>
@@ -618,7 +618,9 @@ export function ThreadPane({
                 Transport:{' '}
                 <span className="font-mono text-slate-900 dark:text-slate-200">
                   {thread.isRcsCapable
-                    ? 'RCS Universal Profile (SMS fallback)'
+                    ? (caps.rcs
+                      ? 'RCS Universal Profile (SMS fallback)'
+                      : 'SMS fallback (RCS unavailable to 3rd-party apps)')
                     : `Telephony SMS · SIM ${thread.simSlot + 1}`}
                 </span>
               </p>

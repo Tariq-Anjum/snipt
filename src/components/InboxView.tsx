@@ -320,6 +320,8 @@ export function InboxView({
   );
   const listRef = useRef<HTMLDivElement>(null);
   const noFilters = !searchQuery && activeFilter === 'All' && simFilter === 'all';
+  const showRcsFilter = caps.rcs || (counts?.filters.RCS ?? 0) > 0;
+  const secondaryFilters = SECONDARY_FILTERS.filter((filter) => filter !== 'RCS' || showRcsFilter);
 
   return (
     <div className="flex-1 flex min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-950 glass:bg-transparent">
@@ -361,7 +363,7 @@ export function InboxView({
               Collections
             </h2>
             <div className="space-y-0.5">
-              {SECONDARY_FILTERS.map((filter) => {
+              {secondaryFilters.map((filter) => {
                 const active = activeFilter === filter;
                 return (
                   <button
@@ -612,7 +614,7 @@ export function InboxView({
 
           {/* Mobile / Tablet Horizontal Category Selector */}
           <div className="flex lg:hidden items-center gap-1 overflow-x-auto pb-0.5">
-            {[...PRIMARY_FILTERS, ...SECONDARY_FILTERS].map((filter) => {
+            {[...PRIMARY_FILTERS, ...secondaryFilters].map((filter) => {
               const active = activeFilter === filter;
               return (
                 <button

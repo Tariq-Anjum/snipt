@@ -950,8 +950,8 @@ export default function App() {
               <p className="font-semibold">Make Snipt your SMS app</p>
               <p className="mt-1 text-slate-600 dark:text-slate-300">
                 Android lets only the default SMS app receive, send and delete messages. RCS
-                chats stay in Google Messages and end there when you switch; MMS is not supported
-                yet.
+                chats stay in Google Messages and end when you switch; MMS receive is supported
+                (MMS send is not supported yet).
               </p>
               <button
                 type="button"

@@ -1,10 +1,10 @@
 # Installing Snipt on Android (arm64)
 
-Artifact: `dist/Snipt-arm64.apk` (app.snipt.sms, versionName 1.0.0, versionCode 1, minSdk 29, arm64-v8a only, v2-signed with the owner's release key). Check the checksum against `dist/SHA256SUMS` first: `cd dist && sha256sum -c --ignore-missing SHA256SUMS`.
+Artifact: `dist/release/Snipt-arm64.apk` (app.snipt.sms, versionName 1.1.3, versionCode 5, minSdk 29, arm64-v8a only, v2-signed with the owner's release key). Check the checksum first: `(cd dist/release && sha256sum -c SHA256SUMS)`.
 
 ## Install
 Option A (USB, adb): enable Developer options and USB debugging on the phone, then
-`adb install -r dist/Snipt-arm64.apk`
+`adb install -r dist/release/Snipt-arm64.apk`
 
 Option B (copy): copy the APK to the phone (USB, Syncthing, etc.), open it in the Files app, and allow "Install unknown apps" for that file manager when Android asks (Settings > Apps > Special access > Install unknown apps). Turn it off again afterwards.
 
