@@ -9,6 +9,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Settings,
   Target,
   Trash2,
   Undo2,
@@ -34,12 +35,19 @@ import type {
 } from '../api';
 import { formatFullDateTime, formatInr, formatMoney } from '../utils/format';
 import { AddExpenseModal } from './AddExpenseModal';
+import { FinanceAccounts, type AccountSubTab } from './FinanceAccounts';
+import { BudgetHistory } from './BudgetHistory';
 import {
   TransactionDetailModal,
   type InspectableTransaction,
 } from './TransactionDetailModal';
 
 interface FinanceViewProps {
+  page: 'finance' | 'budget';
+  initialFinanceTab: 'overview' | 'cycles' | 'balances';
+  onOpenSettings: () => void;
+  onChangeMonthlyBudget: (limit: number) => void;
+  historySummary: FinanceSummary;
   summary: FinanceSummary;
   budgetStats: BudgetPlannerSummary;
   cycleConfig: PaymentCycleConfig;
@@ -65,7 +73,18 @@ interface FinanceViewProps {
   onChangeEpfBalance: (val: number) => void;
 }
 
-type FinanceSubTab = 'overview' | 'budgets' | 'goals';
+type FinanceSubTab = AccountSubTab | 'overview' | 'transactions' | 'budgets' | 'goals';
+const FINANCE_TABS = [
+  { id: 'methods', label: 'Payment methods' },
+  { id: 'cycles', label: 'Billing cycles' },
+  { id: 'balances', label: 'Balances & limits' },
+  { id: 'transactions', label: 'Transactions' },
+  { id: 'overview', label: 'Overview & analytics' },
+] as const;
+const BUDGET_TABS = [
+  { id: 'budgets', label: 'Planner' },
+  { id: 'goals', label: 'Savings goals' },
+] as const;
 type LedgerFilter =
   | 'all'
   | 'UPI'
@@ -76,6 +95,11 @@ type LedgerFilter =
   | 'credit';
 
 export function FinanceView({
+  page,
+  initialFinanceTab,
+  onOpenSettings,
+  onChangeMonthlyBudget,
+  historySummary,
   summary,
   budgetStats,
   cycleConfig,
@@ -100,7 +124,7 @@ export function FinanceView({
   epfBalance,
   onChangeEpfBalance,
 }: FinanceViewProps) {
-  const [subTab, setSubTab] = useState<FinanceSubTab>('overview');
+  const [subTab, setSubTab] = useState<FinanceSubTab>(page === 'budget' ? 'budgets' : initialFinanceTab);
   const [analyticsScope, setAnalyticsScope] = useState<'month' | 'year' | 'lifetime'>('month');
   const [filter, setFilter] = useState<LedgerFilter>('all');
   const [confirm, setConfirm] = useState<'reset' | 'limits' | null>(null);
@@ -240,32 +264,20 @@ export function FinanceView({
   };
 
   return (
-    <main className="flex-1 overflow-y-auto smooth-scroll-layer bg-slate-50 dark:bg-slate-950 glass:bg-transparent px-4 md:px-8 py-6 pb-24 md:pb-10">
+    <main className="flex-1 overflow-y-auto smooth-scroll-layer bg-slate-50 dark:bg-slate-950 glass:bg-transparent px-4 md:px-8 py-6">
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Header + Sub-nav + Add Expense CTA */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-          <div>
-            <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              Finance, Analytics &amp; Savings Goals
-            </h1>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Auto-parsed Indian UPI, Credit Card, Savings &amp; EPF tracker paired with manual cash logging and goal planning.
-            </p>
-          </div>
+          <h1 className="font-display text-2xl font-bold tracking-tight">{page === 'budget' ? 'Budget' : 'Finance'}</h1>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl">
-              {(
-                [
-                  { id: 'overview', label: 'Overview & Analytics' },
-                  { id: 'budgets', label: 'Budgets & Cycles' },
-                  { id: 'goals', label: 'Savings Goals' },
-                ] as const
-              ).map((tab) => (
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-xl">
+              {(page === 'budget' ? BUDGET_TABS : FINANCE_TABS).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setSubTab(tab.id)}
+                  aria-pressed={subTab === tab.id}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                     subTab === tab.id
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
@@ -277,6 +289,8 @@ export function FinanceView({
               ))}
             </div>
 
+            <button type="button" onClick={onOpenSettings} aria-label={page === 'budget' ? 'Budget settings' : 'Finance settings'}
+              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white/60 dark:bg-slate-900 p-2"><Settings size={16} /></button>
             <button
               type="button"
               onClick={() => setAddExpenseOpen(true)}
@@ -552,6 +566,11 @@ export function FinanceView({
               </div>
             </section>
 
+          </>
+        )}
+        {(subTab === 'methods' || subTab === 'cycles' || subTab === 'balances') && <FinanceAccounts summary={historySummary} tab={subTab} />}
+        {(subTab === 'overview' || subTab === 'transactions') && (
+          <>
             {/* Recent Expenses & Unified Ledger (Click any row for Transaction Detail Sheet!) */}
             <section className="bg-white dark:bg-slate-900 glass-panel border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden">
               <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -683,11 +702,13 @@ export function FinanceView({
         {/* ============================================================
             SUB-TAB 2: BUDGETS & PAYMENT CYCLES (All existing controls preserved!)
            ============================================================ */}
-        {subTab === 'budgets' && (
+        {(subTab === 'budgets' || subTab === 'cycles') && (
           <div className="space-y-6">
+            {subTab === 'budgets' && <BudgetHistory summary={historySummary} manual={manualTransactions}
+              period={budgetPeriod} nowMs={nowMs} limit={budgetStats.totalBudget} onChangeLimit={onChangeMonthlyBudget} />}
             <div className="flex items-center justify-between flex-wrap gap-3">
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Configure statement cycles for Indian UPI, Credit Cards, Savings Accounts, and monthly category limits.
+                {subTab === 'cycles' ? 'Set the cycle start for UPI, cards, and savings accounts.' : 'Set category limits and choose when your budget month starts.'}
               </p>
               <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-800 rounded-lg">
                 <button
@@ -715,6 +736,8 @@ export function FinanceView({
               </div>
             </div>
 
+            {subTab === 'budgets' && (
+            <>
             {/* Budget period & manual reset */}
             <section className="bg-white dark:bg-slate-900 glass-panel border border-slate-200 dark:border-slate-800 rounded-3xl p-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -796,80 +819,6 @@ export function FinanceView({
               </div>
             </section>
 
-            {/* Monthly Billing Cycle Configuration per Indian Payment Method */}
-            <section className="bg-white dark:bg-slate-900 glass-panel border border-slate-200 dark:border-slate-800 rounded-3xl p-5">
-              <div className="flex items-center justify-between gap-2 mb-4">
-                <div>
-                  <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Monthly Billing Cycle by Payment Method
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Match your Indian credit card statement date and savings/UPI monthly reset day.
-                  </p>
-                </div>
-                <Calendar className="w-4 h-4 text-slate-400" aria-hidden="true" />
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {PAYMENT_METHODS.map((method) => {
-                  const startDay = cycleConfig[method] ?? 1;
-                  const cycle = getCycleWindow(startDay, nowMs);
-                  const spent =
-                    method === 'UPI'
-                      ? summary.upiDebitTotal
-                      : method === 'Credit Card'
-                        ? summary.creditCardDebitTotal
-                        : summary.savingsDebitTotal;
-                  const pct =
-                    method === 'UPI' ? upiPct : method === 'Credit Card' ? ccPct : savingsPct;
-
-                  return (
-                    <div
-                      key={method}
-                      className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          {method}
-                        </span>
-                        <span className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                          {formatInr(spent)}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <label
-                          htmlFor={`cycle-${method}`}
-                          className="text-slate-600 dark:text-slate-400"
-                        >
-                          Cycle starts day
-                        </label>
-                        <select
-                          id={`cycle-${method}`}
-                          value={startDay}
-                          onChange={(e) =>
-                            onChangeCycleDay(method, Number.parseInt(e.target.value, 10))
-                          }
-                          className="px-2 py-1 font-mono text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
-                        >
-                          {Array.from({ length: 28 }, (_, i) => i + 1).map((day) => (
-                            <option key={day} value={day}>
-                              Day {day}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between tabular-nums">
-                        <span>Window: {cycle.label}</span>
-                        <span className="font-mono">{pct.toFixed(0)}%</span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
             {/* Built-in Category Budget Planner */}
             <section className="bg-white dark:bg-slate-900 glass-panel border border-slate-200 dark:border-slate-800 rounded-3xl p-5 space-y-5">
               <div className="flex items-center justify-between">
@@ -947,6 +896,82 @@ export function FinanceView({
                 })}
               </div>
             </section>
+            </>
+            )}
+            {subTab === 'cycles' && (
+            <section className="bg-white dark:bg-slate-900 glass-panel border border-slate-200 dark:border-slate-800 rounded-3xl p-5">
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <div>
+                  <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Monthly Billing Cycle by Payment Method
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Match your Indian credit card statement date and savings/UPI monthly reset day.
+                  </p>
+                </div>
+                <Calendar className="w-4 h-4 text-slate-400" aria-hidden="true" />
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {PAYMENT_METHODS.map((method) => {
+                  const startDay = cycleConfig[method] ?? 1;
+                  const cycle = getCycleWindow(startDay, nowMs);
+                  const spent =
+                    method === 'UPI'
+                      ? summary.upiDebitTotal
+                      : method === 'Credit Card'
+                        ? summary.creditCardDebitTotal
+                        : summary.savingsDebitTotal;
+                  const pct =
+                    method === 'UPI' ? upiPct : method === 'Credit Card' ? ccPct : savingsPct;
+
+                  return (
+                    <div
+                      key={method}
+                      className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          {method}
+                        </span>
+                        <span className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                          {formatInr(spent)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <label
+                          htmlFor={`cycle-${method}`}
+                          className="text-slate-600 dark:text-slate-400"
+                        >
+                          Cycle starts day
+                        </label>
+                        <select
+                          id={`cycle-${method}`}
+                          value={startDay}
+                          onChange={(e) =>
+                            onChangeCycleDay(method, Number.parseInt(e.target.value, 10))
+                          }
+                          className="px-2 py-1 font-mono text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                        >
+                          {Array.from({ length: 28 }, (_, i) => i + 1).map((day) => (
+                            <option key={day} value={day}>
+                              Day {day}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between tabular-nums">
+                        <span>Window: {cycle.label}</span>
+                        <span className="font-mono">{pct.toFixed(0)}%</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+            )}
           </div>
         )}
 

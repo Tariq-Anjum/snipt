@@ -1,3 +1,4 @@
+import { androidCommand, type MessagingPreferences } from '../api/messagingPreferences';
 import {
   Archive,
   ArchiveRestore,
@@ -52,6 +53,10 @@ import {
 
 interface ThreadPaneProps {
   thread: ThreadRow;
+  preferences: MessagingPreferences;
+  replyFocus: number;
+  companionReplyAvailable?: boolean;
+  companionKey?: string;
   version: number;
   nowMs: number;
   autoTranslateToEnglish: boolean;
@@ -392,6 +397,10 @@ const Bubble = memo(function Bubble({
 
 export function ThreadPane({
   thread,
+  preferences,
+  replyFocus,
+  companionReplyAvailable,
+  companionKey,
   version,
   nowMs,
   autoTranslateToEnglish,
@@ -419,8 +428,13 @@ export function ThreadPane({
   const [actionError, setActionError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const done = new Set(completedReminderIds);
-  const repliesAvailable = caps.canSend && canReply(thread);
-  const importedLabel = repliesAvailable ? 'Imported RCS · Replies via SMS' : 'Imported RCS';
+  const viaCompanion = caps.platform === 'android' && companionMode && thread.isRcsCapable && companionReplyAvailable && preferences['messaging.rcs.companion'];
+  const repliesAvailable = (caps.canSend || viaCompanion) && canReply(thread);
+  const replyInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (replyFocus && repliesAvailable) replyInput.current?.focus();
+  }, [replyFocus, repliesAvailable]);
+  const importedLabel = viaCompanion ? 'RCS Companion' : repliesAvailable ? 'Imported RCS · Replies via SMS' : 'Imported RCS';
   const effectiveName = resolvedContactName || thread.displayName;
 
   // Plain DOM list (threads page in 50 at a time): the browser scrolls it on
@@ -478,7 +492,20 @@ export function ThreadPane({
     setSending(true);
     setSendError(null);
     try {
-      const r = await queueOutgoing({ threadId: thread.threadId, body, simSlot: replySim });
+      if (viaCompanion) {
+        const result = await androidCommand<{ sent: boolean; reason?: string }>(caps.platform, 'companion_reply', {
+          conversationKey: companionKey ?? '',
+          address: thread.sender, body,
+        });
+        if (!result.sent) throw new Error(result.reason ?? 'RCS reply is unavailable for this conversation.');
+        setReplyText('');
+        onChanged();
+        return;
+      }
+      const signature = caps.defaultSmsRole && preferences['messaging.signature'].trim();
+      const r = await queueOutgoing({
+        threadId: thread.threadId, body: signature ? `${body}\n${signature}` : body, simSlot: replySim,
+      });
       setReplyText('');
       append(r.message);
       onThreadPatched(r.thread);
@@ -787,13 +814,13 @@ export function ThreadPane({
         </p>
       )}
       {caps.canSend && !repliesAvailable ? (
-        <div className="bg-white dark:bg-slate-900 glass-chrome border-t border-slate-200 dark:border-slate-800 px-4 md:px-6 py-2.5 mb-16 md:mb-0 text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="bg-white dark:bg-slate-900 glass-chrome border-t border-slate-200 dark:border-slate-800 px-4 md:px-6 py-2.5 text-[11px] text-slate-500 dark:text-slate-400">
           {effectiveName} is a business sender ID: it cannot receive replies.
         </div>
       ) : caps.canSend ? (
         <form
           onSubmit={handleSend}
-          className="bg-white dark:bg-slate-900 glass-chrome border-t border-slate-200 dark:border-slate-800 px-4 md:px-6 py-3 mb-16 md:mb-0"
+          className="bg-white dark:bg-slate-900 glass-chrome border-t border-slate-200 dark:border-slate-800 px-4 md:px-6 py-3"
         >
           <div className="flex items-center gap-2">
             {caps.simSlots > 1 && (
@@ -807,6 +834,10 @@ export function ThreadPane({
               </button>
             )}
             <input
+              ref={replyInput}
+              onKeyDown={(e) => {
+                if (caps.defaultSmsRole && !preferences['messaging.sendOnEnter'] && e.key === 'Enter') e.preventDefault();
+              }}
               type="text"
               aria-label={`Reply to ${effectiveName}`}
               value={replyText}
@@ -828,6 +859,9 @@ export function ThreadPane({
               <span className="hidden sm:inline">{sending ? 'Queuing...' : 'Send'}</span>
             </button>
           </div>
+          {caps.defaultSmsRole && preferences['messaging.charCounter'] && (
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">{replyText.length} characters</p>
+          )}
           {sendError && (
             <p role="alert" className="mt-1.5 text-[11px] text-red-700 dark:text-red-400">
               {sendError}
@@ -835,7 +869,7 @@ export function ThreadPane({
           )}
         </form>
       ) : (
-        <div className="bg-white dark:bg-slate-900 glass-chrome border-t border-slate-200 dark:border-slate-800 px-4 md:px-6 py-2.5 mb-16 md:mb-0 text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="bg-white dark:bg-slate-900 glass-chrome border-t border-slate-200 dark:border-slate-800 px-4 md:px-6 py-2.5 text-[11px] text-slate-500 dark:text-slate-400">
           Read-only here: this device shows your phone&apos;s backup. Reply from Snipt on your phone.
         </div>
       )}

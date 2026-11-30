@@ -5,10 +5,13 @@ import {
   searchContacts,
   type SavedContact,
 } from '../engine/contacts';
+import type { MessagingPreferences } from '../api/messagingPreferences';
 import { useBackLayer } from '../utils/backStack';
 
 interface NewMessageModalProps {
   isOpen: boolean;
+  initialBody: string;
+  preferences: MessagingPreferences;
   onClose: () => void;
   contacts: SavedContact[];
   contactsGranted: boolean;
@@ -26,6 +29,8 @@ interface NewMessageModalProps {
 
 export function NewMessageModal({
   isOpen,
+  initialBody,
+  preferences,
   onClose,
   contacts,
   contactsGranted,
@@ -39,7 +44,7 @@ export function NewMessageModal({
   const [selectedContact, setSelectedContact] = useState<SavedContact | null>(null);
   const [newContactName, setNewContactName] = useState('');
   const [saveNewContact, setSaveNewContact] = useState(false);
-  const [body, setBody] = useState('');
+  const [body, setBody] = useState(initialBody);
   const [simSlot, setSimSlot] = useState<0 | 1>(0);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,7 +60,7 @@ export function NewMessageModal({
 
   const activeAddress = selectedContact ? selectedContact.phone : recipientQuery.trim();
   const isCustomNumber = !selectedContact && looksLikePhoneNumber(activeAddress);
-  const canSubmit = activeAddress.length >= 4 && body.trim().length > 0 && !sending;
+  const canSubmit = (selectedContact !== null || (/^[+\d\s().-]+$/.test(activeAddress) && activeAddress.replace(/\D/g, '').length >= 4)) && body.trim().length > 0 && !sending;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -111,7 +116,7 @@ export function NewMessageModal({
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {companionMode
-                ? 'Companion Mode · SMS compose or handoff to Google Messages RCS'
+                ? 'Send a new SMS'
                 : `Default SMS · Sending via SIM ${simSlot + 1}`}
             </p>
           </div>
@@ -292,10 +297,16 @@ export function NewMessageModal({
               rows={3}
               value={body}
               onChange={(e) => setBody(e.target.value)}
+              onKeyDown={(e) => {
+                if (companionMode || !preferences['messaging.sendOnEnter'] || e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }}
               placeholder="Write your message..."
               aria-label="Message text"
               className="w-full px-3.5 py-2.5 text-sm rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 resize-none"
             />
+            {!companionMode && preferences['messaging.charCounter'] && <p className="text-xs text-slate-600 dark:text-slate-400">{body.length} characters</p>}
           </div>
 
           {error && (

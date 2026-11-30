@@ -426,3 +426,67 @@ html.dark.amoled body {
 .sheet-enter {
   animation: sheetUp 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
+
+:root[data-palette='rosewood'] {
+  --snipt-accent: #9f1239;
+  --snipt-accent-hover: #881337;
+  --snipt-bg-gradient: linear-gradient(135deg, #fae5ec, #f7d5e4, #fff4f7);
+  --snipt-bg-dark: linear-gradient(145deg, #180b12, #2d1020, #180e18);
+  --snipt-orb-a: radial-gradient(circle, #fecdd3 0%, transparent 72%);
+  --snipt-orb-b: radial-gradient(circle, #f5d0fe 0%, transparent 72%);
+}
+
+:root[data-palette='lagoon'] {
+  --snipt-accent: #155e75;
+  --snipt-accent-hover: #164e63;
+  --snipt-bg-gradient: linear-gradient(135deg, #e2f3f4, #c9e5ea, #ecf9f5);
+  --snipt-bg-dark: linear-gradient(145deg, #071419, #0a2833, #081c21);
+  --snipt-orb-a: radial-gradient(circle, #a5f3fc 0%, transparent 72%);
+  --snipt-orb-b: radial-gradient(circle, #99f6e4 0%, transparent 72%);
+}
+
+:root:not(.dark)[data-palette='emerald'] {
+  --snipt-accent: #047857;
+  --snipt-accent-hover: #065f46;
+}
+
+/* Readable light text on both solid and translucent surfaces. */
+:root:not(.dark) :where(.app-shell) :is(.text-slate-400, .text-slate-500) {
+  color: #475569;
+}
+
+:root.dark :where(.app-shell) .snipt-accent-text { color: #a5c8ff; }
+:root.dark[data-palette='emerald'] :where(.app-shell) .snipt-accent-text { color: #6ee7b7; }
+:root.dark[data-palette='lagoon'] :where(.app-shell) .snipt-accent-text { color: #67e8f9; }
+:root.dark[data-palette='midnight'] :where(.app-shell) .snipt-accent-text { color: #c7d2fe; }
+:root.dark[data-palette='rosewood'] :where(.app-shell) .snipt-accent-text { color: #fda4af; }
+:root.dark[data-palette='monochrome'] :where(.app-shell) .snipt-accent-text { color: #f4f4f5; }
+:root.dark[data-palette='emerald'] { --snipt-accent: #047857; }
+
+.inbox-search {
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  box-shadow: 0 5px 18px -10px #33415570;
+}
+
+.liquid-glass .inbox-search {
+  background: linear-gradient(165deg, #ffffffeb, #f8fafcbd);
+  box-shadow: inset 0 1px 0 #fff, 0 6px 20px -12px #29446a88;
+}
+
+.dark .inbox-search { border-color: #475569; background: #111827; }
+.liquid-glass.dark .inbox-search {
+  background: linear-gradient(165deg, #27334bf0, #0f172ae6);
+  box-shadow: inset 0 1px 0 #ffffff20, 0 6px 20px -12px #000;
+}
+
+.inbox-search input::-webkit-search-cancel-button { appearance: none; }
+
+@keyframes selectionSlideDown {
+  from { transform: translateY(-100%); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+.selection-enter {
+  animation: selectionSlideDown 160ms ease-out both;
+}
