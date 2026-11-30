@@ -270,6 +270,97 @@ fn trade_db(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn older_trade_id_keeps_its_message_link_when_imported_then_vaulted() {
+    let path = trade_db("legacy-import");
+    let mut s = Store::open(&path, 330).unwrap();
+    let message = sms(31, 7, BROKER, "Broker alert with an older trade format.");
+    s.ingest_batch(std::slice::from_ref(&message)).unwrap();
+    let legacy = serde_json::json!({"stockTrades": [{
+        "id": "st-legacy", "symbol": "PRIVSTOCK", "exchange": "NSE", "side": "BUY",
+        "quantity": 5, "price": 1500, "fees": 0, "timestampMs": message.timestamp_ms,
+        "source": "sms", "sourceSmsId": message.id, "sourceBody": message.body,
+        "note": "PRIVATE TRADE NOTE"
+    }]}).to_string();
+    assert_eq!(s.import_legacy_portfolio(&legacy, message.timestamp_ms).unwrap().imported, 1);
+    let expected = s.portfolio_data().unwrap().stock_trades;
+    assert_eq!(expected[0].source_sms_id, Some(message.id));
+    let key = [57; 32];
+    s.unlock_vault(&key).unwrap();
+    assert!(!s.set_vaulted(&[7], true, &key).unwrap().database_cleanup_failed);
+    assert!(s.portfolio_data().unwrap().stock_trades.is_empty());
+    assert_eq!(s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades, expected);
+    let late_import = legacy.replace("st-legacy", "st-second");
+    s.import_legacy_portfolio(&late_import, message.timestamp_ms).unwrap();
+    s.import_legacy_portfolio(&late_import, message.timestamp_ms).unwrap();
+    assert!(s.portfolio_data().unwrap().stock_trades.is_empty());
+    assert_eq!(s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades.len(), 2);
+    for file in [&path, &path.with_extension("sqlite-wal")] {
+        let bytes = std::fs::read(file).unwrap();
+        for secret in ["PRIVSTOCK", "PRIVATE TRADE NOTE", message.body.as_str()] {
+            assert!(!bytes.windows(secret.len()).any(|part| part == secret.as_bytes()));
+        }
+    }
+    drop(s);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn older_trade_import_matches_raw_sms_when_the_saved_message_id_is_stale() {
+    let mut s = Store::open_in_memory(330).unwrap();
+    let message = sms(3, 7, BROKER, "Broker alert with an older trade format.");
+    s.ingest_batch(std::slice::from_ref(&message)).unwrap();
+    let legacy = serde_json::json!({"stockTrades": [{
+        "id": "st-legacy", "symbol": "PRIVSTOCK", "exchange": "NSE", "side": "BUY",
+        "quantity": 5, "price": 1500, "fees": 0, "timestampMs": message.timestamp_ms,
+        "source": "sms", "sourceSmsId": 999, "sourceBody": message.body,
+        "sender": BROKER, "note": "PRIVATE TRADE NOTE"
+    }]}).to_string();
+    assert_eq!(s.import_legacy_portfolio(&legacy, message.timestamp_ms).unwrap().imported, 1);
+    let data = s.portfolio_data().unwrap();
+    let trade = data.stock_trades.iter().find(|trade| trade.id == "st-legacy").unwrap();
+    assert_eq!(trade.source_sms_id, Some(message.id));
+}
+
+#[test]
+fn upgrade_repairs_an_imported_trade_whose_message_is_already_encrypted() {
+    let path = trade_db("legacy-repair");
+    let key = [57; 32];
+    let mut s = Store::open(&path, 330).unwrap();
+    s.ingest_batch(&[sms(1, 1, BROKER, TRADE)]).unwrap();
+    s.unlock_vault(&key).unwrap();
+    s.set_vaulted(&[1], true, &key).unwrap();
+    s.connection().execute_batch(
+        "INSERT INTO stock_trades (id, symbol, exchange, side, quantity, price_per_share,
+            charges, broker, timestamp_ms, source, note)
+         VALUES ('st-legacy', 'PRIVSTOCK', 'NSE', 'BUY', 5, 1500,
+            0, 'Zerodha', 1795336200001, 'manual', 'PRIVATE TRADE NOTE'),
+            ('trd-user-entry', 'MANUAL', 'NSE', 'BUY', 1, 100,
+            0, 'Manual', 1795336200001, 'manual', NULL);
+         PRAGMA user_version = 15;",
+    ).unwrap();
+    drop(s);
+
+    let mut s = Store::open(&path, 330).unwrap();
+    assert!(s.vault_migration_pending().unwrap());
+    assert_eq!(s.portfolio_data().unwrap().stock_trades[0].id, "trd-user-entry");
+    assert_eq!(s.portfolio_data().unwrap().stock_trades.len(), 1);
+    s.unlock_vault(&key).unwrap();
+    assert!(!s.vault_migration_pending().unwrap());
+    assert_eq!(s.portfolio_data().unwrap().stock_trades.len(), 1);
+    let trades = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
+    assert_eq!(trades.len(), 3);
+    let repaired = trades.iter().find(|trade| trade.id == "st-legacy").unwrap();
+    assert_eq!(repaired.source_sms_id, Some(1));
+    assert_eq!(repaired.note.as_deref(), Some("PRIVATE TRADE NOTE"));
+    for file in [&path, &path.with_extension("sqlite-wal")] {
+        let bytes = std::fs::read(file).unwrap();
+        assert!(!bytes.windows(b"PRIVATE TRADE NOTE".len()).any(|part| part == b"PRIVATE TRADE NOTE"));
+    }
+    drop(s);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn vault_encrypts_the_full_trade_on_move_and_locked_delivery() {
     let path = trade_db("vault");
     let mut s = Store::open(&path, 330).unwrap();

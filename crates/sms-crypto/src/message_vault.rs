@@ -149,6 +149,8 @@ pub struct VaultRecord {
     pub thread_id: i64,
     pub drop_box: bool,
     pub ciphertext: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_trade_ciphertext: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

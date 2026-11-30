@@ -37,6 +37,7 @@ const MIGRATIONS: &[Step] = &[
         "ALTER TABLE messages ADD COLUMN vault_trades TEXT;",
         crate::vault::seal_legacy_trades,
     ),
+    Step::SqlThen("SELECT 1;", crate::legacy_trades::migrate),
 ];
 
 /// Re-analyzes every message with the current rules (inbox tab, OTP, accounts) and rebuilds the

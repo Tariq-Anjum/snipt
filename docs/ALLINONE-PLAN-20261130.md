@@ -74,6 +74,8 @@ while default), `messaging.sms.deliveryReports`, `messaging.mms.autoDownload`, `
 - Opening the vault decrypts in memory. Moving a conversation out after unlock restores the stored text and search index. The first unlock after upgrading also encrypts older vault conversations. Until then, older vault messages stay hidden and the screen shows the migration notice.
 - A backup contains the sealed vault records and wrapped keys under the backup passphrase. Restore preserves the ciphertext and original authenticated IDs, including when local IDs change. Reading those records still requires the original Snipt installation and Vault key. Re-authenticating to reset destroys that key and the local vault records.
 - Android and Google Messages can keep their own copies. The vault screen links to the default SMS app so the user can open the conversation and delete those copies.
+- Snipt removes legacy portfolio copies from WebView localStorage on a best-effort basis. Android's WebView manages compaction of its storage files, so app code cannot guarantee erasure of older bytes from those files.
+- The first vault unlock after upgrading checks old portfolio rows against already encrypted messages. Until that check, possible matches stay out of the portfolio. Confirmed matches are encrypted and the database is compacted after the repair.
 - The vault suppresses message contents in Snipt notifications and clears existing notifications and widget previews after a move. Search supports an optional offset so select-all can page through every match.
 
 ## Slices
