@@ -7,7 +7,7 @@
  * Deterministic: fixed nowMs, and crypto.getRandomValues is replaced by a seeded
  * generator only while the backup fixture is created (test passphrase constant).
  */
-import { labelledInbox } from './eval-inbox';
+import { heldOutInbox, labelledInbox } from './eval-inbox';
 import { computeStockPortfolio, createSeedStockTrades, DEFAULT_LTP_MAP, parseStockSms } from "../src/engine/stocks";
 import { inboxTab } from '../src/engine/inboxTab';
 import { createHash } from 'node:crypto';
@@ -181,6 +181,20 @@ const hazardInputs: RawSms[] = [
   makeSms('ab-xyz12-g', 'Govt notice: due date is 5/Dec/2026'),
   makeSms('AB XYZ12-T', 'Payment due by 12 Jan'),
   makeSms('INDIGO-RCS', 'PNR no. ab12cd34 confirmed'),
+  // account masks need account context; references, Aadhaar masks and quantities are not accounts
+  makeSms('JD-HDFCBK-S', 'Rs 500 debited. Ref XX987654321'),
+  makeSms('JD-HDFCBK-S', 'Rs 200 debited from a/c XX1234 on 3 Nov. Ref No XXXX5678'),
+  makeSms('JD-HDFCBK-S', 'Aadhaar XXXX XXXX 1234 linked. Rs 100 debited towards fee'),
+  makeSms('JD-HDFCBK-S', 'Rs 100 spent on 2 x 500 pack at STORE ending 7 Nov'),
+  makeSms('JD-HDFCBK-S', 'Rs 100 debited. HDFC Bank Debit Card ending 4417 at MART'),
+  makeSms('JD-HDFCBK-S', 'Rs 80 debited from xx3628 via UPI Ref 631000000002'),
+  // OTP phrasings: code first, bare "code is", "(OTP) for"
+  makeSms('AD-PAYTMB-T', 'Use 482913 to log in to your Paytm account. Do not share with anyone.'),
+  makeSms('AX-UBER-T', 'Your Uber code is 3391. Never share this code with anyone, even drivers.'),
+  makeSms('AX-UBER-T', 'Your coupon code is 3391. Apply it at checkout.'),
+  makeSms('VK-SBICRD-S', 'Your One Time Password (OTP) for transaction of Rs 1,200 at Amazon is 662314. Do not share.'),
+  makeSms('VM-PHONPE-T', 'Your PhonePe verification PIN is 5531. Valid for 5 minutes.'),
+  makeSms('JD-FLIPKT-T', 'Flipkart: Use 4 digit code 9087 to verify your delivery. Share only with delivery agent.'),
   // case-folding and Unicode lowercase
   makeSms('VM-HDFCBK-T', 'İSTANBUL ŞALE FREE OFFER Click NOW!!!'),
   makeSms('VM-HDFCBK', 'ΣΊΣΥΦΟΣ lottery WINNER claim prize'),
@@ -455,6 +469,15 @@ try {
 
 console.log(`gen-fixtures: wrote fixtures (seed=${seed.length}, analyze=${analyzeInputs.length}, cycles=${cycleCases.length})`);
 
+// Held-out rows are reported by scripts/eval-inbox.ts and never forced to pass; the fixture records the
+// TypeScript prediction so the Rust engine must agree with it (parity), right or wrong.
+write(ENGINE_FX, 'inbox_tabs_heldout.json', heldOutInbox().map(({ sms }) => {
+  const { senderKind, classification, transaction, otp } = new SmsEngine().analyzeMessage(sms);
+  const tab = inboxTab({ ...sms, senderKind, classification, financeParsed: transaction,
+    isSavedContact: sms.isKnownContact, hasOtp: otp !== null });
+  return { sms, tab, analysis: { senderKind, classification, transaction, otp } };
+}));
+
 write(ENGINE_FX, 'inbox_tabs.json', labelledInbox().map(({ sms, tab }) => {
   const { senderKind, classification, transaction, otp } = new SmsEngine().analyzeMessage(sms);
   const actual = inboxTab({ ...sms, senderKind, classification, financeParsed: transaction,
@@ -464,8 +487,26 @@ write(ENGINE_FX, 'inbox_tabs.json', labelledInbox().map(({ sms, tab }) => {
 }));
 
 const sampleTrades = createSeedStockTrades(NOW_MS);
+// One sale that spans an old (long-term) lot and a recent (short-term) lot, with fees.
+const dayMs = 86_400_000;
+const spanTrade = (id: string, side: 'BUY' | 'SELL', quantity: number, price: number, fees: number, ageDays: number) => ({
+  id, symbol: 'SPAN', exchange: 'NSE' as const, side, quantity, price, fees,
+  timestampMs: NOW_MS - ageDays * dayMs, source: 'manual' as const,
+});
+const spanningTrades = [
+  spanTrade('sp-1', 'BUY', 10, 100, 10, 400),
+  spanTrade('sp-2', 'BUY', 10, 120, 10, 30),
+  spanTrade('sp-3', 'SELL', 20, 150, 20, 0),
+  { ...spanTrade('sp-4', 'BUY', 5, 50, 0, 10), symbol: 'HID', hidden: true },
+];
 const tradeSms = [
   'NSE trade executed: BOUGHT 3 shares of HDFCBANK at INR 1450.50 via Upstox.',
+  'Your order to BUY 10 shares of INFY @ 1845.00 on NSE has been REJECTED due to insufficient funds.',
+  'Order cancelled: SELL 5 shares of TCS at Rs 3900',
+  'Reminder: you can buy 10 shares of ITC at Rs 450 with Zerodha today',
+  'You bought 5 shares in your demat at Rs 250',
+  'Buy 3 shares of RELIANCE at 2500 is pending in your account',
+  'Dividend of Rs 120.50 credited for the year to your account',
   'Your confirmation at NSE (YESBANKEQ BOUGHT 75 @ 18.9).',
   'Seg:BSECM, Scrip: HDFCBANK, Buy-Qty: 1, Price:945.05, Ledger Balance is 6546.85.',
   'Dividend of Rs. 680.00 credited to your bank A/C for RELIANCE (20 shares).',
@@ -474,6 +515,7 @@ const tradeSms = [
 write(ENGINE_FX, 'stocks.json', {
   trades: sampleTrades, prices: DEFAULT_LTP_MAP,
   portfolio: computeStockPortfolio(sampleTrades, DEFAULT_LTP_MAP),
+  spanningTrades, spanningPortfolio: computeStockPortfolio(spanningTrades, {}),
   smsCases: tradeSms.map((body, index) => ({
     body, id: index + 1, expected: parseStockSms('AX-ANGBRK-T', body, NOW_MS, index + 1),
   })),

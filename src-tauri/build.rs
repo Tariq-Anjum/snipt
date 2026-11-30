@@ -24,6 +24,7 @@ const COMMANDS: &[&str] = &[
     "set_payment_method_override",
     "portfolio_data",
     "update_portfolio_data",
+    "import_legacy_portfolio",
     "stock_portfolio",
     "budget_stats",
     "set_cycle",

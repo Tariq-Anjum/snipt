@@ -234,11 +234,19 @@ fn assert_thread_row(t: &ThreadSummary, w: &Value, ctx: &str) {
     );
 }
 
+/// The training set carries its labels; the held-out set carries the TypeScript prediction, so the Rust
+/// engine must agree with TypeScript on messages that were never tuned row by row.
 #[test]
 fn labelled_inbox_tabs_match_typescript() {
+    for file in ["inbox_tabs.json", "inbox_tabs_heldout.json"] {
+        check_inbox_tabs(file);
+    }
+}
+
+fn check_inbox_tabs(file: &str) {
     use sms_engine::inbox_tab::{InboxTabInput, inbox_tab};
     let engine = SmsEngine::new();
-    for row in load("inbox_tabs.json").as_array().unwrap() {
+    for row in load(file).as_array().unwrap() {
         let sms: RawSms = serde_json::from_value(row["sms"].clone()).unwrap();
         let a = engine.analyze(&sms);
         let tab = inbox_tab(InboxTabInput {
@@ -269,6 +277,15 @@ fn stock_parser_and_fifo_match_typescript() {
         &fixture["portfolio"],
         "portfolio",
     );
+    // A sale spanning a long-term and a short-term lot, plus a hidden trade that must not count.
+    let spanning =
+        serde_json::from_value::<Vec<stocks::StockTrade>>(fixture["spanningTrades"].clone())
+            .unwrap();
+    assert_json_close(
+        &compute_stock_portfolio(&spanning, &std::collections::BTreeMap::new()),
+        &fixture["spanningPortfolio"],
+        "spanning portfolio",
+    );
     let now = fixture["nowMs"].as_i64().unwrap();
     for row in fixture["smsCases"].as_array().unwrap() {
         let body = row["body"].as_str().unwrap();
@@ -277,5 +294,27 @@ fn stock_parser_and_fifo_match_typescript() {
             &row["expected"],
             body,
         );
+    }
+}
+
+#[test]
+fn bare_account_masks_need_account_context() {
+    use sms_engine::finance::extract_account_digits as digits;
+    for (body, want) in [
+        ("Rs 500 debited. Ref XX987654321", None),
+        ("Ref No XXXX5678 for your order", None),
+        ("Aadhaar XXXX XXXX 1234 linked", None),
+        ("Pack of 2 x 500 delivered", None),
+        ("ending 2026 offers", None),
+        ("debited from xx3628", Some("3628")),
+        ("A/c no. XXXXXXX123 debited", Some("123")),
+        ("Card no. XX1234", Some("1234")),
+        ("HDFC Bank Debit Card ending 4417", Some("4417")),
+        ("a/c *123 credited", Some("123")),
+        ("A/c ...123 credited", Some("123")),
+        ("ac x123 debited", Some("123")),
+        ("****123 debited", Some("123")),
+    ] {
+        assert_eq!(digits(body), want, "{body}");
     }
 }

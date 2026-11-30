@@ -246,6 +246,36 @@ ALTER TABLE mms_parts ADD COLUMN display_ok INTEGER NOT NULL DEFAULT 0;
 UPDATE mms_parts SET display_ok = 1 WHERE thumb IS NOT NULL;
 "#;
 
+/// Schema v11: a deleted broker SMS keeps its trade (`ON DELETE SET NULL` instead of CASCADE, so the
+/// portfolio history is not silently rewritten) and a trade parsed from an SMS can be hidden by the user.
+pub const SCHEMA_V11: &str = r#"
+CREATE TABLE stock_trades_v11 (
+    id TEXT PRIMARY KEY NOT NULL,
+    symbol TEXT NOT NULL,
+    company_name TEXT,
+    exchange TEXT NOT NULL,
+    side TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    price_per_share REAL NOT NULL,
+    gross_value REAL GENERATED ALWAYS AS (CASE side WHEN 'DIVIDEND' THEN price_per_share ELSE quantity * price_per_share END) VIRTUAL,
+    charges REAL NOT NULL,
+    broker TEXT,
+    timestamp_ms INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    source_sms_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+    raw_sms TEXT,
+    note TEXT,
+    hidden INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO stock_trades_v11 (id, symbol, company_name, exchange, side, quantity, price_per_share,
+    charges, broker, timestamp_ms, source, source_sms_id, raw_sms, note)
+    SELECT id, symbol, company_name, exchange, side, quantity, price_per_share,
+        charges, broker, timestamp_ms, source, source_sms_id, raw_sms, note FROM stock_trades;
+DROP TABLE stock_trades;
+ALTER TABLE stock_trades_v11 RENAME TO stock_trades;
+CREATE INDEX stock_trades_sms ON stock_trades(source_sms_id);
+"#;
+
 pub const SCHEMA_V10: &str = r#"
 CREATE TABLE stock_trades (
     id TEXT PRIMARY KEY NOT NULL,

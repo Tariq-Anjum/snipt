@@ -1,5 +1,7 @@
 import { paymentMethods } from '../engine/paymentMethods';
-import { devPortfolio, restoreDevPortfolio, setDevPaymentOverride, updateDevPortfolio } from './devPortfolio';
+import {
+  devPortfolio, importDevLegacyPortfolio, restoreDevPortfolio, setDevPaymentOverride, updateDevPortfolio,
+} from './devPortfolio';
 import { computeStockPortfolio } from '../engine/stocks';
 // DEV-ONLY adapter: implements the Tauri command surface in memory on top of the
 // TypeScript engine so the UI can be checked in a plain browser (`npm run dev`).
@@ -147,7 +149,7 @@ function counts(slot: 'all' | 0 | 1): InboxCounts {
       tabs[latestInboxTab(thread)] += 1;
     }
     for (const p of thread.messages) {
-      if (p.otp && (slot === 'all' || slot === p.sms.simSlot)) {
+      if (p.otp && !p.sms.isOutgoing && (slot === 'all' || slot === p.sms.simSlot)) {
         latestOtpTs = Math.max(latestOtpTs ?? p.sms.timestampMs, p.sms.timestampMs);
       }
     }
@@ -327,6 +329,8 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
     case 'update_portfolio_data':
       updateDevPortfolio(a.change);
       return null;
+    case 'import_legacy_portfolio':
+      return importDevLegacyPortfolio(a.json);
     case 'stock_portfolio': {
       const { stockTrades, stockLtp } = devPortfolio(state.messages);
       return computeStockPortfolio(stockTrades,
@@ -481,7 +485,7 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
     }
     case 'backup_restore': {
       const p = await restoreEncryptedBackup(a.content, a.passphrase);
-      if (p.portfolio) restoreDevPortfolio(p.portfolio);
+      const portfolioReport = p.portfolio ? restoreDevPortfolio(p.portfolio) : null;
       state = {
         messages: p.messages,
         archivedThreadIds: p.archivedThreadIds ?? [],
@@ -494,6 +498,7 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
         archivedThreads: state.archivedThreadIds.length,
         blockedSenders: state.blockedSenders.length,
         remappedMessages: 0,
+        skippedPortfolio: portfolioReport?.skipped ?? 0,
       };
     }
     case 'capabilities':

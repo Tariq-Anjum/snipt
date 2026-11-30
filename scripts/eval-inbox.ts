@@ -3,13 +3,13 @@ import { defaultEngine } from '../src/engine';
 import { INBOX_TABS, inboxTab, type InboxTab } from '../src/engine/inboxTab';
 import type { RawSms } from '../src/engine/types';
 
-export function labelledInbox() {
-  const lines = readFileSync(new URL('../fixtures/inbox-sms.tsv', import.meta.url), 'utf8')
+function loadSet(name: string, minRows: number) {
+  const lines = readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8')
     .split('\n').filter(line => line && !line.startsWith('#'));
-  if (lines.length < 150 || new Set(lines).size !== lines.length) throw new Error('Invalid inbox fixture set');
+  if (lines.length < minRows || new Set(lines).size !== lines.length) throw new Error(`Invalid fixture set ${name}`);
   return lines.map((line, index) => {
     const [tab, sender, body, saved] = line.split('\t');
-    if (!INBOX_TABS.includes(tab as InboxTab) || !sender || !body) throw new Error(`Invalid row ${index + 1}`);
+    if (!INBOX_TABS.includes(tab as InboxTab) || !sender || !body) throw new Error(`Invalid row ${index + 1} in ${name}`);
     const sms: RawSms = {
       id: index + 1, threadId: index + 1, timestampMs: 1796000000000,
       sender, body, isKnownContact: saved === 'yes', isOutgoing: false, simSlot: 0,
@@ -18,8 +18,13 @@ export function labelledInbox() {
   });
 }
 
-if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file://').href) {
-  const rows = labelledInbox().map(({ sms, tab }) => {
+/** Training set: gen-fixtures forces every row to pass. */
+export const labelledInbox = () => loadSet('inbox-sms.tsv', 150);
+/** Held-out set: never tuned row by row and never forced to pass; only reported. */
+export const heldOutInbox = () => loadSet('inbox-sms-heldout.tsv', 80);
+
+function evaluate(rows: ReturnType<typeof labelledInbox>) {
+  return rows.map(({ sms, tab }) => {
     const parsed = defaultEngine.analyzeMessage(sms);
     const { senderKind, classification, transaction, otp } = parsed;
     const predicted = inboxTab({ ...sms, senderKind, classification, financeParsed: transaction,
@@ -30,19 +35,26 @@ if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file://').h
       : classification.category === 'Priority' ? 'Transactions' : 'Promotion';
     return { tab, predicted, legacy, sms };
   });
+}
+
+if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file://').href) {
   const field = process.argv.includes('--legacy') ? 'legacy' : 'predicted';
   const percent = (n: number, d: number) => d ? `${(100 * n / d).toFixed(1)}%` : 'n/a';
-  console.log(`${rows.length} labelled messages (${field})`);
-  console.log('Tab\tSupport\tPrecision\tRecall');
-  for (const tab of INBOX_TABS) {
-    const actual = rows.filter(row => row.tab === tab).length;
-    const predicted = rows.filter(row => row[field] === tab).length;
-    const correct = rows.filter(row => row.tab === tab && row[field] === tab).length;
-    console.log(`${tab}\t${actual}\t${percent(correct, predicted)}\t${percent(correct, actual)}`);
-  }
-  if (process.argv.includes('--misses')) {
-    for (const { sms, tab, ...row } of rows) {
-      if (row[field] !== tab) console.log(`${tab} → ${row[field]}: ${sms.body}`);
+  for (const [label, load] of [['training', labelledInbox], ['held-out', heldOutInbox]] as const) {
+    const rows = evaluate(load());
+    const right = rows.filter(row => row.tab === row[field]).length;
+    console.log(`${label}: ${rows.length} labelled messages (${field}), accuracy ${percent(right, rows.length)} (${right}/${rows.length})`);
+    console.log('Tab\tSupport\tPrecision\tRecall');
+    for (const tab of INBOX_TABS) {
+      const actual = rows.filter(row => row.tab === tab).length;
+      const predicted = rows.filter(row => row[field] === tab).length;
+      const correct = rows.filter(row => row.tab === tab && row[field] === tab).length;
+      console.log(`${tab}\t${actual}\t${percent(correct, predicted)}\t${percent(correct, actual)}`);
+    }
+    if (process.argv.includes('--misses')) {
+      for (const { sms, tab, ...row } of rows) {
+        if (row[field] !== tab) console.log(`${tab} → ${row[field]}: ${sms.body}`);
+      }
     }
   }
 }

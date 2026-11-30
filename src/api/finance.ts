@@ -38,6 +38,14 @@ export const portfolioData = (): Promise<import('../engine/portfolioData').Portf
 export const updatePortfolioData = (change: import('../engine/portfolioData').PortfolioChange): Promise<void> =>
   call('update_portfolio_data', { change });
 
+/**
+ * One-time move of the portfolio the UI kept in localStorage into the database. `json` is a
+ * `PortfolioData`-shaped JSON text (see `collectLegacyPortfolio`). Idempotent merge: existing records win,
+ * invalid entries are skipped and counted.
+ */
+export const importLegacyPortfolio = (json: string): Promise<import('../engine/portfolioMerge').PortfolioMergeReport> =>
+  call('import_legacy_portfolio', { json });
+
 export const stockPortfolio = (): Promise<import('../engine/stocks').PortfolioSummary> =>
   call('stock_portfolio');
 

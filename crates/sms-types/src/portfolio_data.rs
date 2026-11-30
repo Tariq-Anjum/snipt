@@ -58,6 +58,16 @@ pub struct PortfolioData {
     pub payment_method_overrides: BTreeMap<String, crate::payment_methods::PaymentMethodOverride>,
 }
 
+/// Outcome of a portfolio merge (restore or legacy import).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PortfolioMergeReport {
+    /// Records written; records that already existed are not counted.
+    pub imported: usize,
+    /// Records dropped because they failed validation.
+    pub skipped: usize,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PortfolioChange {
@@ -66,6 +76,11 @@ pub enum PortfolioChange {
     },
     DeleteTrade {
         id: String,
+    },
+    /// Hides (or shows again) a trade the SMS parser created; ingest keeps it hidden.
+    HideTrade {
+        id: String,
+        hidden: bool,
     },
     SetPrice {
         symbol: String,

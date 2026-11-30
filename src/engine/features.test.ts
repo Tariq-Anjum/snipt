@@ -158,8 +158,11 @@ describe('Indian Stock Market parser & FIFO portfolio engine', () => {
     assert.equal(summary.totalDividends, 600);
     assert.ok(summary.totalRealizedPnl > 0);
     assert.ok(summary.ltcgGains > 0);
-    // LTCG is below ₹1.25L exemption and STCG is 0 here because 10 of 12 shares were LTCG (>= 50%)
-    assert.equal(summary.estimatedTax, 0);
+    // The sale spans two lots: 10 shares are long-term (gain 5,910, below the ₹1.25L exemption) and the
+    // other 2 are short-term (gain 582 after their share of the fees), taxed at 20%.
+    assert.equal(summary.ltcgGains, 5910);
+    assert.equal(summary.stcgGains, 582);
+    assert.equal(Math.round(summary.estimatedTax * 100) / 100, 116.4);
   });
 });
 

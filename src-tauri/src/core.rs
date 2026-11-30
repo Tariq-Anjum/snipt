@@ -284,6 +284,9 @@ pub struct RestoreReport {
     /// Incoming messages kept under a new id (their id was taken by a
     /// different local message).
     pub remapped_messages: usize,
+    /// Portfolio records in the backup that were invalid and left out.
+    #[serde(default)]
+    pub skipped_portfolio: usize,
 }
 
 /// Platform capabilities for the UI. The Linux build is a read-only backup
@@ -989,6 +992,17 @@ impl Core {
         Ok(self.store.update_portfolio_data(change, now_ms())?)
     }
 
+    /// One-time import of the portfolio the web UI kept in localStorage; idempotent merge.
+    pub fn import_legacy_portfolio(
+        &mut self,
+        json: &str,
+    ) -> CmdResult<sms_types::portfolio_data::PortfolioMergeReport> {
+        if json.len() > MAX_BACKUP_BYTES {
+            return Err(CmdError::invalid("legacy portfolio too large"));
+        }
+        Ok(self.store.import_legacy_portfolio(json, now_ms())?)
+    }
+
     pub fn stock_portfolio(&self) -> CmdResult<sms_engine::stocks::PortfolioSummary> {
         let data = self.store.portfolio_data()?;
         let prices = data
@@ -1188,6 +1202,7 @@ impl Core {
             archived_threads: o.archived_threads,
             blocked_senders: o.blocked_senders,
             remapped_messages: o.remapped_messages,
+            skipped_portfolio: o.skipped_portfolio,
         })
     }
 

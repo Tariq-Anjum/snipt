@@ -93,7 +93,13 @@ pub fn filter_threads<'a>(
             }
             if let InboxFilter::Tab(tab) = filter {
                 use crate::inbox_tab::{InboxTabInput, inbox_tab};
-                let p = &t.latest_message;
+                // The newest incoming message decides the tab; the user's own replies never move a thread.
+                let p = t
+                    .messages
+                    .iter()
+                    .rev()
+                    .find(|m| !m.sms.is_outgoing)
+                    .unwrap_or(&t.latest_message);
                 if t.is_blocked
                     || tab == InboxTab::Vault
                     || (tab != InboxTab::All

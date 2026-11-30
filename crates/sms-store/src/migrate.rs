@@ -21,19 +21,21 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql("SELECT 1;"),
     Step::Sql(schema::SCHEMA_V7),
     Step::Sql("SELECT 1;"),
-    Step::SqlThen(
+    // v9 and v10 only add structure; v11 runs the single re-analysis and trade backfill for all of them.
+    Step::Sql(
         "ALTER TABLE threads ADD COLUMN inbox_tab TEXT NOT NULL DEFAULT 'Promotion';
          CREATE INDEX idx_threads_inbox_tab ON threads(inbox_tab, sim_slot, latest_ts DESC);",
-        repair_v9,
     ),
-    Step::SqlThen(schema::SCHEMA_V10, repair_v10),
+    Step::Sql(schema::SCHEMA_V10),
+    Step::SqlThen(schema::SCHEMA_V11, repair_v11),
 ];
 
-fn repair_v9(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    crate::reanalyze::reanalyze_all(tx).map(|_| ())
-}
-
-fn repair_v10(tx: &Transaction<'_>) -> Result<(), StoreError> {
+/// Re-analyzes every message with the current rules (inbox tab, OTP, accounts) and rebuilds the
+/// SMS-derived trades: earlier parsers kept rejected or marketing "buy" alerts. Trades are keyed by
+/// message id and symbol, so the rebuild is deterministic; manual trades are untouched.
+fn repair_v11(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute("DELETE FROM stock_trades WHERE source_sms_id IS NOT NULL", [])?;
+    crate::reanalyze::reanalyze_all(tx)?;
     crate::portfolio::backfill_stocks(tx)
 }
 

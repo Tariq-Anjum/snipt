@@ -39,4 +39,7 @@ pub struct StockTrade {
     pub source: TradeSource,
     pub source_sms_id: Option<i64>,
     pub source_body: Option<String>,
+    /// An SMS-derived trade the user removed from the portfolio; ingest keeps it hidden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }

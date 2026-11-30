@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-legacy-portfolio"
+description = "Enables the import_legacy_portfolio command without any pre-configured scope."
+commands.allow = ["import_legacy_portfolio"]
+
+[[permission]]
+identifier = "deny-import-legacy-portfolio"
+description = "Denies the import_legacy_portfolio command without any pre-configured scope."
+commands.deny = ["import_legacy_portfolio"]

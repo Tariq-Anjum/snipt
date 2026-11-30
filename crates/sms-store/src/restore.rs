@@ -65,6 +65,9 @@ pub struct RestoreOutcome {
     pub remapped_threads: usize,
     pub archived_threads: usize,
     pub blocked_senders: usize,
+    /// Portfolio records dropped because they were invalid (messages are still restored).
+    #[serde(default)]
+    pub skipped_portfolio: usize,
 }
 
 fn validate(input: &RestoreInput<'_>) -> Result<()> {
@@ -359,7 +362,8 @@ impl Store {
         }
         if let Some(portfolio) = portfolio {
             msg_map.retain(|id, _| !ambiguous.contains(id));
-            crate::portfolio::merge_portfolio(&tx, portfolio, &msg_map)?;
+            out.skipped_portfolio =
+                crate::portfolio::merge_portfolio(&tx, portfolio, &msg_map, false)?.skipped;
         }
         out.ingest.threads_touched = touched.len();
         tx.commit()?;

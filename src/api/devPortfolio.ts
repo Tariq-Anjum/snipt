@@ -3,6 +3,7 @@ import type { PaymentMethodOverride } from '../engine/paymentMethods';
 import type { RawSms } from '../engine/types';
 import { parseStockSms } from '../engine/stocks';
 import type { PortfolioChange, PortfolioData } from '../engine/portfolioData';
+import { mergePortfolio, type PortfolioMergeReport } from '../engine/portfolioMerge';
 
 let data: PortfolioData = {
   stockTrades: [],
@@ -13,6 +14,9 @@ let data: PortfolioData = {
   epfBalance: null,
 };
 
+// SMS trades are rebuilt from the messages on every read; the ids the user hid are remembered here.
+const hiddenSmsTrades = new Set<string>();
+
 export function devPortfolio(messages: RawSms[]): PortfolioData {
   const parsed = messages.flatMap(sms => {
     if (sms.isOutgoing || sms.isKnownContact) return [];
@@ -22,7 +26,7 @@ export function devPortfolio(messages: RawSms[]): PortfolioData {
     if (inboxTab({ ...sms, senderKind, classification, financeParsed: transaction,
       isSavedContact: sms.isKnownContact, hasOtp: otp !== null }) !== 'Trading') return [];
     if (trade.side === 'DIVIDEND' && !/\b(?:credited|paid|received)\b/i.test(sms.body)) return [];
-    return [trade];
+    return [hiddenSmsTrades.has(trade.id) ? { ...trade, hidden: true } : trade];
   });
   return { ...data, stockTrades: [...data.stockTrades, ...parsed].sort((a, b) => a.timestampMs - b.timestampMs) };
 }
@@ -35,6 +39,10 @@ export function updateDevPortfolio(change: PortfolioChange): void {
   switch (change.kind) {
     case 'saveTrade': data.stockTrades = put(data.stockTrades, change.trade); break;
     case 'deleteTrade': data.stockTrades = data.stockTrades.filter(row => row.id !== change.id); break;
+    case 'hideTrade':
+      if (change.hidden) hiddenSmsTrades.add(change.id);
+      else hiddenSmsTrades.delete(change.id);
+      break;
     case 'setPrice':
       data.stockLtp[change.symbol.toUpperCase()] = { price: change.price, updatedAtMs: Date.now() };
       break;
@@ -53,8 +61,33 @@ export function updateDevPortfolio(change: PortfolioChange): void {
   }
 }
 
-export function restoreDevPortfolio(portfolio: PortfolioData): void {
-  data = { ...portfolio, stockTrades: portfolio.stockTrades.filter(trade => trade.sourceSmsId == null) };
+/**
+ * Merges a restored portfolio into the current one, like the native restore: records that already exist
+ * (same id) are kept, new ones are added, invalid ones are skipped and counted.
+ */
+export function restoreDevPortfolio(portfolio: PortfolioData): PortfolioMergeReport {
+  for (const trade of portfolio.stockTrades) {
+    if (trade.hidden && trade.sourceSmsId != null) hiddenSmsTrades.add(trade.id);
+  }
+  const merged = mergePortfolio(data, portfolio);
+  data = merged.data;
+  return merged.report;
+}
+
+/** One-time import of the localStorage portfolio (JSON text); existing records win, so it is idempotent. */
+export function importDevLegacyPortfolio(json: string): PortfolioMergeReport {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    throw new Error('legacy portfolio must be a JSON object');
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('legacy portfolio must be a JSON object');
+  }
+  const merged = mergePortfolio(data, parsed, { legacy: true });
+  data = merged.data;
+  return merged.report;
 }
 
 export function setDevPaymentOverride(id: string, value: PaymentMethodOverride | null): void {
