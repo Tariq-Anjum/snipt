@@ -35,7 +35,7 @@ export function useInboxTabs(sim: SimFilter, version: number, contacts: SavedCon
     if (!source || source.sim !== sim) return null;
     if (source.counts.tabs) return { ...source.counts, newestOtpMs: source.newestOtpMs };
     const saved = new Set(contacts.map((contact) => contact.normalizedPhone));
-    const tabs: InboxTabCounts['tabs'] = { All: source.rows.length };
+    const tabs = { All: source.rows.length } as NonNullable<InboxTabCounts['tabs']>;
     for (const row of source.rows) {
       const tab = rowInboxTab(row, saved.has(normalizePhone(row.sender)));
       tabs[tab] = (tabs[tab] ?? 0) + 1;
