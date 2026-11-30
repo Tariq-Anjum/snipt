@@ -68,27 +68,8 @@ import {
   upsertContact,
   type SavedContact,
 } from './engine/contacts';
-import {
-  loadEpfBalance,
-  loadManualTransactions,
-  loadSavingsGoals,
-  loadTransactionOverrides,
-  saveEpfBalance,
-  saveManualTransactions,
-  saveSavingsGoals,
-  saveTransactionOverrides,
-  type ManualTransaction,
-  type SavingsGoal,
-  type TransactionOverride,
-} from './engine/personalFinance';
-import {
-  loadLtpMap,
-  loadStockTrades,
-  parseStockSms,
-  saveLtpMap,
-  saveStockTrades,
-  type StockTrade,
-} from './engine/stocks';
+import type { ManualTransaction, SavingsGoal, TransactionOverride } from './engine/personalFinance';
+import type { StockTrade } from './engine/stocks';
 import {
   SettingsSheet,
   type OperatingMode,
@@ -110,6 +91,7 @@ import {
 } from './components/TopBar';
 import { useDebounced } from './hooks/data';
 import { useInboxTabs } from './hooks/useInboxTabs';
+import { usePortfolio } from './hooks/usePortfolio';
 import type { InboxViewFilter } from './api/inboxTabs';
 import { otpTabExpires } from './api/inboxTiming';
 import { androidCommand, type Permission, type SwipeAction } from './api/messagingPreferences';
@@ -333,16 +315,16 @@ export default function App() {
   // Contacts, Stocks, and Personal Finance local offline stores
   const [localContacts, setContacts] = useState<SavedContact[]>(() => loadContacts());
   const [localContactsGranted, setContactsGranted] = useState<boolean>(() => loadContactsPermission());
-  const [stockTrades, setStockTrades] = useState<StockTrade[]>(() => loadStockTrades());
-  const [stockLtpMap, setStockLtpMap] = useState<Record<string, number>>(() => loadLtpMap());
-  const [manualTransactions, setManualTransactions] = useState<ManualTransaction[]>(() =>
-    loadManualTransactions()
-  );
-  const [txnOverrides, setTxnOverrides] = useState<Record<string, TransactionOverride>>(() =>
-    loadTransactionOverrides()
-  );
-  const [savingsGoals, setSavingsGoals] = useState<SavingsGoal[]>(() => loadSavingsGoals());
-  const [epfBalance, setEpfBalance] = useState<number>(() => loadEpfBalance());
+  const portfolio = usePortfolio(version, setNotice);
+  const stockTrades = useMemo(() => portfolio.data.stockTrades.filter((trade) => !trade.hidden), [portfolio.data.stockTrades]);
+  const stockLtpMap = useMemo(() => Object.fromEntries(
+    Object.entries(portfolio.data.stockLtp).map(([symbol, quote]) => [symbol, quote.price])), [portfolio.data.stockLtp]);
+  const { manualTransactions, txnOverrides, savingsGoals, epfBalance } = {
+    manualTransactions: portfolio.data.manualTransactions,
+    txnOverrides: portfolio.data.txnOverrides,
+    savingsGoals: portfolio.data.savingsGoals,
+    epfBalance: portfolio.data.epfBalance ?? 0,
+  };
 
   const [finance, setFinance] = useState<FinanceSummary | null>(null);
   const [financeHistory, setFinanceHistory] = useState<FinanceSummary | null>(null);
@@ -1012,99 +994,50 @@ export default function App() {
   };
 
   const handleAddStockTrade = (trade: StockTrade) => {
-    setStockTrades((prev) => {
-      const next = [trade, ...prev];
-      saveStockTrades(next);
-      return next;
-    });
-    if (trade.price > 0) {
-      setStockLtpMap((prev) => {
-        if (prev[trade.symbol] !== undefined) return prev;
-        const next = { ...prev, [trade.symbol]: trade.price };
-        saveLtpMap(next);
-        return next;
-      });
+    void portfolio.change({ kind: 'saveTrade', trade });
+    if (trade.price > 0 && trade.side !== 'DIVIDEND' && portfolio.data.stockLtp[trade.symbol] === undefined) {
+      void portfolio.change({ kind: 'setPrice', symbol: trade.symbol, price: trade.price });
     }
     setNotice(`Recorded ${trade.side} for ${trade.symbol}.`);
   };
 
+  // A trade the SMS parser created is hidden (ingest keeps it hidden); a trade the user typed is deleted.
   const handleDeleteStockTrade = (id: string) => {
-    setStockTrades((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      saveStockTrades(next);
-      return next;
-    });
+    const trade = portfolio.data.stockTrades.find((row) => row.id === id);
+    void portfolio.change(trade?.sourceSmsId != null
+      ? { kind: 'hideTrade', id, hidden: true }
+      : { kind: 'deleteTrade', id });
   };
 
-  const handleUpdateStockLtp = (symbol: string, ltp: number) => {
-    setStockLtpMap((prev) => {
-      const next = { ...prev, [symbol]: ltp };
-      saveLtpMap(next);
-      return next;
-    });
+  const handleUpdateStockLtp = (symbol: string, price: number) =>
+    void portfolio.change({ kind: 'setPrice', symbol, price });
+
+  const handleAddManualTransaction = (transaction: ManualTransaction) => {
+    void portfolio.change({ kind: 'saveTransaction', transaction });
+    setNotice(`Added ${transaction.direction === 'Credit' ? 'income' : 'expense'}: ${transaction.note}.`);
   };
 
-  const handleAddManualTransaction = (entry: ManualTransaction) => {
-    setManualTransactions((prev) => {
-      const next = [entry, ...prev];
-      saveManualTransactions(next);
-      return next;
-    });
-    setNotice(`Added ${entry.direction === 'Credit' ? 'income' : 'expense'}: ${entry.note}.`);
-  };
+  const handleDeleteManualTransaction = (id: string) => void portfolio.change({ kind: 'deleteTransaction', id });
 
-  const handleDeleteManualTransaction = (id: string) => {
-    setManualTransactions((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      saveManualTransactions(next);
-      return next;
-    });
-  };
-
-  const handleSaveTxnOverride = (id: string, patch: TransactionOverride) => {
-    setTxnOverrides((prev) => {
-      const next = { ...prev, [id]: patch };
-      saveTransactionOverrides(next);
-      return next;
-    });
-  };
+  const handleSaveTxnOverride = (id: string, value: TransactionOverride) =>
+    void portfolio.change({ kind: 'setOverride', id, value });
 
   const handleAddGoal = (goal: SavingsGoal) => {
-    setSavingsGoals((prev) => {
-      const next = [goal, ...prev];
-      saveSavingsGoals(next);
-      return next;
-    });
+    void portfolio.change({ kind: 'saveGoal', goal });
     setNotice(`Created savings goal "${goal.nickname}".`);
   };
 
   const handleUpdateGoalSaved = (id: string, savedAmount: number) => {
-    setSavingsGoals((prev) => {
-      const next = prev.map((g) => (g.id === id ? { ...g, savedAmount } : g));
-      saveSavingsGoals(next);
-      return next;
-    });
+    const goal = portfolio.data.savingsGoals.find((row) => row.id === id);
+    if (goal) void portfolio.change({ kind: 'saveGoal', goal: { ...goal, savedAmount } });
   };
 
-  const handleDeleteGoal = (id: string) => {
-    setSavingsGoals((prev) => {
-      const next = prev.filter((g) => g.id !== id);
-      saveSavingsGoals(next);
-      return next;
-    });
-  };
+  const handleDeleteGoal = (id: string) => void portfolio.change({ kind: 'deleteGoal', id });
 
-  const handleChangeEpfBalance = (val: number) => {
-    setEpfBalance(val);
-    saveEpfBalance(val);
-  };
+  const handleChangeEpfBalance = (balance: number) => void portfolio.change({ kind: 'setEpf', balance });
 
   // Dev simulator: goes through the same ingest command as the Android receiver.
   const handleDeliverSimulatedSms = (payload: IncomingSms) => {
-    const parsedStock = parseStockSms(payload.sender, payload.body, Date.now());
-    if (parsedStock) {
-      handleAddStockTrade(parsedStock);
-    }
     ingestIncoming(payload)
       .then((r) => {
         setNowMs(Date.now());
@@ -1236,6 +1169,7 @@ export default function App() {
             {(activeTab === 'finance' || activeTab === 'budget') &&
               (finance && budget ? (
                 <FinanceView
+                  version={version}
                   key={activeTab === 'finance' ? financeSection : 'budget'}
                   page={activeTab}
                   initialFinanceTab={financeSection}

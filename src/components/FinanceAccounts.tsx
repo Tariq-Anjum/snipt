@@ -1,92 +1,16 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import type { FinanceSummary, PaymentMethod } from '../api';
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { paymentMethods, setPaymentMethodOverride } from '../api';
+import type { AccountKind, PaymentMethodDetails, PaymentMethodOverride } from '../engine/paymentMethods';
 import { formatInr } from '../utils/format';
 
-type Account = {
-  id?: string;
-  bankLabel: string;
-  accountLast4: string | null;
-  paymentMethod: PaymentMethod;
-  balance?: number | null;
-  availableCredit?: number | null;
-  creditLimit?: number | null;
-  statementDay?: number | null;
-  dueDay?: number | null;
-};
-
 export type AccountSubTab = 'methods' | 'balances' | 'cycles';
-const STORAGE_KEY = 'snipt-finance-account-settings-v1';
-type Overrides = Record<string, Pick<Account, 'statementDay' | 'dueDay' | 'creditLimit'>>;
 const card = 'rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 glass-panel p-4';
-
-function readOverrides(): Overrides {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') ?? {}; }
-  catch { return {}; }
-}
-
-function accountKey(account: Account) {
-  return account.id ?? JSON.stringify([account.bankLabel, account.accountLast4, account.paymentMethod]);
-}
-
-function paymentAccounts(summary: FinanceSummary & { paymentMethods?: Account[] }) {
-  if (Array.isArray(summary.paymentMethods)) return summary.paymentMethods;
-  const accounts = new Map<string, Account>();
-  for (const { txn, sender } of summary.transactions) {
-    const account = {
-      bankLabel: sender,
-      accountLast4: txn.accountLast4,
-      paymentMethod: txn.paymentMethod,
-    };
-    accounts.set(accountKey(account), account);
-  }
-  for (const balance of summary.accountBalances) {
-    const account = { ...balance, accountLast4: balance.accountLast4 === 'Main' ? null : balance.accountLast4 };
-    // The old summary reports the card's available credit in its balance field.
-    accounts.set(accountKey(account), account.paymentMethod === 'Credit Card'
-      ? { ...account, balance: undefined, availableCredit: account.balance } : account);
-  }
-  return [...accounts.values()];
-}
+const KIND_LABEL: Record<AccountKind, string> = {
+  account: 'Bank account', creditCard: 'Credit card', debitCard: 'Debit card', wallet: 'Wallet',
+};
 
 function AccountValue({ label, value }: { label: string; value?: string | null }) {
   return <div className="flex justify-between gap-2 text-sm"><dt className="text-slate-700 dark:text-slate-300">{label}</dt><dd className="font-semibold tabular-nums">{value ?? 'Unavailable'}</dd></div>;
-}
-
-function AccountSettings({ account, saved, onSave, tab }: {
-  account: Account;
-  saved: Overrides[string];
-  onSave: (settings: Overrides[string]) => void;
-  tab: AccountSubTab;
-}) {
-  const days = tab === 'cycles';
-  const [error, setError] = useState('');
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    const value = (name: string) => {
-      const input = fields.get(name);
-      return input ? Number(input) : null;
-    };
-    try {
-      onSave(days ? { ...saved, statementDay: value('statement'), dueDay: value('due') } : { ...saved, creditLimit: value('limit') });
-      setError('');
-    } catch {
-      setError('Could not save these settings.');
-    }
-  };
-  return <details className="mt-3">
-    <summary className="cursor-pointer text-sm font-semibold snipt-accent-text">{days ? 'Edit cycle in Finance settings' : 'Edit credit limit in Finance settings'}</summary>
-    <form onSubmit={save} className="mt-2 flex flex-wrap items-end gap-2">
-      {days ? (
-        <>
-          <NumberField label="Statement day" name="statement" min={1} max={31} value={saved?.statementDay ?? account.statementDay} />
-          <NumberField label="Payment due day" name="due" min={1} max={31} value={saved?.dueDay ?? account.dueDay} />
-        </>
-      ) : <NumberField label="Total credit limit (₹)" name="limit" min={0} step="0.01" value={saved?.creditLimit ?? account.creditLimit} />}
-      <button type="submit" className="rounded-lg px-3 py-2 text-xs font-semibold snipt-accent-bg snipt-accent-on-solid">Save</button>
-      {error && <p role="alert" className="text-xs text-red-700 dark:text-red-300">{error}</p>}
-    </form>
-  </details>;
 }
 
 function NumberField({ label, name, min, max, value, step = '1' }: {
@@ -98,54 +22,106 @@ function NumberField({ label, name, min, max, value, step = '1' }: {
   </label>;
 }
 
-function AccountPanel({ account, saved, tab, onSave }: {
-  account: Account;
-  saved: Overrides[string];
+/** A blank field clears the manual value and goes back to what the messages say. */
+const fieldValue = (fields: FormData, name: string) => {
+  const input = fields.get(name);
+  return input === null || input === '' ? null : Number(input);
+};
+
+function AccountSettings({ method, tab, onSave }: {
+  method: PaymentMethodDetails;
   tab: AccountSubTab;
-  onSave: (values: Overrides[string]) => void;
+  onSave: (values: PaymentMethodOverride) => Promise<void>;
 }) {
-  const credit = account.paymentMethod === 'Credit Card';
-  const money = (value: number | null | undefined) => value == null ? null : formatInr(value);
-  const day = (value: number | null | undefined) => value == null ? null : `Day ${value}`;
+  const days = tab === 'cycles';
+  const [error, setError] = useState('');
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    try {
+      await onSave(days
+        ? { statementDay: fieldValue(fields, 'statement'), dueDay: fieldValue(fields, 'due') }
+        : { totalCreditLimit: fieldValue(fields, 'limit'), availableCreditLimit: fieldValue(fields, 'available') });
+      setError('');
+    } catch {
+      setError('Could not save these settings.');
+    }
+  };
+  return <details className="mt-3">
+    <summary className="cursor-pointer text-sm font-semibold snipt-accent-text">{days ? 'Edit cycle in Finance settings' : 'Edit credit limit in Finance settings'}</summary>
+    <form onSubmit={(event) => void save(event)} className="mt-2 flex flex-wrap items-end gap-2">
+      {days ? (
+        <>
+          <NumberField label="Statement day" name="statement" min={1} max={31} value={method.statementDay} />
+          <NumberField label="Payment due day" name="due" min={1} max={31} value={method.dueDay} />
+        </>
+      ) : (
+        <>
+          <NumberField label="Total credit limit (₹)" name="limit" min={0} step="0.01" value={method.totalCreditLimit} />
+          <NumberField label="Available credit (₹)" name="available" min={0} step="0.01" value={method.availableCreditLimit} />
+        </>
+      )}
+      <button type="submit" className="rounded-lg px-3 py-2 text-xs font-semibold snipt-accent-bg snipt-accent-on-solid">Save</button>
+      {error && <p role="alert" className="text-xs text-red-700 dark:text-red-300">{error}</p>}
+    </form>
+  </details>;
+}
+
+function AccountPanel({ method, tab, onSave }: {
+  method: PaymentMethodDetails;
+  tab: AccountSubTab;
+  onSave: (values: PaymentMethodOverride) => Promise<void>;
+}) {
+  const credit = method.kind === 'creditCard';
+  const money = (value: number | null) => value === null ? null : formatInr(value);
+  const day = (value: number | null) => value === null ? null : `Day ${value}`;
   let values: ReactNode = null;
   if (tab === 'balances') values = credit ? (
     <>
-      <AccountValue label="Available credit" value={money(account.availableCredit)} />
-      <AccountValue label="Total credit limit" value={money(saved?.creditLimit ?? account.creditLimit)} />
+      <AccountValue label="Available credit" value={money(method.availableCreditLimit)} />
+      <AccountValue label="Total credit limit" value={money(method.totalCreditLimit)} />
     </>
-  ) : <AccountValue label="Latest balance" value={money(account.balance)} />;
+  ) : (
+    <>
+      <AccountValue label="Latest balance" value={money(method.latestBalance)} />
+      {method.balanceUpdatedAtMs !== null && <AccountValue label="As of" value={new Date(method.balanceUpdatedAtMs).toLocaleDateString('en-IN')} />}
+    </>
+  );
   if (tab === 'cycles') values = (
     <>
-      <AccountValue label="Statement" value={day(saved?.statementDay ?? account.statementDay)} />
-      <AccountValue label="Payment due" value={day(saved?.dueDay ?? account.dueDay)} />
+      <AccountValue label="Statement" value={day(method.statementDay)} />
+      <AccountValue label="Payment due" value={day(method.dueDay)} />
     </>
   );
   return <article className={card}>
-    <h3 className="font-bold">{account.bankLabel || account.paymentMethod}{account.accountLast4 ? ` · ••${account.accountLast4}` : ''}</h3>
-    <p className="text-xs font-medium text-slate-700 dark:text-slate-300">{account.paymentMethod}</p>
+    <h3 className="font-bold">{method.bank || KIND_LABEL[method.kind]}{method.lastDigits ? ` · ••${method.lastDigits}` : ''}</h3>
+    <p className="text-xs font-medium text-slate-700 dark:text-slate-300">{KIND_LABEL[method.kind]}</p>
     {values && <dl className="mt-3 space-y-2">{values}</dl>}
-    {credit && tab !== 'methods' && <AccountSettings account={account} saved={saved} onSave={onSave} tab={tab} />}
+    {credit && tab !== 'methods' && <AccountSettings method={method} tab={tab} onSave={onSave} />}
   </article>;
 }
 
-export function FinanceAccounts({ summary, tab }: { summary: FinanceSummary; tab: AccountSubTab }) {
-  const [overrides, setOverrides] = useState(readOverrides);
-  const accounts = useMemo(() => paymentAccounts(summary), [summary]);
-  const visible = tab === 'cycles' ? accounts.filter((account) => account.paymentMethod === 'Credit Card') : accounts;
+/** Payment methods, billing cycles and balances from the core's payment-method model. */
+export function FinanceAccounts({ version, tab }: { version: number; tab: AccountSubTab }) {
+  const [methods, setMethods] = useState<PaymentMethodDetails[] | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(() => paymentMethods().then((rows) => { setMethods(rows); setError(''); })
+    .catch(() => setError('Could not load your payment methods.')), []);
+  useEffect(() => { void load(); }, [load, version]);
 
-  function update(key: string, values: Overrides[string]) {
-    const next = { ...overrides, [key]: values };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    setOverrides(next);
+  if (error) return <p role="alert" className="text-sm font-medium text-red-700 dark:text-red-300">{error}</p>;
+  if (!methods) return <p className="text-sm font-medium text-slate-700 dark:text-slate-300">Loading payment methods...</p>;
+  const visible = tab === 'cycles' ? methods.filter((method) => method.kind === 'creditCard') : methods;
+
+  async function update(id: string, values: PaymentMethodOverride) {
+    await setPaymentMethodOverride(id, values);
+    await load();
   }
 
   return <section aria-label={tab === 'cycles' ? 'Card billing cycles' : 'Payment accounts'} className="grid gap-3 md:grid-cols-2">
     {visible.length === 0 && <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
       {tab === 'cycles' ? 'No credit cards found in your messages yet.' : 'No payment accounts found in your messages yet.'}
     </p>}
-    {visible.map((account) => {
-      const key = accountKey(account);
-      return <AccountPanel key={key} account={account} saved={overrides[key]} tab={tab} onSave={(values) => update(key, values)} />;
-    })}
+    {visible.map((method) => <AccountPanel key={method.id} method={method} tab={tab} onSave={(values) => update(method.id, values)} />)}
   </section>;
 }

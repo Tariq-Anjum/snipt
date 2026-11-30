@@ -43,6 +43,8 @@ import {
 } from './TransactionDetailModal';
 
 interface FinanceViewProps {
+  /** Bumped when stored messages change; payment methods are re-read then. */
+  version: number;
   page: 'finance' | 'budget';
   initialFinanceTab: 'overview' | 'cycles' | 'balances';
   onOpenSettings: () => void;
@@ -97,6 +99,7 @@ type LedgerFilter =
 export function FinanceView({
   page,
   initialFinanceTab,
+  version,
   onOpenSettings,
   onChangeMonthlyBudget,
   historySummary,
@@ -568,7 +571,7 @@ export function FinanceView({
 
           </>
         )}
-        {(subTab === 'methods' || subTab === 'cycles' || subTab === 'balances') && <FinanceAccounts summary={historySummary} tab={subTab} />}
+        {(subTab === 'methods' || subTab === 'cycles' || subTab === 'balances') && <FinanceAccounts version={version} tab={subTab} />}
         {(subTab === 'overview' || subTab === 'transactions') && (
           <>
             {/* Recent Expenses & Unified Ledger (Click any row for Transaction Detail Sheet!) */}
