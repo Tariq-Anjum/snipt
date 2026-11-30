@@ -28,6 +28,7 @@ const MIGRATIONS: &[Step] = &[
     ),
     Step::Sql(schema::SCHEMA_V10),
     Step::SqlThen(schema::SCHEMA_V11, repair_v11),
+    Step::Sql(schema::SCHEMA_V12),
 ];
 
 /// Re-analyzes every message with the current rules (inbox tab, OTP, accounts) and rebuilds the

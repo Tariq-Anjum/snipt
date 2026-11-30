@@ -257,9 +257,10 @@ pub struct ProviderRef {
 
 impl Store {
     pub fn inbox_counts(&self, sim: Option<u8>) -> Result<InboxCounts> {
+        let vault = crate::threads::NOT_VAULTED;
         let (pred, args) = match sim {
-            Some(s) => ("WHERE sim_slot = ?1", vec![i64::from(s)]),
-            None => ("", vec![]),
+            Some(s) => (format!("WHERE {vault} AND sim_slot = ?1"), vec![i64::from(s)]),
+            None => (format!("WHERE {vault}"), vec![]),
         };
         let sql = format!(
             "SELECT
@@ -895,6 +896,7 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(
             "SELECT inbox_tab, COUNT(*) FROM threads
              WHERE is_archived = 0 AND is_blocked = 0 AND (?1 IS NULL OR sim_slot = ?1)
+               AND thread_id NOT IN (SELECT thread_id FROM vault_threads)
              GROUP BY inbox_tab",
         )?;
         let groups = stmt.query_map([sim], |row| {
@@ -911,7 +913,8 @@ impl Store {
             .prepare_cached(
                 "SELECT MAX(m.ts_ms) FROM messages m JOIN threads t USING(thread_id)
              WHERE t.is_archived = 0 AND t.is_blocked = 0 AND m.otp_json IS NOT NULL
-               AND m.is_outgoing = 0 AND (?1 IS NULL OR m.sim_slot = ?1)",
+               AND m.is_outgoing = 0 AND (?1 IS NULL OR m.sim_slot = ?1)
+               AND t.thread_id NOT IN (SELECT thread_id FROM vault_threads)",
             )?
             .query_row([sim], |row| row.get(0))?;
         Ok((tabs, latest_otp_ts))

@@ -53,6 +53,8 @@ export interface MySmsBackupPayload {
   provider: CloudBackupProvider;
   messages: RawSms[];
   archivedThreadIds: number[];
+  /** Threads moved to the vault; the vault's encrypted copy is device-bound and is rebuilt from the messages. */
+  vaultThreadIds?: number[];
   blockedSenders: string[];
   completedReminderSmsIds: number[];
   cycleConfig: PaymentCycleConfig;

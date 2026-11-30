@@ -26,9 +26,19 @@ export function searchThreads(
   sim: SimFilter,
   query: string,
   limit = 100,
-  tab?: InboxTab
+  tab?: InboxTab,
+  offset = 0
 ): Promise<ThreadRow[]> {
-  return call('search', { filter, sim: simArg(sim), query, limit, tab });
+  return call('search', { filter, sim: simArg(sim), query, limit, tab, offset });
+}
+
+/** Moves conversations into the vault (hidden from every list) or back to the inbox. */
+export function setThreadsVaulted(threadIds: number[], vaulted: boolean): Promise<void> {
+  return call('set_threads_vaulted', { threadIds, vaulted });
+}
+
+export function vaultThreadIds(): Promise<number[]> {
+  return call('vault_thread_ids');
 }
 
 export function getThread(threadId: number): Promise<ThreadRow | null> {

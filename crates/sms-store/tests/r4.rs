@@ -39,6 +39,7 @@ fn restore(
         blocked_senders: &[],
         completed_reminder_ids: &[],
         settings: &[],
+        vault_thread_ids: &[],
     })
 }
 

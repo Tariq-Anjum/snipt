@@ -59,9 +59,10 @@ pub async fn search(
     sim: Option<u8>,
     query: String,
     limit: Option<usize>,
+    offset: Option<usize>,
 ) -> CmdResult<Vec<ThreadRow>> {
     state
-        .run(move |c| c.search_with_tab(&filter, tab, sim, &query, limit))
+        .run(move |c| c.search_with_tab(&filter, tab, sim, &query, limit, offset))
         .await
 }
 
@@ -147,6 +148,22 @@ pub async fn star(state: State<'_, AppState>, sms_id: i64, starred: bool) -> Cmd
 #[tauri::command]
 pub async fn archive(state: State<'_, AppState>, thread_id: i64, archived: bool) -> CmdResult<()> {
     state.run(move |c| c.archive(thread_id, archived)).await
+}
+
+#[tauri::command]
+pub async fn set_threads_vaulted(
+    state: State<'_, AppState>,
+    thread_ids: Vec<i64>,
+    vaulted: bool,
+) -> CmdResult<()> {
+    state
+        .run(move |c| c.set_threads_vaulted(&thread_ids, vaulted))
+        .await
+}
+
+#[tauri::command]
+pub async fn vault_thread_ids(state: State<'_, AppState>) -> CmdResult<Vec<i64>> {
+    state.run(|c| c.vault_thread_ids()).await
 }
 
 #[tauri::command]
@@ -600,6 +617,8 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         mark_read,
         star,
         archive,
+        set_threads_vaulted,
+        vault_thread_ids,
         block,
         delete_messages,
         get_thread,
@@ -644,6 +663,8 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         mark_read,
         star,
         archive,
+        set_threads_vaulted,
+        vault_thread_ids,
         block,
         delete_messages,
         get_thread,

@@ -280,6 +280,8 @@ pub struct ReconcileReport {
 pub struct RestoreReport {
     pub ingest: IngestReport,
     pub archived_threads: usize,
+    #[serde(default)]
+    pub vault_threads: usize,
     pub blocked_senders: usize,
     /// Incoming messages kept under a new id (their id was taken by a
     /// different local message).
@@ -634,7 +636,7 @@ impl Core {
         query: &str,
         limit: Option<usize>,
     ) -> CmdResult<Vec<ThreadRow>> {
-        self.search_with_tab(filter, None, sim, query, limit)
+        self.search_with_tab(filter, None, sim, query, limit, None)
     }
 
     pub fn search_with_tab(
@@ -644,6 +646,7 @@ impl Core {
         sim: Option<u8>,
         query: &str,
         limit: Option<usize>,
+        offset: Option<usize>,
     ) -> CmdResult<Vec<ThreadRow>> {
         check_sim(sim)?;
         if query.chars().count() > MAX_QUERY_CHARS {
@@ -651,7 +654,13 @@ impl Core {
         }
         Ok(self
             .store
-            .search(inbox_filter(filter, tab)?, sim, query, page_limit(limit))?)
+            .search_page(
+                inbox_filter(filter, tab)?,
+                sim,
+                query,
+                offset.unwrap_or(0),
+                page_limit(limit),
+            )?)
     }
 
     pub fn mark_read(&mut self, sms_id: i64) -> CmdResult<bool> {
@@ -664,6 +673,18 @@ impl Core {
 
     pub fn archive(&mut self, thread_id: i64, archived: bool) -> CmdResult<()> {
         Ok(self.store.set_archived(thread_id, archived)?)
+    }
+
+    /// Moves conversations into the vault (hidden from every list) or back to the inbox.
+    pub fn set_threads_vaulted(&mut self, thread_ids: &[i64], vaulted: bool) -> CmdResult<()> {
+        if thread_ids.len() > 10_000 {
+            return Err(CmdError::invalid("too many threads"));
+        }
+        Ok(self.store.set_vaulted(thread_ids, vaulted)?)
+    }
+
+    pub fn vault_thread_ids(&self) -> CmdResult<Vec<i64>> {
+        Ok(self.store.vault_thread_ids()?)
     }
 
     pub fn block(&mut self, sender: &str, blocked: bool) -> CmdResult<()> {
@@ -1157,6 +1178,7 @@ impl Core {
             provider: sms_crypto::CloudBackupProvider::default(),
             messages: self.store.all_messages()?,
             archived_thread_ids: ids("SELECT thread_id FROM archived_threads ORDER BY thread_id")?,
+            vault_thread_ids: self.store.vault_thread_ids()?,
             blocked_senders: self.store.blocked_senders()?,
             completed_reminder_sms_ids: ids("SELECT msg_id FROM reminders_done ORDER BY msg_id")?,
             cycle_config: self.cycle_config()?,
@@ -1203,12 +1225,14 @@ impl Core {
                 blocked_senders: &p.blocked_senders,
                 completed_reminder_ids: &p.completed_reminder_sms_ids,
                 settings: &settings,
+                vault_thread_ids: &p.vault_thread_ids,
             },
             p.portfolio.as_ref(),
         )?;
         Ok(RestoreReport {
             ingest: o.ingest,
             archived_threads: o.archived_threads,
+            vault_threads: o.vault_threads,
             blocked_senders: o.blocked_senders,
             remapped_messages: o.remapped_messages,
             skipped_portfolio: o.skipped_portfolio,

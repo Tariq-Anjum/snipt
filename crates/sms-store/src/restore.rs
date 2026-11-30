@@ -46,12 +46,15 @@ use crate::{Result, Store, StoreError};
 
 /// Decoded archive parts to merge. `settings` are `(key, json)` rows the
 /// caller already validated.
+#[derive(Default)]
 pub struct RestoreInput<'a> {
     pub messages: &'a [RawSms],
     pub archived_thread_ids: &'a [i64],
     pub blocked_senders: &'a [String],
     pub completed_reminder_ids: &'a [i64],
     pub settings: &'a [(&'a str, String)],
+    /// Threads the backup had in the vault; mapped like the archived ones.
+    pub vault_thread_ids: &'a [i64],
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -64,6 +67,8 @@ pub struct RestoreOutcome {
     /// Incoming threads stored under another thread id.
     pub remapped_threads: usize,
     pub archived_threads: usize,
+    #[serde(default)]
+    pub vault_threads: usize,
     pub blocked_senders: usize,
     /// Portfolio records dropped because they were invalid (messages are still restored).
     #[serde(default)]
@@ -89,6 +94,7 @@ fn validate(input: &RestoreInput<'_>) -> Result<()> {
     if input
         .archived_thread_ids
         .iter()
+        .chain(input.vault_thread_ids)
         .chain(input.completed_reminder_ids)
         .any(|id| !valid_id(*id))
     {
@@ -325,6 +331,13 @@ impl Store {
                     .execute([mapped])?;
                 touched.insert(*mapped);
                 out.archived_threads += 1;
+            }
+        }
+        for t in input.vault_thread_ids {
+            if let Some(mapped) = thread_map.get(t) {
+                tx.prepare_cached("INSERT OR IGNORE INTO vault_threads(thread_id) VALUES (?1)")?
+                    .execute([mapped])?;
+                out.vault_threads += 1;
             }
         }
         for s in input.blocked_senders {

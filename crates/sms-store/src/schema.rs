@@ -276,6 +276,11 @@ ALTER TABLE stock_trades_v11 RENAME TO stock_trades;
 CREATE INDEX stock_trades_sms ON stock_trades(source_sms_id);
 "#;
 
+/// Schema v12: threads the user moved to the vault. They stay in the database but are hidden from the
+/// inbox, search, counts, OTP and reminder lists until moved back (no flag on `threads`, so a new
+/// message cannot bring the thread back into view).
+pub const SCHEMA_V12: &str = "CREATE TABLE IF NOT EXISTS vault_threads (thread_id INTEGER PRIMARY KEY);";
+
 pub const SCHEMA_V10: &str = r#"
 CREATE TABLE stock_trades (
     id TEXT PRIMARY KEY NOT NULL,

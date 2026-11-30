@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-threads-vaulted"
+description = "Enables the set_threads_vaulted command without any pre-configured scope."
+commands.allow = ["set_threads_vaulted"]
+
+[[permission]]
+identifier = "deny-set-threads-vaulted"
+description = "Denies the set_threads_vaulted command without any pre-configured scope."
+commands.deny = ["set_threads_vaulted"]

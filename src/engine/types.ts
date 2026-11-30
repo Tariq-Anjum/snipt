@@ -131,6 +131,8 @@ export interface ThreadSummary {
   unreadCount: number;
   hasStarred: boolean;
   isArchived: boolean;
+  /** Moved to the vault: hidden from every list until moved back. */
+  isVaulted?: boolean;
   isBlocked: boolean;
   simSlot: 0 | 1;
   isRcsCapable: boolean;

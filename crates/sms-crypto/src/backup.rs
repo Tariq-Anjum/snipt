@@ -59,6 +59,10 @@ pub struct MySmsBackupPayload {
     pub messages: Vec<RawSms>,
     #[serde(default)]
     pub archived_thread_ids: Vec<i64>,
+    /// Threads moved to the vault. The messages are in `messages`; the vault's encrypted copy is
+    /// device-bound and is rebuilt from them after a restore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vault_thread_ids: Vec<i64>,
     #[serde(default)]
     pub blocked_senders: Vec<String>,
     #[serde(default)]

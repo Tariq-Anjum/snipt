@@ -48,6 +48,7 @@ type Args = Record<string, any>;
 let state: StoreState = {
   messages: createSeedMessages(Date.now()),
   archivedThreadIds: [],
+  vaultThreadIds: [],
   blockedSenders: [],
   completedReminderSmsIds: [],
 };
@@ -137,12 +138,13 @@ function rowFor(threadId: number): ThreadRow | null {
 }
 
 function counts(slot: 'all' | 0 | 1): InboxCounts {
-  const ts = threads().filter(t => slot === 'all' || slot === t.simSlot);
+  const visible = threads().filter(t => !t.isVaulted);
+  const ts = visible.filter(t => slot === 'all' || slot === t.simSlot);
   const live = ts.filter((t) => !t.isArchived);
   const cat = (c: string) => live.filter((t) => t.classification.category === c).length;
   const tabs = Object.fromEntries(INBOX_TABS.map(tab => [tab, 0])) as Record<InboxTab, number>;
   let latestOtpTs: number | null = null;
-  for (const thread of threads()) {
+  for (const thread of visible) {
     if (thread.isBlocked || thread.isArchived) continue;
     if (slot === 'all' || slot === thread.simSlot) {
       tabs.All += 1;
@@ -234,7 +236,7 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
     }
     case 'search':
       return ordered(filterThreads(threads(), a.tab ? { tab: a.tab } : a.filter, sim(a.sim), a.query))
-        .slice(0, a.limit ?? 100)
+        .slice(a.offset ?? 0, (a.offset ?? 0) + (a.limit ?? 100))
         .map(toRow);
     case 'mark_read':
       state = {
@@ -258,6 +260,17 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
       touch();
       return null;
     }
+    case 'set_threads_vaulted': {
+      const ids = new Set<number>(a.threadIds);
+      const rest = (state.vaultThreadIds ?? []).filter((id) => !ids.has(id));
+      const known = new Set(state.messages.map((m) => m.threadId));
+      const added = a.vaulted ? [...ids].filter((id) => known.has(id)) : [];
+      state = { ...state, vaultThreadIds: [...rest, ...added] };
+      touch();
+      return null;
+    }
+    case 'vault_thread_ids':
+      return [...(state.vaultThreadIds ?? [])].sort((x, y) => x - y);
     case 'block': {
       const key = String(a.sender).toLowerCase();
       const rest = state.blockedSenders.filter((s) => s.toLowerCase() !== key);
@@ -468,6 +481,7 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
           provider: 'device_picker',
           messages: state.messages,
           archivedThreadIds: state.archivedThreadIds,
+          vaultThreadIds: state.vaultThreadIds ?? [],
           blockedSenders: state.blockedSenders,
           completedReminderSmsIds: state.completedReminderSmsIds,
           cycleConfig: cycle,
@@ -489,6 +503,7 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
       state = {
         messages: p.messages,
         archivedThreadIds: p.archivedThreadIds ?? [],
+        vaultThreadIds: (p.vaultThreadIds ?? []).filter((id) => p.messages.some((m) => m.threadId === id)),
         blockedSenders: p.blockedSenders ?? [],
         completedReminderSmsIds: p.completedReminderSmsIds ?? [],
       };
@@ -496,6 +511,7 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
       return {
         ingest: { inserted: p.messages.length, skippedExisting: 0, threadsTouched: threads().length },
         archivedThreads: state.archivedThreadIds.length,
+        vaultThreads: state.vaultThreadIds?.length ?? 0,
         blockedSenders: state.blockedSenders.length,
         remappedMessages: 0,
         skippedPortfolio: portfolioReport?.skipped ?? 0,

@@ -38,6 +38,7 @@ fn input<'a>(
         blocked_senders: blocked,
         completed_reminder_ids: reminders,
         settings: &[],
+        vault_thread_ids: &[],
     }
 }
 

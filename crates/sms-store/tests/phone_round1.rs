@@ -249,6 +249,7 @@ fn self_restore_keeps_flags_on_the_same_rows() {
         blocked_senders: &[],
         completed_reminder_ids: &[5],
         settings: &[],
+        vault_thread_ids: &[],
     })
     .unwrap();
     let c = s.connection();

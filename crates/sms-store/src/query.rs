@@ -141,6 +141,7 @@ impl Store {
             "SELECT m.id, m.thread_id, t.display_name, m.body, m.ts_ms, m.sim_slot, m.otp_json
              FROM messages m JOIN threads t ON t.thread_id = m.thread_id
              WHERE m.otp_json IS NOT NULL AND t.is_blocked = 0 AND t.is_archived = 0
+               AND t.thread_id NOT IN (SELECT thread_id FROM vault_threads)
              ORDER BY m.ts_ms DESC, t.latest_ts DESC, t.thread_id DESC, m.ins_seq",
         )?;
         let items = stmt
@@ -172,6 +173,7 @@ impl Store {
              FROM messages m JOIN threads t ON t.thread_id = m.thread_id
              LEFT JOIN reminders_done d ON d.msg_id = m.id
              WHERE m.reminder_json IS NOT NULL AND t.is_blocked = 0
+               AND t.thread_id NOT IN (SELECT thread_id FROM vault_threads)
              ORDER BY done, m.ts_ms DESC, t.latest_ts DESC, t.thread_id DESC, m.ins_seq",
         )?;
         let items = stmt

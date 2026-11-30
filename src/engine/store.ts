@@ -23,6 +23,8 @@ import type {
 export interface StoreState {
   messages: RawSms[];
   archivedThreadIds: number[];
+  /** Threads moved to the vault (hidden from lists, search, counts, OTPs and reminders). */
+  vaultThreadIds?: number[];
   blockedSenders: string[];
   completedReminderSmsIds: number[];
 }
@@ -54,6 +56,7 @@ export function buildThreads(
   engine: SmsEngine = defaultEngine
 ): ThreadSummary[] {
   const archivedSet = new Set(state.archivedThreadIds);
+  const vaultSet = new Set(state.vaultThreadIds ?? []);
   const blockedSet = new Set(state.blockedSenders.map((s) => s.toLowerCase()));
   const byThread = new Map<number, ParsedSms[]>();
 
@@ -105,6 +108,7 @@ export function buildThreads(
       unreadCount,
       hasStarred,
       isArchived: archivedSet.has(threadId),
+      isVaulted: vaultSet.has(threadId),
       isBlocked,
       simSlot: latest.sms.simSlot,
       isRcsCapable,
@@ -134,6 +138,7 @@ export function filterThreads(
   const q = searchQuery.trim().toLowerCase();
 
   return threads.filter((thread) => {
+    if (thread.isVaulted) return false;
     if (typeof filter === 'object') {
       if (thread.isArchived || thread.isBlocked || filter.tab === 'Vault') return false;
       if (filter.tab !== 'All' && filter.tab !== latestInboxTab(thread)) return false;
@@ -333,7 +338,7 @@ export function collectOtpItems(
 ): ActiveOtpItem[] {
   const items: ActiveOtpItem[] = [];
   for (const thread of threads) {
-    if (thread.isBlocked || thread.isArchived) continue;
+    if (thread.isBlocked || thread.isArchived || thread.isVaulted) continue;
     for (const msg of thread.messages) {
       if (!msg.otp) continue;
       const expiresAtMs = msg.sms.timestampMs + msg.otp.ttlSeconds * 1000;
@@ -361,7 +366,7 @@ export function collectReminders(
   const doneSet = new Set(completedIds);
   const items: ReminderItem[] = [];
   for (const thread of threads) {
-    if (thread.isBlocked) continue;
+    if (thread.isBlocked || thread.isVaulted) continue;
     for (const msg of thread.messages) {
       if (!msg.reminder) continue;
       items.push({

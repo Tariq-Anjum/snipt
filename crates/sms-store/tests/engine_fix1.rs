@@ -69,6 +69,7 @@ fn hidden_sms_trade_leaves_the_portfolio_and_restores_hidden() {
                 blocked_senders: &[],
                 completed_reminder_ids: &[],
                 settings: &[],
+                vault_thread_ids: &[],
             },
             Some(&data),
         )
@@ -160,6 +161,7 @@ fn restore_skips_invalid_portfolio_entries_but_keeps_messages() {
                 blocked_senders: &[],
                 completed_reminder_ids: &[],
                 settings: &[],
+                vault_thread_ids: &[],
             },
             Some(&portfolio),
         )

@@ -14,6 +14,8 @@ permissions = [
   "allow-mark-read",
   "allow-star",
   "allow-archive",
+  "allow-set-threads-vaulted",
+  "allow-vault-thread-ids",
   "allow-block",
   "allow-delete-messages",
   "allow-get-thread",

@@ -53,6 +53,18 @@ impl Store {
         query: &str,
         limit: usize,
     ) -> Result<Vec<ThreadRow>> {
+        self.search_page(filter, sim, query, 0, limit)
+    }
+
+    /// Like `search`, skipping the first `offset` matches so a caller can page through every match.
+    pub fn search_page(
+        &self,
+        filter: InboxFilter,
+        sim: Option<u8>,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<ThreadRow>> {
         let tokens = search_tokens(query);
         let (pred, args) = filter_sql(filter, sim);
         let sql = format!(
@@ -64,7 +76,7 @@ impl Store {
             .map(|r| r.map_err(Into::into).and_then(|(t,)| t.finish()))
             .collect::<Result<_>>()?;
         if tokens.is_empty() {
-            let mut rows: Vec<ThreadRow> = candidates.into_iter().take(limit).collect();
+            let mut rows: Vec<ThreadRow> = candidates.into_iter().skip(offset).take(limit).collect();
             attach_previews(&self.conn, &mut rows)?;
             return Ok(rows);
         }
@@ -146,6 +158,7 @@ impl Store {
         let mut rows: Vec<ThreadRow> = candidates
             .into_iter()
             .filter(|t| matched.contains(&t.thread_id))
+            .skip(offset)
             .take(limit)
             .collect();
         attach_previews(&self.conn, &mut rows)?;

@@ -386,13 +386,17 @@ fn latest_inbox_tab(
     }))
 }
 
+/// Predicate for queries on `threads` (unaliased) that hide the vault.
+pub(crate) const NOT_VAULTED: &str = "thread_id NOT IN (SELECT thread_id FROM vault_threads)";
+
 /// SQL predicate + params for the folder/category/SIM part of filterThreads.
 pub(crate) fn filter_sql(
     filter: InboxFilter,
     sim: Option<u8>,
 ) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value as V;
-    let mut clauses: Vec<String> = Vec::new();
+    // Vaulted threads are never listed, whatever the filter.
+    let mut clauses: Vec<String> = vec![NOT_VAULTED.into()];
     let mut args: Vec<V> = Vec::new();
     match filter {
         InboxFilter::Archived => clauses.push("is_archived = 1".into()),
@@ -520,6 +524,34 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Moves threads into (`true`) or back out of (`false`) the vault. Unknown ids are ignored.
+    pub fn set_vaulted(&mut self, thread_ids: &[i64], vaulted: bool) -> Result<()> {
+        let tx = crate::write_tx(&mut self.conn)?;
+        for id in thread_ids {
+            if vaulted {
+                tx.execute(
+                    "INSERT OR IGNORE INTO vault_threads(thread_id)
+                     SELECT thread_id FROM threads WHERE thread_id = ?1",
+                    [id],
+                )?;
+            } else {
+                tx.execute("DELETE FROM vault_threads WHERE thread_id = ?1", [id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn vault_thread_ids(&self) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT thread_id FROM vault_threads ORDER BY thread_id")?;
+        let v = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
     }
 
     pub fn blocked_senders(&self) -> Result<Vec<String>> {

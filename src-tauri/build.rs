@@ -10,6 +10,8 @@ const COMMANDS: &[&str] = &[
     "mark_read",
     "star",
     "archive",
+    "set_threads_vaulted",
+    "vault_thread_ids",
     "block",
     "delete_messages",
     "get_thread",
