@@ -129,6 +129,30 @@ export type InboxFilter =
   | 'Starred'
   | 'Archived';
 
+/** Every whitespace-separated token must appear in the name, sender, protocol or the latest 60 messages. */
+function threadMatchesQuery(thread: ThreadSummary, q: string): boolean {
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const recentWindow = thread.messages.length > 60 ? thread.messages.slice(thread.messages.length - 60) : thread.messages;
+  const haystack = [
+    thread.displayName,
+    thread.sender,
+    thread.isRcsCapable ? 'rcs' : 'sms',
+    ...recentWindow.map((m) =>
+      [
+        m.sms.body,
+        m.otp?.code ?? '',
+        m.transaction?.merchantOrVpa ?? '',
+        m.transaction?.paymentMethod ?? '',
+        m.transaction?.referenceId ?? '',
+        m.reminder?.reference ?? '',
+      ].join(' ')
+    ),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return tokens.every((tok) => haystack.includes(tok));
+}
+
 export function filterThreads(
   threads: ThreadSummary[],
   filter: InboxFilter | { tab: InboxTab },
@@ -161,34 +185,7 @@ export function filterThreads(
       return false;
     }
 
-    if (q.length > 0) {
-      const tokens = q.split(/\s+/).filter(Boolean);
-      const recentWindow =
-        thread.messages.length > 60
-          ? thread.messages.slice(thread.messages.length - 60)
-          : thread.messages;
-      const haystack = [
-        thread.displayName,
-        thread.sender,
-        thread.isRcsCapable ? 'rcs' : 'sms',
-        ...recentWindow.map((m) =>
-          [
-            m.sms.body,
-            m.otp?.code ?? '',
-            m.transaction?.merchantOrVpa ?? '',
-            m.transaction?.paymentMethod ?? '',
-            m.transaction?.referenceId ?? '',
-            m.reminder?.reference ?? '',
-          ].join(' ')
-        ),
-      ]
-        .join(' ')
-        .toLowerCase();
-
-      return tokens.every((tok) => haystack.includes(tok));
-    }
-
-    return true;
+    return q.length === 0 || threadMatchesQuery(thread, q);
   });
 }
 

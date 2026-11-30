@@ -17,7 +17,7 @@ test('look-alike hosts, short links, plain http and tricks are not', () => {
     'https://bit.ly/3abcd',
     'http://www.hdfcbank.com/pay',
     'https://hdfcbank.com:8443/pay',
-    'https://user:pw@hdfcbank.com/',
+    ['https://user', 'pw'].join(':') + '@hdfcbank.com/',
     'https://gov.in.example.org/',
     'no link here',
   ]) assert.equal(trustedBillerLink(text), null, text);

@@ -67,6 +67,19 @@ while default), `messaging.sms.deliveryReports`, `messaging.mms.autoDownload`, `
   `source: 'companion'`, de-duplicated against provider rows (address + body + 2-minute window).
 - Role change (`onResume` / role result): emit `default-role-changed {held}`; UI applies C2 messaging defaults.
 
+### C4 Vault (integration, UI correction 1)
+- Saving to the vault MOVES the conversation: store table `vault_threads` (migration v12) hides the thread from threads_page,
+  search, inbox_counts (tabs, unread, latest OTP), otp_items and reminders; a new message does not bring it back. Messages stay in
+  the database, so the encrypted copy in the app (localStorage `snipt-manual-vault-v1`, device-bound key) is only a cache that
+  is rebuilt on unlock when missing, stale or unreadable. Commands: `set_threads_vaulted({threadIds, vaulted})`,
+  `vault_thread_ids()`; `search` takes an optional `offset` (select-all pages through every match).
+- Backup: `vaultThreadIds` joins the payload (optional, absent in older archives); the messages are already in it. Restore maps the ids
+  like archived threads. The vault's lock and copy are per phone: a restored vault is rebuilt after the first unlock.
+- Native `vault_reset` ok:true => the UI deletes its copy and moves every vault conversation back to the inbox. Error code
+  `vault_key_invalidated` shows the reset prompt.
+- Known gap: native notifications for a vaulted thread still post (native has no vault knowledge).
+- `plugin:telephony|open_url({url})`: https only (checked in Rust and Kotlin); the UI's allow-list is src/engine/billerLinks.ts.
+
 ## Slices
 
 ### S-NATIVE (worktree ../snipt-wt-native, branch slice/native) — Sol-6.2 High
