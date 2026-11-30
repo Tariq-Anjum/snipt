@@ -18,11 +18,13 @@ const COMMANDS: &[&str] = &[
     "open_app_notification_settings",
     "companion_reply",
     "set_notification_settings",
+    "set_messaging_prefs",
     "biometric_unlock",
     "vault_key",
     "vault_pin",
     "vault_crypt",
     "vault_lock",
+    "vault_reset",
 ];
 
 fn main() {

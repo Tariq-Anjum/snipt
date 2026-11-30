@@ -697,6 +697,15 @@ impl Core {
         input: &IncomingSms,
         provider_id: Option<i64>,
     ) -> CmdResult<IncomingResult> {
+        self.ingest_with_receipt(input, provider_id, |_, _, _| Ok(()))
+    }
+
+    pub(crate) fn ingest_with_receipt(
+        &mut self,
+        input: &IncomingSms,
+        provider_id: Option<i64>,
+        receipt: impl FnOnce(&rusqlite::Transaction<'_>, &sms_types::RawSms, bool) -> rusqlite::Result<()>,
+    ) -> CmdResult<IncomingResult> {
         if input.sender.trim().is_empty() {
             return Err(CmdError::invalid("sender"));
         }
@@ -707,7 +716,7 @@ impl Core {
         }
         let (raw, inserted) = self
             .store
-            .ingest_from_provider(input, provider_id, now_ms())?;
+            .ingest_with_receipt(input, provider_id, now_ms(), receipt)?;
         self.incoming_result(raw.id, raw.thread_id, inserted)
     }
 

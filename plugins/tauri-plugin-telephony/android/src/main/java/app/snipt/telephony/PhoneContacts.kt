@@ -4,11 +4,15 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.PhoneLookup
 import android.telephony.PhoneNumberUtils
+import android.telephony.TelephonyManager
+import androidx.core.app.Person
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
+import java.util.Locale
 import org.json.JSONObject
 
 object PhoneContacts {
@@ -40,6 +44,45 @@ object PhoneContacts {
         val number = PhoneNumberUtils.stripSeparators(address)
         return number.takeIf(PhoneNumberUtils::isGlobalPhoneNumber)
     }
+
+    fun canonicalAddress(ctx: Context, address: String): String {
+        val number = dialable(address) ?: return address.trim().lowercase(Locale.ROOT)
+        val country = ctx.getSystemService(TelephonyManager::class.java)?.networkCountryIso
+            ?.takeIf(String::isNotBlank) ?: Locale.getDefault().country
+        return PhoneNumberUtils.formatNumberToE164(number, country.uppercase(Locale.ROOT)) ?: number
+    }
+
+    fun notificationNumber(ctx: Context, person: Person, conversationName: String?): String? {
+        val uri = person.uri?.let(Uri::parse)
+        if (uri?.scheme == "tel") dialable(uri.schemeSpecificPart)?.let { return it }
+        person.name?.toString()?.let(::dialable)?.let { return it }
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+        return try {
+            if (uri?.authority == ContactsContract.AUTHORITY) {
+                val id = ctx.contentResolver.query(uri, arrayOf(ContactsContract.Contacts._ID), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                id?.let { return uniqueNumber(ctx, Phone.CONTACT_ID, it) }
+            }
+            val name = person.name?.toString()?.trim()?.takeIf(String::isNotBlank) ?: conversationName ?: return null
+            uniqueNumber(ctx, Phone.DISPLAY_NAME, name)
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun uniqueNumber(ctx: Context, column: String, value: String): String? =
+        ctx.contentResolver.query(Phone.CONTENT_URI, arrayOf(Phone.NUMBER), "$column = ?", arrayOf(value), null)
+            ?.use { rows ->
+                var number: String? = null
+                while (rows.moveToNext()) {
+                    val next = rows.getString(0)?.let(::dialable)?.let { canonicalAddress(ctx, it) } ?: continue
+                    if (number != null && number != next) return null
+                    number = next
+                }
+                number
+            }
 
     fun resolve(ctx: Context, number: String): String? {
         if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null

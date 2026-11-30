@@ -57,11 +57,13 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::open_app_notification_settings,
             commands::companion_reply,
             commands::set_notification_settings,
+            commands::set_messaging_prefs,
             commands::biometric_unlock,
             commands::vault_key,
             commands::vault_pin,
             commands::vault_crypt,
             commands::vault_lock,
+            commands::vault_reset,
         ])
         .setup(|app, api| {
             #[cfg(target_os = "android")]

@@ -46,6 +46,7 @@ object Notifier {
     const val EXTRA_NOTIF_TAG = "notifTag"
     const val EXTRA_SIM_SLOT = "simSlot"
     const val EXTRA_TITLE = "title"
+    const val EXTRA_CONVERSATION_KEY = "conversationKey"
 
     fun canPost(ctx: Context): Boolean =
         Build.VERSION.SDK_INT < 33 ||
@@ -74,8 +75,11 @@ object Notifier {
      */
     fun incoming(ctx: Context, out: JSONObject, simSlot: Int) {
         if (!out.optBoolean("notify") || !canPost(ctx)) return
-        notices(ctx, out)
-        if (!NotificationPrefs.enabled(ctx, NotificationPrefs.MESSAGING)) return
+        val posted = NotificationPrefs.enabled(ctx, NotificationPrefs.MESSAGING) && postMessage(ctx, out, simSlot)
+        notices(ctx, out, posted)
+    }
+
+    private fun postMessage(ctx: Context, out: JSONObject, simSlot: Int): Boolean {
         channels(ctx)
         val msgId = out.getLong("msgId")
         val tag = msgId.toString()
@@ -85,6 +89,11 @@ object Notifier {
         val title = out.optString("title", "")
         val body = out.optString("body", "")
         val address = out.optString("address", "")
+        val conversationKey = out.optString(EXTRA_CONVERSATION_KEY)
+        val manager = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        val channel = if (hasOtp) CHANNEL_CODES else CHANNEL_MESSAGES
+        if (!manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
 
         fun action(action: String, req: Int, mutable: Boolean = false): PendingIntent {
             val i = Intent(ctx, NotificationActionReceiver::class.java)
@@ -96,13 +105,13 @@ object Notifier {
                 .putExtra(EXTRA_NOTIF_TAG, tag)
                 .putExtra(EXTRA_SIM_SLOT, simSlot)
                 .putExtra(EXTRA_TITLE, title)
+                .putExtra(EXTRA_CONVERSATION_KEY, conversationKey)
                 .setData(actionUri(action, msgId, threadId))
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE
             return PendingIntent.getBroadcast(ctx, req, i, flags)
         }
 
-        val channel = if (hasOtp) CHANNEL_CODES else CHANNEL_MESSAGES
         val publicVersion = NotificationCompat.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_snipt_stat)
             .setContentTitle(ctx.getString(if (hasOtp) R.string.snipt_public_code else R.string.snipt_public_message))
@@ -117,6 +126,8 @@ object Notifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
+            .setGroup(group(threadId))
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setAutoCancel(true)
             .setOnlyAlertOnce(false)
 
@@ -134,11 +145,35 @@ object Notifier {
         )
         b.addAction(0, ctx.getString(R.string.snipt_action_mark_read), action(ACTION_MARK_READ, 2))
         b.addAction(0, ctx.getString(R.string.snipt_action_delete), action(ACTION_DELETE, 3))
-        try {
-            NotificationManagerCompat.from(ctx).notify(tag, notifId, b.build())
+        return try {
+            synchronized(this) {
+                manager.notify(tag, notifId, b.build())
+                updateSummary(ctx, manager, group(threadId), notifId)
+            }
+            true
         } catch (e: SecurityException) {
-            // permission revoked between the check and the post
+            false
         }
+    }
+
+    private fun group(threadId: Long) = "snipt-thread-$threadId"
+
+    private fun updateSummary(ctx: Context, manager: NotificationManager, group: String, id: Int) {
+        val children = manager.activeNotifications.count { it.notification.group == group && it.tag != group }
+        if (children < 2) {
+            manager.cancel(group, id)
+            return
+        }
+        val summary = NotificationCompat.Builder(ctx, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_snipt_stat)
+            .setContentTitle(ctx.getString(R.string.snipt_public_message))
+            .setGroup(group)
+            .setGroupSummary(true)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setSilent(true)
+        launchIntent(ctx)?.let(summary::setContentIntent)
+        manager.notify(group, id, summary.build())
     }
 
     /**
@@ -176,8 +211,8 @@ object Notifier {
         }
     }
 
-    private fun notices(ctx: Context, out: JSONObject) {
-        if (out.optBoolean("finance") && NotificationPrefs.enabled(ctx, NotificationPrefs.FINANCE)) {
+    private fun notices(ctx: Context, out: JSONObject, messagePosted: Boolean) {
+        if (!messagePosted && out.optBoolean("finance") && NotificationPrefs.enabled(ctx, NotificationPrefs.FINANCE)) {
             notice(ctx, "finance", R.string.snipt_channel_finance, R.string.snipt_finance_alert, "finance")
         }
         if (out.optBoolean("payment") && NotificationPrefs.enabled(ctx, NotificationPrefs.PAYMENT)) {
@@ -220,8 +255,12 @@ object Notifier {
             .appendPath(threadId.toString())
             .build()
 
+    @Synchronized
     fun cancel(ctx: Context, notifId: Int, tag: String?) {
-        NotificationManagerCompat.from(ctx).cancel(tag, notifId)
+        val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val group = manager.activeNotifications.firstOrNull { it.id == notifId && it.tag == tag }?.notification?.group
+        manager.cancel(tag, notifId)
+        if (group != null) updateSummary(ctx, manager, group, notifId)
     }
 
     private fun launchIntent(ctx: Context, tab: String? = null): PendingIntent? {

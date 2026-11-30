@@ -20,11 +20,13 @@ Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECU
 - `allow-open-app-notification-settings`
 - `allow-companion-reply`
 - `allow-set-notification-settings`
+- `allow-set-messaging-prefs`
 - `allow-biometric-unlock`
 - `allow-vault-key`
 - `allow-vault-pin`
 - `allow-vault-crypt`
 - `allow-vault-lock`
+- `allow-vault-reset`
 
 ## Permission Table
 
@@ -324,6 +326,32 @@ Denies the request_permissions command without any pre-configured scope.
 <tr>
 <td>
 
+`telephony:allow-set-messaging-prefs`
+
+</td>
+<td>
+
+Enables the set_messaging_prefs command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-set-messaging-prefs`
+
+</td>
+<td>
+
+Denies the set_messaging_prefs command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `telephony:allow-set-notification-settings`
 
 </td>
@@ -577,6 +605,32 @@ Enables the vault_pin command without any pre-configured scope.
 <td>
 
 Denies the vault_pin command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-vault-reset`
+
+</td>
+<td>
+
+Enables the vault_reset command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-vault-reset`
+
+</td>
+<td>
+
+Denies the vault_reset command without any pre-configured scope.
 
 </td>
 </tr>

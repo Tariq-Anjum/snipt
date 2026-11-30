@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.provider.Telephony
 import android.util.Log
+import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,6 +18,38 @@ object ProviderSync {
     private const val TAG = "SniptProvider"
     private const val PREFS = "snipt_sync"
     private const val KEY_IMPORTED = "inbox_imported_v1"
+
+    internal fun identity(vararg fields: Any): String =
+        MessageDigest.getInstance("SHA-256").digest(JSONArray(fields.toList()).toString().toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    internal fun smsFingerprint(ctx: Context, address: String, body: String, sent: Long, sub: Int): String? =
+        if (sent <= 0 || sub < 0) null
+        else identity(PhoneContacts.canonicalAddress(ctx, address), body.trim(), sent, sub)
+
+    internal fun uniqueSmsFingerprints(ctx: Context, timestamps: Set<Long>): Set<String> {
+        val sent = timestamps.filter { it > 0 }
+        if (sent.isEmpty()) return emptySet()
+        val dateSent = Telephony.Sms.DATE_SENT
+        val counts = mutableMapOf<String, Int>()
+        try {
+            ctx.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.SUBSCRIPTION_ID, dateSent),
+                "$dateSent IN (${sent.joinToString(",") { "?" }})", sent.map(Long::toString).toTypedArray(), null
+            )?.use { rows ->
+                while (rows.moveToNext()) {
+                    val address = rows.getString(0) ?: continue
+                    val sub = if (rows.isNull(2)) -1 else rows.getInt(2)
+                    val fp = smsFingerprint(ctx, address, rows.getString(1).orEmpty(), rows.getLong(3), sub) ?: continue
+                    counts[fp] = counts.getOrDefault(fp, 0) + 1
+                }
+            }
+        } catch (_: SecurityException) {
+            return emptySet()
+        }
+        return counts.filterValues { it == 1 }.keys
+    }
 
     fun writeInbox(ctx: Context, address: String, body: String, receivedMs: Long, sentMs: Long, subId: Int): Long {
         val v = ContentValues().apply {
@@ -217,8 +250,16 @@ object ProviderSync {
                 if (c.getInt(2) == Telephony.Sms.MESSAGE_TYPE_INBOX && c.getLong(3) < cutoff) inbox.put(id)
             }
         }
+        val candidates = snapshot.getJSONArray("candidates")
+        val retained = if (roleHeld(ctx)) candidates else JSONArray().apply {
+            val presentIds = (0 until present.length()).mapTo(hashSetOf()) { present.getLong(it) }
+            for (index in 0 until candidates.length()) {
+                val candidate = candidates.getJSONObject(index)
+                if (candidate.getLong("providerId") in presentIds) put(candidate)
+            }
+        }
         val r = NativeCore.reconcile(
-            JSONObject().put("candidates", snapshot.getJSONArray("candidates"))
+            JSONObject().put("candidates", retained)
                 .put("tombstones", snapshot.getJSONArray("tombstones"))
                 .put("present", present).put("read", read).put("inbox", inbox).toString()
         ) ?: return
@@ -237,10 +278,11 @@ object ProviderSync {
         for (chunk in ids.chunked(200)) {
             val sel = Telephony.Sms._ID + " IN (" + chunk.joinToString(",") + ")"
             val batch = JSONArray()
+            val sent = mutableSetOf<Long>()
             try {
                 ctx.contentResolver.query(
                     Telephony.Sms.CONTENT_URI,
-                    arrayOf(Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.SUBSCRIPTION_ID, Telephony.Sms.TYPE, Telephony.Sms.READ),
+                    arrayOf(Telephony.Sms._ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.SUBSCRIPTION_ID, Telephony.Sms.TYPE, Telephony.Sms.READ, Telephony.Sms.DATE_SENT),
                     sel, null, null
                 )
             } catch (e: Exception) {
@@ -250,13 +292,17 @@ object ProviderSync {
                     if (c.getInt(5) != Telephony.Sms.MESSAGE_TYPE_INBOX) continue
                     val address = c.getString(1) ?: continue
                     if (address.isBlank()) continue
+                    val body = c.getString(2).orEmpty()
                     val sub = if (c.isNull(4)) -1 else c.getInt(4)
+                    val timestamp = c.getLong(7)
+                    sent.add(timestamp)
                     batch.put(JSONObject().apply {
                         put("providerId", c.getLong(0))
                         put("read", c.getInt(6) != 0)
+                        put("smsFingerprint", smsFingerprint(ctx, address, body, timestamp, sub))
                         put("message", JSONObject().apply {
                             put("sender", address)
-                            put("body", c.getString(2) ?: "")
+                            put("body", body)
                             PhoneContacts.addName(ctx, address, this)
                             put("simSlot", Subs.slotForSubId(ctx, sub))
                             put("timestampMs", c.getLong(3))
@@ -265,6 +311,11 @@ object ProviderSync {
                 }
             }
             if (batch.length() > 0) {
+                val unique = uniqueSmsFingerprints(ctx, sent)
+                for (index in 0 until batch.length()) {
+                    val item = batch.getJSONObject(index)
+                    if (item.optString("smsFingerprint") !in unique) item.remove("smsFingerprint")
+                }
                 NativeCore.ingestBatch(batch.toString())?.let { inserted += JSONObject(it).optLong("inserted") }
             }
         }

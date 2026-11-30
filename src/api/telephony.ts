@@ -1,6 +1,6 @@
 import { call, isTauri } from './core';
 import type {
-  Capabilities, CompanionMessageEvent, NativeNotificationSettings, NativeVaultResult, PhoneContact,
+  Capabilities, CompanionMessageEvent, NativeMessagingPrefs, NativeNotificationSettings, NativeVaultResult, PhoneContact,
   PhonePermission, TelephonyStatus,
 } from './types';
 
@@ -246,6 +246,10 @@ export async function setNotificationSettings(
   if (onAndroid(platform)) await call('plugin:telephony|set_notification_settings', { settings });
 }
 
+export async function setMessagingPrefs(platform: Capabilities['platform'], settings: NativeMessagingPrefs): Promise<void> {
+  if (onAndroid(platform)) await call('plugin:telephony|set_messaging_prefs', { settings });
+}
+
 function vaultCommand(
   platform: Capabilities['platform'],
   command: string,
@@ -264,3 +268,8 @@ export const vaultPin = (p: Capabilities['platform'], pin: string, configure = f
 export const vaultCrypt = (p: Capabilities['platform'], value: string, decrypt = false) =>
   vaultCommand(p, 'vault_crypt', { value, decrypt });
 export const vaultLock = (p: Capabilities['platform']) => vaultCommand(p, 'vault_lock');
+/**
+ * Erases the device vault key after an explicit native confirmation dialog.
+ * On `{ok: true}` the caller must also delete the vault items it stored (they can no longer be decrypted).
+ */
+export const vaultReset = (p: Capabilities['platform']) => vaultCommand(p, 'vault_reset');
