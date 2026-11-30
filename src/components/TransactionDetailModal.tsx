@@ -28,7 +28,13 @@ export interface InspectableTransaction {
   originalSmsBody?: string;
   threadId?: number;
   isManual?: boolean;
+  /** Own-money movement: shown with a label, never counted as spend or income. */
+  kind?: 'CardPayment' | 'Transfer';
+  /** Text hidden because the Vault is locked. */
+  locked?: boolean;
 }
+
+export const TXN_KIND_LABEL = { CardPayment: 'Card payment', Transfer: 'Transfer' } as const;
 
 interface TransactionDetailModalProps {
   item: InspectableTransaction | null;
@@ -100,11 +106,17 @@ export function TransactionDetailModal({
           {/* Hero Amount Card (inspired by screenshot 6.jpg) */}
           <div className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-5">
             <p className="font-mono text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
-              {item.direction}
+              {item.kind ? TXN_KIND_LABEL[item.kind] : item.direction}
             </p>
             <p className="mt-1 font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
               {item.merchant}
             </p>
+            {item.kind && (
+              <p className="text-xs text-slate-500 dark:text-slate-400">Not counted in spend or income</p>
+            )}
+            {item.locked && (
+              <p className="text-xs text-slate-500 dark:text-slate-400">Message is in the Vault. Unlock the Vault to read it.</p>
+            )}
             <p
               className={`mt-1 font-mono text-3xl font-bold tabular-nums ${
                 item.direction === 'Debit'

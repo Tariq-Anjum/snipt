@@ -16,7 +16,7 @@ import {
   type ReminderItem,
   type WeeklyScanReport,
 } from '../api';
-import { formatCountdown, formatFullDateTime } from '../utils/format';
+import { formatCountdown, formatFullDateTime, formatMoney } from '../utils/format';
 import { CloudBackupSection, type CloudBackupSectionProps } from './CloudBackupSection';
 import { OtpCopyLabel } from './OtpCopyLabel';
 
@@ -530,6 +530,7 @@ export function RemindersView({
                       }`}
                     >
                       {item.reminder.summary}
+                      {item.reminder.amount !== undefined && ` · ${formatMoney(item.reminder.amount, 'INR')}`}
                     </p>
                     <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
                       {item.body}

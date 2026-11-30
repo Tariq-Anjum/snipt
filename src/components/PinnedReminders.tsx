@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Bell, Check, Clock, ExternalLink, X } from 'lucide-react';
 import type { ReminderItem } from '../api';
+import { formatMoney } from '../utils/format';
 import { trustedBillerLink } from '../engine/billerLinks';
 
 const SNOOZE_KEY = 'snipt-reminder-snooze-v1';
@@ -37,7 +38,9 @@ export function PinnedReminders({ reminders, enabled, nowMs, onDone, onOpen, onA
         <Bell size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold break-words">{item.reminder.summary || item.sender}</p>
-          {item.reminder.dateText && <p className="text-xs">{item.reminder.dateText}</p>}
+          {(item.reminder.amount !== undefined || item.reminder.dateText) && (
+            <p className="text-xs">{[item.reminder.amount !== undefined ? formatMoney(item.reminder.amount, 'INR') : '', item.reminder.dateText].filter(Boolean).join(' · ')}</p>
+          )}
         </div>
         <button type="button" aria-label="Dismiss reminder" title="Dismiss reminder" onClick={() => setHidden({ ...hidden, [item.smsId]: null })}><X size={17} /></button>
       </div>

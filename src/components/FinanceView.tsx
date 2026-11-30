@@ -39,6 +39,7 @@ import { FinanceAccounts, type AccountSubTab } from './FinanceAccounts';
 import { BudgetHistory } from './BudgetHistory';
 import {
   TransactionDetailModal,
+  TXN_KIND_LABEL,
   type InspectableTransaction,
 } from './TransactionDetailModal';
 
@@ -177,6 +178,8 @@ export function FinanceView({
           originalSmsBody: item.body,
           threadId: item.threadId,
           isManual: false,
+          kind: item.txn.kind,
+          locked: item.sender === 'Vault' && !item.body,
         };
       });
 
@@ -654,13 +657,15 @@ export function FinanceView({
                               )}
                             </p>
                             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {item.category} · {item.accountLabel} · {formatFullDateTime(item.timestampMs)}
+                              {item.kind ? `${TXN_KIND_LABEL[item.kind]} · ` : item.locked ? 'Locked in Vault · ' : ''}{item.category} · {item.accountLabel} · {formatFullDateTime(item.timestampMs)}
                             </p>
                           </div>
                           <div className="text-right shrink-0">
                             <p
                               className={`font-mono text-sm font-semibold tabular-nums ${
-                                item.direction === 'Debit'
+                                item.kind
+                                  ? 'text-slate-600 dark:text-slate-300'
+                                  : item.direction === 'Debit'
                                   ? 'text-red-700 dark:text-red-400'
                                   : 'text-emerald-700 dark:text-emerald-400'
                               }`}
@@ -682,7 +687,7 @@ export function FinanceView({
                             <Trash2 className="w-4 h-4" aria-hidden="true" />
                           </button>
                         ) : (
-                          item.threadId !== undefined && (
+                          item.threadId !== undefined && !item.locked && (
                             <button
                               type="button"
                               onClick={() => onOpenThread(item.threadId!)}
