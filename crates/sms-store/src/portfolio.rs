@@ -2,13 +2,15 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use sms_engine::stocks::parse_stock_sms;
 use sms_engine::{
     Analysis, SmsEngine,
     inbox_tab::{InboxTabInput, inbox_tab},
 };
 use sms_types::portfolio_data::{
-    ManualTransaction, PortfolioChange, PortfolioData, SavingsGoal, StockLtp, TransactionOverride,
+    ManualTransaction, PortfolioChange, PortfolioData, PortfolioMergeReport, SavingsGoal, StockLtp,
+    TransactionOverride,
 };
 use sms_types::stocks::{StockTrade, TradeSide, TradeSource};
 use sms_types::{InboxTab, RawSms, TxnDirection, time::is_valid_timestamp_ms};
@@ -33,7 +35,8 @@ fn symbol_valid(symbol: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'&' | b'-' | b'.' | b'_'))
 }
 
-fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -> Result<()> {
+/// Writes one trade; returns whether a row was inserted or updated.
+fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -> Result<bool> {
     if !id_valid(&trade.id)
         || !symbol_valid(&trade.symbol)
         || !is_valid_timestamp_ms(trade.timestamp_ms)
@@ -46,10 +49,11 @@ fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -> Result<()
     {
         return Err(StoreError::Invalid("invalid stock trade"));
     }
-    conn.prepare_cached(
+    // A conflict never changes `hidden`: re-ingesting an SMS the user hid keeps it hidden.
+    let changed = conn.prepare_cached(
         "INSERT INTO stock_trades(id,symbol,company_name,exchange,side,quantity,price_per_share,
-          charges,broker,timestamp_ms,source,source_sms_id,raw_sms,note)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+          charges,broker,timestamp_ms,source,source_sms_id,raw_sms,note,hidden)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?16)
          ON CONFLICT(id) DO UPDATE SET symbol=excluded.symbol,company_name=excluded.company_name,
           exchange=excluded.exchange,side=excluded.side,quantity=excluded.quantity,
           price_per_share=excluded.price_per_share,charges=excluded.charges,broker=excluded.broker,
@@ -58,8 +62,8 @@ fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -> Result<()
     )?.execute(params![trade.id, trade.symbol.to_ascii_uppercase(), trade.company_name,
         enum_str(&trade.exchange), enum_str(&trade.side), trade.quantity, trade.price, trade.fees,
         trade.broker, trade.timestamp_ms, enum_str(&trade.source), trade.source_sms_id,
-        trade.source_body, trade.note, replace])?;
-    Ok(())
+        trade.source_body, trade.note, replace, trade.hidden && trade.source_sms_id.is_some()])?;
+    Ok(changed > 0)
 }
 
 pub(crate) fn ingest_stock(conn: &Connection, sms: &RawSms, analysis: &Analysis) -> Result<()> {
@@ -108,7 +112,13 @@ pub(crate) fn backfill_stocks(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn save_price(conn: &Connection, symbol: &str, quote: &StockLtp) -> Result<()> {
+/// `insert_only` keeps an existing quote (legacy import); otherwise the newer quote wins.
+fn save_price(
+    conn: &Connection,
+    symbol: &str,
+    quote: &StockLtp,
+    insert_only: bool,
+) -> Result<bool> {
     if !symbol_valid(symbol)
         || !nonnegative(quote.price)
         || quote.price == 0.0
@@ -116,20 +126,22 @@ fn save_price(conn: &Connection, symbol: &str, quote: &StockLtp) -> Result<()> {
     {
         return Err(StoreError::Invalid("invalid stock price"));
     }
-    conn.prepare_cached(
-        "INSERT INTO stock_ltp(symbol,price,updated_at_ms) VALUES (?1,?2,?3)
+    let changed = conn
+        .prepare_cached(
+            "INSERT INTO stock_ltp(symbol,price,updated_at_ms) VALUES (?1,?2,?3)
          ON CONFLICT(symbol) DO UPDATE SET price=excluded.price,updated_at_ms=excluded.updated_at_ms
-         WHERE excluded.updated_at_ms >= stock_ltp.updated_at_ms",
-    )?
-    .execute(params![
-        symbol.to_ascii_uppercase(),
-        quote.price,
-        quote.updated_at_ms
-    ])?;
-    Ok(())
+         WHERE NOT ?4 AND excluded.updated_at_ms >= stock_ltp.updated_at_ms",
+        )?
+        .execute(params![
+            symbol.to_ascii_uppercase(),
+            quote.price,
+            quote.updated_at_ms,
+            insert_only
+        ])?;
+    Ok(changed > 0)
 }
 
-fn save_transaction(conn: &Connection, entry: &ManualTransaction, replace: bool) -> Result<()> {
+fn save_transaction(conn: &Connection, entry: &ManualTransaction, replace: bool) -> Result<bool> {
     if !id_valid(&entry.id)
         || entry.id.starts_with("sms-")
         || !nonnegative(entry.amount)
@@ -140,14 +152,14 @@ fn save_transaction(conn: &Connection, entry: &ManualTransaction, replace: bool)
     {
         return Err(StoreError::Invalid("invalid manual transaction"));
     }
-    conn.prepare_cached(
+    let changed = conn.prepare_cached(
         "INSERT INTO manual_transactions(id,direction,amount,category,note,date_iso,timestamp_ms,payment_method)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET
          direction=excluded.direction,amount=excluded.amount,category=excluded.category,note=excluded.note,
          date_iso=excluded.date_iso,timestamp_ms=excluded.timestamp_ms,payment_method=excluded.payment_method WHERE ?9",
     )?.execute(params![entry.id, enum_str(&entry.direction), entry.amount, entry.category,
         entry.note, entry.date_iso, entry.timestamp_ms, entry.payment_method, replace])?;
-    Ok(())
+    Ok(changed > 0)
 }
 
 fn save_override(
@@ -155,27 +167,28 @@ fn save_override(
     id: &str,
     value: &TransactionOverride,
     replace: bool,
-) -> Result<()> {
+) -> Result<bool> {
     if !id_valid(id) {
         return Err(StoreError::Invalid("invalid transaction id"));
     }
-    conn.prepare_cached(
-        "INSERT INTO txn_overrides(id,category,subcategory,note,flagged) VALUES (?1,?2,?3,?4,?5)
+    let changed = conn
+        .prepare_cached(
+            "INSERT INTO txn_overrides(id,category,subcategory,note,flagged) VALUES (?1,?2,?3,?4,?5)
          ON CONFLICT(id) DO UPDATE SET category=excluded.category,subcategory=excluded.subcategory,
          note=excluded.note,flagged=excluded.flagged WHERE ?6",
-    )?
-    .execute(params![
-        id,
-        value.category,
-        value.subcategory,
-        value.note,
-        value.flagged,
-        replace
-    ])?;
-    Ok(())
+        )?
+        .execute(params![
+            id,
+            value.category,
+            value.subcategory,
+            value.note,
+            value.flagged,
+            replace
+        ])?;
+    Ok(changed > 0)
 }
 
-fn save_goal(conn: &Connection, goal: &SavingsGoal, replace: bool) -> Result<()> {
+fn save_goal(conn: &Connection, goal: &SavingsGoal, replace: bool) -> Result<bool> {
     if !id_valid(&goal.id)
         || goal.title.trim().is_empty()
         || !nonnegative(goal.target_amount)
@@ -184,26 +197,27 @@ fn save_goal(conn: &Connection, goal: &SavingsGoal, replace: bool) -> Result<()>
     {
         return Err(StoreError::Invalid("invalid savings goal"));
     }
-    conn.prepare_cached(
+    let changed = conn.prepare_cached(
         "INSERT INTO savings_goals(id,title,nickname,target_amount,saved_amount,start_date,target_date)
          VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET title=excluded.title,nickname=excluded.nickname,
          target_amount=excluded.target_amount,saved_amount=excluded.saved_amount,start_date=excluded.start_date,
          target_date=excluded.target_date WHERE ?8",
     )?.execute(params![goal.id, goal.title, goal.nickname, goal.target_amount, goal.saved_amount,
         goal.start_date_iso, goal.target_date_iso, replace])?;
-    Ok(())
+    Ok(changed > 0)
 }
 
-fn save_epf(conn: &Connection, balance: f64, replace: bool) -> Result<()> {
+fn save_epf(conn: &Connection, balance: f64, replace: bool) -> Result<bool> {
     if !nonnegative(balance) {
         return Err(StoreError::Invalid("invalid EPF balance"));
     }
-    conn.prepare_cached(
-        "INSERT INTO settings(key,json) VALUES (?1,?2)
+    let changed = conn
+        .prepare_cached(
+            "INSERT INTO settings(key,json) VALUES (?1,?2)
          ON CONFLICT(key) DO UPDATE SET json=excluded.json WHERE ?3",
-    )?
-    .execute(params![EPF_KEY, balance.to_string(), replace])?;
-    Ok(())
+        )?
+        .execute(params![EPF_KEY, balance.to_string(), replace])?;
+    Ok(changed > 0)
 }
 
 fn read_rows<T: DeserializeOwned>(conn: &Connection, sql: &str) -> Result<Vec<T>> {
@@ -218,7 +232,8 @@ impl Store {
         let stock_trades = read_rows(&self.conn, "SELECT json_object(
             'id',id,'symbol',symbol,'companyName',company_name,'exchange',exchange,'side',side,
             'quantity',quantity,'price',price_per_share,'fees',charges,'timestampMs',timestamp_ms,
-            'broker',broker,'note',note,'source',source,'sourceSmsId',source_sms_id,'sourceBody',raw_sms)
+            'broker',broker,'note',note,'source',source,'sourceSmsId',source_sms_id,'sourceBody',raw_sms,
+            'hidden',json(CASE hidden WHEN 1 THEN 'true' ELSE 'false' END))
          FROM stock_trades ORDER BY timestamp_ms,rowid")?;
         let stock_ltp = read_rows::<(String, StockLtp)>(
             &self.conn,
@@ -286,15 +301,28 @@ impl Store {
                     [id],
                 )?;
             }
-            SetPrice { symbol, price } => save_price(
-                &tx,
-                symbol,
-                &StockLtp {
-                    price: *price,
-                    updated_at_ms: now_ms,
-                },
-            )?,
-            SaveTransaction { transaction } => save_transaction(&tx, transaction, true)?,
+            HideTrade { id, hidden } => {
+                // Only SMS-derived trades are hidden; manual ones are deleted instead.
+                tx.execute(
+                    "UPDATE stock_trades SET hidden = ?2
+                     WHERE id = ?1 AND (source_sms_id IS NOT NULL OR source = 'sms')",
+                    params![id, hidden],
+                )?;
+            }
+            SetPrice { symbol, price } => {
+                save_price(
+                    &tx,
+                    symbol,
+                    &StockLtp {
+                        price: *price,
+                        updated_at_ms: now_ms,
+                    },
+                    false,
+                )?;
+            }
+            SaveTransaction { transaction } => {
+                save_transaction(&tx, transaction, true)?;
+            }
             DeleteTransaction { id } => {
                 tx.execute("DELETE FROM manual_transactions WHERE id = ?1", [id])?;
                 if !id.starts_with("sms-") {
@@ -304,48 +332,78 @@ impl Store {
             SetOverride {
                 id,
                 value: Some(value),
-            } => save_override(&tx, id, value, true)?,
+            } => {
+                save_override(&tx, id, value, true)?;
+            }
             SetOverride { id, value: None } => {
                 tx.execute("DELETE FROM txn_overrides WHERE id = ?1", [id])?;
             }
-            SaveGoal { goal } => save_goal(&tx, goal, true)?,
+            SaveGoal { goal } => {
+                save_goal(&tx, goal, true)?;
+            }
             DeleteGoal { id } => {
                 tx.execute("DELETE FROM savings_goals WHERE id = ?1", [id])?;
             }
-            SetEpf { balance } => save_epf(&tx, *balance, true)?,
+            SetEpf { balance } => {
+                save_epf(&tx, *balance, true)?;
+            }
         }
         tx.commit()?;
         Ok(())
     }
 }
 
+/// Counts one merged record: a written row is imported, a record that fails validation is skipped
+/// (one bad entry never aborts a restore or an import), a database error is propagated.
+fn tally(result: Result<bool>, report: &mut PortfolioMergeReport) -> Result<()> {
+    match result {
+        Ok(true) => report.imported += 1,
+        Ok(false) => {}
+        Err(StoreError::Invalid(_)) => report.skipped += 1,
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+/// Merges portfolio records: existing rows win, so repeating a merge changes nothing.
+/// `legacy` keeps existing quotes instead of taking the newer one.
 pub(crate) fn merge_portfolio(
     conn: &Connection,
     data: &PortfolioData,
     message_ids: &HashMap<i64, i64>,
-) -> Result<()> {
+    legacy: bool,
+) -> Result<PortfolioMergeReport> {
+    let mut report = PortfolioMergeReport::default();
     for trade in &data.stock_trades {
+        let mut trade = trade.clone();
         if let Some(source) = trade.source_sms_id {
-            if let Some(mapped) = message_ids.get(&source) {
-                let mut trade = trade.clone();
-                let tag = if trade.side == TradeSide::Dividend {
-                    "div"
-                } else {
-                    "trd"
-                };
-                trade.id = format!("sms-{tag}-{mapped}-{}", trade.symbol.to_ascii_uppercase());
-                trade.source_sms_id = Some(*mapped);
-                save_trade(conn, &trade, false)?;
-            }
-        } else {
-            save_trade(conn, trade, false)?;
+            // SMS trades follow their message; a trade whose message is not restored is dropped.
+            let Some(mapped) = message_ids.get(&source) else {
+                continue;
+            };
+            let tag = if trade.side == TradeSide::Dividend {
+                "div"
+            } else {
+                "trd"
+            };
+            trade.id = format!("sms-{tag}-{mapped}-{}", trade.symbol.to_ascii_uppercase());
+            trade.source_sms_id = Some(*mapped);
+        }
+        let hidden = trade.hidden && trade.source_sms_id.is_some();
+        let id = trade.id.clone();
+        tally(save_trade(conn, &trade, false), &mut report)?;
+        if hidden {
+            conn.execute(
+                "UPDATE stock_trades SET hidden = 1 WHERE id = ?1 AND source_sms_id IS NOT NULL",
+                [&id],
+            )?;
         }
     }
     for (symbol, price) in &data.stock_ltp {
-        save_price(conn, symbol, price)?;
+        tally(save_price(conn, symbol, price, legacy), &mut report)?;
     }
     for entry in &data.manual_transactions {
-        save_transaction(conn, entry, false)?;
+        tally(save_transaction(conn, entry, false), &mut report)?;
     }
     for (id, value) in &data.txn_overrides {
         if let Some(rest) = id.strip_prefix("sms-") {
@@ -354,17 +412,133 @@ pub(crate) fn merge_portfolio(
                 .ok()
                 .and_then(|source| message_ids.get(&source))
             {
-                save_override(conn, &format!("sms-{mapped}"), value, false)?;
+                tally(
+                    save_override(conn, &format!("sms-{mapped}"), value, false),
+                    &mut report,
+                )?;
             }
         } else {
-            save_override(conn, id, value, false)?;
+            tally(save_override(conn, id, value, false), &mut report)?;
         }
     }
     for goal in &data.savings_goals {
-        save_goal(conn, goal, false)?;
+        tally(save_goal(conn, goal, false), &mut report)?;
     }
     if let Some(balance) = data.epf_balance {
-        save_epf(conn, balance, false)?;
+        tally(save_epf(conn, balance, false), &mut report)?;
     }
-    crate::payment_methods::merge_overrides(conn, &data.payment_method_overrides)
+    crate::payment_methods::merge_overrides(conn, &data.payment_method_overrides)?;
+    Ok(report)
+}
+
+fn row_exists(conn: &Connection, message_id: i64) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM messages WHERE id = ?1")?
+        .query_row([message_id], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// Reads the array at `key`, keeping entries that parse and counting the rest as skipped.
+fn lenient_list<T: DeserializeOwned>(root: &Value, key: &str, skipped: &mut usize) -> Vec<T> {
+    let Some(items) = root.get(key).and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match serde_json::from_value(item.clone()) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                *skipped += 1;
+                None
+            }
+        })
+        .collect()
+}
+
+impl Store {
+    /// One-time move of the portfolio the web UI kept in `localStorage` (stock trades, quotes,
+    /// manual transactions, overrides, goals, EPF balance) into the database. `json` has the
+    /// `PortfolioData` shape; quotes may be plain numbers. Records merge without replacing what is
+    /// already stored, invalid entries are skipped and counted, so calling it again imports nothing new.
+    /// Trades that the SMS parser produces itself (`sms-trd-`/`sms-div-`) are skipped too: ingest owns them.
+    pub fn import_legacy_portfolio(
+        &mut self,
+        json: &str,
+        now_ms: i64,
+    ) -> Result<PortfolioMergeReport> {
+        let root: Value = serde_json::from_str(json)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or(StoreError::Invalid("legacy portfolio must be a JSON object"))?;
+        let mut skipped = 0;
+        let mut data = PortfolioData {
+            stock_trades: lenient_list(&root, "stockTrades", &mut skipped),
+            manual_transactions: lenient_list(&root, "manualTransactions", &mut skipped),
+            savings_goals: lenient_list(&root, "savingsGoals", &mut skipped),
+            ..PortfolioData::default()
+        };
+        data.stock_trades.retain_mut(|trade| {
+            if trade.id.starts_with("sms-trd-") || trade.id.starts_with("sms-div-") {
+                skipped += 1;
+                return false;
+            }
+            trade.source = TradeSource::Manual;
+            trade.source_sms_id = None;
+            trade.hidden = false;
+            true
+        });
+        if let Some(quotes) = root.get("stockLtp").and_then(Value::as_object) {
+            for (symbol, quote) in quotes {
+                let price = quote.as_f64().or_else(|| quote.get("price").and_then(Value::as_f64));
+                let at = quote.get("updatedAtMs").and_then(Value::as_i64).unwrap_or(now_ms);
+                match price {
+                    Some(price) => {
+                        data.stock_ltp.insert(
+                            symbol.clone(),
+                            StockLtp {
+                                price,
+                                updated_at_ms: at,
+                            },
+                        );
+                    }
+                    None => skipped += 1,
+                }
+            }
+        }
+        if let Some(overrides) = root.get("txnOverrides").and_then(Value::as_object) {
+            for (id, value) in overrides {
+                match serde_json::from_value(value.clone()) {
+                    Ok(value) => {
+                        data.txn_overrides.insert(id.clone(), value);
+                    }
+                    Err(_) => skipped += 1,
+                }
+            }
+        }
+        data.epf_balance = root.get("epfBalance").and_then(Value::as_f64);
+        let tx = write_tx(&mut self.conn)?;
+        // Overrides of SMS transactions ("sms-<id>") keep their id when that message is stored here.
+        let mut message_ids = HashMap::new();
+        let mut unknown = Vec::new();
+        for id in data.txn_overrides.keys() {
+            let Some(rest) = id.strip_prefix("sms-") else {
+                continue;
+            };
+            match rest.parse::<i64>() {
+                Ok(message) if row_exists(&tx, message)? => {
+                    message_ids.insert(message, message);
+                }
+                _ => unknown.push(id.clone()),
+            }
+        }
+        for id in &unknown {
+            data.txn_overrides.remove(id);
+        }
+        skipped += unknown.len();
+        let mut report = merge_portfolio(&tx, &data, &message_ids, true)?;
+        tx.commit()?;
+        report.skipped += skipped;
+        Ok(report)
+    }
 }

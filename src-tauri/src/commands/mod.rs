@@ -332,6 +332,14 @@ pub async fn portfolio_data(
 }
 
 #[tauri::command]
+pub async fn import_legacy_portfolio(
+    state: State<'_, AppState>,
+    json: String,
+) -> CmdResult<sms_types::portfolio_data::PortfolioMergeReport> {
+    state.run(move |c| c.import_legacy_portfolio(&json)).await
+}
+
+#[tauri::command]
 pub async fn update_portfolio_data(
     state: State<'_, AppState>,
     change: sms_types::portfolio_data::PortfolioChange,
@@ -606,6 +614,7 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         set_payment_method_override,
         portfolio_data,
         update_portfolio_data,
+        import_legacy_portfolio,
         stock_portfolio,
         budget_stats,
         set_cycle,
@@ -649,6 +658,7 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         set_payment_method_override,
         portfolio_data,
         update_portfolio_data,
+        import_legacy_portfolio,
         stock_portfolio,
         budget_stats,
         set_cycle,

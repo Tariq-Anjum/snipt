@@ -25,6 +25,8 @@ export interface StockTrade {
   source: 'sms' | 'manual';
   sourceSmsId?: number;
   sourceBody?: string;
+  /** An SMS-derived trade the user removed from the portfolio; ingest keeps it hidden. */
+  hidden?: boolean;
 }
 
 export interface HoldingSummary {
@@ -96,6 +98,14 @@ export const DEFAULT_LTP_MAP: Record<string, number> = {
   SBIN: 842.0,
 };
 
+// Words the loose symbol patterns can capture by mistake ("5 shares in your demat").
+const NOT_SYMBOLS = new Set(['ON', 'AT', 'VIA', 'FOR', 'NSE', 'BSE', 'INR', 'RS', 'IN', 'THE', 'YOUR', 'OF', 'TO',
+  'YOU', 'A', 'AN', 'MY', 'WITH', 'FROM', 'AND', 'BY', 'AS', 'IS', 'ARE', 'HAS', 'HAVE', 'BEEN', 'WAS', 'NOT', 'QTY',
+  'SHARE', 'SHARES', 'UNIT', 'UNITS', 'DEMAT', 'ACCOUNT', 'AC', 'ORDER', 'TRADE', 'PRICE', 'AVG', 'TODAY']);
+// Alerts that are not a completed trade: rejected, cancelled, pending, reminders and marketing.
+const NOT_EXECUTED = /\b(?:reject(?:ed)?|cancel(?:l?ed)?|pending|failed|not\s+executed|unsuccessful|expired|can\s+(?:buy|sell)|invest\s+now|reminder)\b/i;
+const EXECUTED = /\b(?:executed|traded|bought|sold|purchased|allotted|filled|credited|debited)\b/i;
+
 const TRADES_STORAGE_KEY = 'snipt-stock-trades-v1';
 const LTP_STORAGE_KEY = 'snipt-stock-ltp-v1';
 
@@ -149,7 +159,7 @@ export function parseStockSms(
   if (divMatch) {
     const payout = parseNum(divMatch[1]);
     const symbol = divMatch[2].toUpperCase();
-    if (payout > 0) {
+    if (payout > 0 && !NOT_SYMBOLS.has(symbol)) {
       return {
         id: `sms-div-${smsId ?? timestampMs}-${symbol}`,
         symbol,
@@ -170,12 +180,14 @@ export function parseStockSms(
   }
 
   // 2. Equity BUY / SELL / Demat credit / debit SMS
+  if (NOT_EXECUTED.test(text)) return null;
   const isBuy = /\b(bought|buy|purchased|demat.*credited|credited\s+with\s+\d+\s+shares?)\b/i.test(text);
   const isSell = /\b(sold|sell|demat.*debited|debited\s+with\s+\d+\s+shares?)\b/i.test(text);
   const execution = /\b([A-Z][A-Z0-9&-]{1,14})\s+(BOUGHT|SOLD)\s+(\d+(?:\.\d+)?)\s*@\s*([\d,]+(?:\.\d{1,2})?)\b/i.exec(text);
   const scrip = /\bScrip\s*:\s*([A-Z0-9&-]{2,15})\s*,\s*(Buy|Sell)[- ]Qty\s*:\s*(\d+(?:\.\d+)?)\s*,\s*Price\s*:\s*([\d,]+(?:\.\d{1,2})?)\b/i.exec(text);
   const fill = execution ?? scrip;
   if (!isBuy && !isSell && !fill) return null;
+  if (!fill && !EXECUTED.test(text)) return null;
 
   // Match pattern: "<qty> (qty|shares|units) of <SYMBOL>" or "<SYMBOL> <qty> qty"
   const qtySymA = text.match(
@@ -193,13 +205,16 @@ export function parseStockSms(
     quantity = parseNum(fill[3]);
   } else if (qtySymA) {
     quantity = parseNum(qtySymA[1]);
-    symbol = qtySymA[2].toUpperCase();
+    symbol = qtySymA[2];
   } else if (qtySymB) {
-    symbol = qtySymB[1].toUpperCase();
+    symbol = qtySymB[1];
     quantity = parseNum(qtySymB[2]);
   }
+  // A symbol written in lower case ("in", "the") is prose, not a ticker.
+  if (!fill && symbol !== symbol.toUpperCase()) return null;
+  symbol = symbol.toUpperCase();
   if (!symbol || quantity <= 0) return null;
-  if (['ON', 'AT', 'VIA', 'FOR', 'NSE', 'BSE', 'INR', 'RS'].includes(symbol)) return null;
+  if (NOT_SYMBOLS.has(symbol)) return null;
 
   const priceMatch = text.match(
     /(?:@\s*|at\s+(?:avg\.?\s*)?(?:price\s*)?|price\s*(?:of\s*)?)(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i
@@ -413,7 +428,7 @@ export function computeStockPortfolio(
   trades: StockTrade[],
   ltpMap: Record<string, number>
 ): PortfolioSummary {
-  const sorted = [...trades].sort((a, b) => a.timestampMs - b.timestampMs);
+  const sorted = trades.filter(t => !t.hidden).sort((a, b) => a.timestampMs - b.timestampMs);
 
   interface Lot {
     qty: number;
@@ -453,19 +468,20 @@ export function computeStockPortfolio(
         timestampMs: t.timestampMs,
       });
     } else if (t.side === 'SELL') {
+      // Each matched lot keeps its own holding period; fees follow the matched quantity.
+      const pieces: { qty: number; cost: number; longTerm: boolean }[] = [];
       let remaining = t.quantity;
-      let totalCostMatched = 0;
       let matchedQty = 0;
-      let longTermQty = 0;
 
       while (remaining > 1e-9 && entry.lots.length > 0) {
         const lot = entry.lots[0];
         const take = Math.min(remaining, lot.qty);
-        totalCostMatched += take * lot.costPerShare;
+        pieces.push({
+          qty: take,
+          cost: take * lot.costPerShare,
+          longTerm: t.timestampMs - lot.timestampMs >= ONE_YEAR_MS,
+        });
         matchedQty += take;
-        if (t.timestampMs - lot.timestampMs >= ONE_YEAR_MS) {
-          longTermQty += take;
-        }
         lot.qty -= take;
         remaining -= take;
         if (lot.qty <= 1e-9) {
@@ -473,17 +489,19 @@ export function computeStockPortfolio(
         }
       }
 
-      if (matchedQty > 0) {
-        const proceeds = matchedQty * t.price - t.fees;
-        const realizedPnl = proceeds - totalCostMatched;
+      for (const longTerm of [true, false]) {
+        const group = pieces.filter(piece => piece.longTerm === longTerm);
+        const qty = group.reduce((sum, piece) => sum + piece.qty, 0);
+        if (qty <= 0) continue;
+        const cost = group.reduce((sum, piece) => sum + piece.cost, 0);
         realizedEvents.push({
           tradeId: t.id,
           symbol: sym,
-          quantity: matchedQty,
+          quantity: qty,
           sellPrice: t.price,
-          costBasisPerShare: totalCostMatched / matchedQty,
-          realizedPnl,
-          isLongTerm: longTermQty >= matchedQty / 2,
+          costBasisPerShare: cost / qty,
+          realizedPnl: qty * t.price - t.fees * qty / matchedQty - cost,
+          isLongTerm: longTerm,
           timestampMs: t.timestampMs,
         });
       }

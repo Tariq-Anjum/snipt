@@ -20,6 +20,8 @@ export interface PortfolioData {
 export type PortfolioChange =
   | { kind: 'saveTrade'; trade: StockTrade }
   | { kind: 'deleteTrade'; id: string }
+  /** Hide (or show again) a trade the SMS parser created; ingest keeps it hidden. */
+  | { kind: 'hideTrade'; id: string; hidden: boolean }
   | { kind: 'setPrice'; symbol: string; price: number }
   | { kind: 'saveTransaction'; transaction: ManualTransaction }
   | { kind: 'deleteTransaction'; id: string }

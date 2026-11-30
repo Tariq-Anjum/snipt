@@ -35,6 +35,17 @@ js_regex!(
     i
 );
 js_regex!(bse, r"\bBSE(?:CM)?\b", i);
+// Alerts that are not a completed trade: rejected, cancelled, pending, reminders and marketing.
+js_regex!(
+    not_executed,
+    r"\b(?:reject(?:ed)?|cancel(?:l?ed)?|pending|failed|not\s+executed|unsuccessful|expired|can\s+(?:buy|sell)|invest\s+now|reminder)\b",
+    i
+);
+js_regex!(
+    executed,
+    r"\b(?:executed|traded|bought|sold|purchased|allotted|filled|credited|debited)\b",
+    i
+);
 js_regex!(
     execution,
     r"\b([A-Z][A-Z0-9&-]{1,14})\s+(BOUGHT|SOLD)\s+(\d+(?:\.\d+)?)\s*@\s*([\d,]+(?:\.\d{1,2})?)\b",
@@ -64,6 +75,14 @@ fn company(symbol: &str) -> &str {
         _ => symbol,
     }
 }
+
+// Words the loose symbol patterns can capture by mistake ("5 shares in your demat").
+const NOT_SYMBOLS: &[&str] = &[
+    "ON", "AT", "VIA", "FOR", "NSE", "BSE", "INR", "RS", "IN", "THE", "YOUR", "OF", "TO", "YOU", "A",
+    "AN", "MY", "WITH", "FROM", "AND", "BY", "AS", "IS", "ARE", "HAS", "HAVE", "BEEN", "WAS", "NOT",
+    "QTY", "SHARE", "SHARES", "UNIT", "UNITS", "DEMAT", "ACCOUNT", "AC", "ORDER", "TRADE", "PRICE",
+    "AVG", "TODAY",
+];
 
 fn positive(raw: &str) -> Option<f64> {
     raw.replace(',', "")
@@ -105,7 +124,7 @@ pub fn parse_stock_sms(
     };
     let (symbol, side, quantity, price) = trade_fields(text)?;
     let symbol = symbol.to_ascii_uppercase();
-    if ["ON", "AT", "VIA", "FOR", "NSE", "BSE", "INR", "RS"].contains(&symbol.as_str()) {
+    if NOT_SYMBOLS.contains(&symbol.as_str()) {
         return None;
     }
     let (tag, note) = if side == TradeSide::Dividend {
@@ -128,17 +147,21 @@ pub fn parse_stock_sms(
         source: TradeSource::Sms,
         source_sms_id: sms_id,
         source_body: Some(text.into()),
+        hidden: false,
     })
 }
 
 fn trade_fields(text: &str) -> Option<(&str, TradeSide, f64, f64)> {
     if let Some(c) = dividend().captures(text) {
-        return Some((
-            c.get(2)?.as_str(),
-            TradeSide::Dividend,
-            1.0,
-            positive(&c[1])?,
-        ));
+        let symbol = c.get(2)?.as_str();
+        if !NOT_SYMBOLS.contains(&symbol.to_ascii_uppercase().as_str()) {
+            if let Some(payout) = positive(&c[1]) {
+                return Some((symbol, TradeSide::Dividend, 1.0, payout));
+            }
+        }
+    }
+    if not_executed().is_match(text) {
+        return None;
     }
     if let Some(c) = execution()
         .captures(text)
@@ -166,7 +189,7 @@ fn trade_fields(text: &str) -> Option<(&str, TradeSide, f64, f64)> {
     }
     let bought = buy().is_match(text);
     let sold = sell().is_match(text);
-    if !bought && !sold {
+    if (!bought && !sold) || !executed().is_match(text) {
         return None;
     }
     let (symbol, quantity) = if let Some(c) = qty_first().captures(text) {
@@ -175,6 +198,10 @@ fn trade_fields(text: &str) -> Option<(&str, TradeSide, f64, f64)> {
         let c = symbol_first().captures(text)?;
         (c.get(1)?.as_str(), positive(&c[2])?)
     };
+    // A symbol written in lower case ("in", "the") is prose, not a ticker.
+    if symbol.bytes().any(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
     let side = if sold && !bought {
         TradeSide::Sell
     } else {
@@ -248,32 +275,45 @@ struct Position {
     lots: VecDeque<Lot>,
 }
 
-fn realize(trade: &StockTrade, symbol: String, lots: &mut VecDeque<Lot>) -> Option<RealizedEvent> {
-    let (mut remaining, mut matched, mut cost, mut long_term) = (trade.quantity, 0.0, 0.0, 0.0);
+/// Each matched lot keeps its own holding period; fees follow the matched quantity.
+/// Returns the long-term event first, then the short-term one.
+fn realize(trade: &StockTrade, symbol: &str, lots: &mut VecDeque<Lot>) -> Vec<RealizedEvent> {
+    // (quantity, cost, long term) per matched lot.
+    let mut pieces: Vec<(f64, f64, bool)> = Vec::new();
+    let (mut remaining, mut matched) = (trade.quantity, 0.0);
     while remaining > 1e-9 {
         let Some(lot) = lots.front_mut() else { break };
         let take = remaining.min(lot.quantity);
+        pieces.push((
+            take,
+            take * lot.cost,
+            trade.timestamp_ms - lot.timestamp_ms >= 365 * 86_400_000,
+        ));
         matched += take;
-        cost += take * lot.cost;
-        if trade.timestamp_ms - lot.timestamp_ms >= 365 * 86_400_000 {
-            long_term += take;
-        }
         remaining -= take;
         lot.quantity -= take;
         if lot.quantity <= 1e-9 {
             lots.pop_front();
         }
     }
-    (matched > 0.0).then(|| RealizedEvent {
-        trade_id: trade.id.clone(),
-        symbol,
-        quantity: matched,
-        sell_price: trade.price,
-        cost_basis_per_share: cost / matched,
-        realized_pnl: matched * trade.price - trade.fees - cost,
-        is_long_term: long_term >= matched / 2.0,
-        timestamp_ms: trade.timestamp_ms,
-    })
+    [true, false]
+        .into_iter()
+        .filter_map(|long_term| {
+            let group = pieces.iter().filter(|piece| piece.2 == long_term);
+            let quantity: f64 = group.clone().map(|piece| piece.0).sum();
+            let cost: f64 = group.map(|piece| piece.1).sum();
+            (quantity > 0.0).then(|| RealizedEvent {
+                trade_id: trade.id.clone(),
+                symbol: symbol.to_owned(),
+                quantity,
+                sell_price: trade.price,
+                cost_basis_per_share: cost / quantity,
+                realized_pnl: quantity * trade.price - trade.fees * quantity / matched - cost,
+                is_long_term: long_term,
+                timestamp_ms: trade.timestamp_ms,
+            })
+        })
+        .collect()
 }
 
 fn holding(symbol: String, position: Position, prices: &BTreeMap<String, f64>) -> Option<Holding> {
@@ -314,7 +354,7 @@ pub fn compute_stock_portfolio(
     trades: &[StockTrade],
     prices: &BTreeMap<String, f64>,
 ) -> PortfolioSummary {
-    let mut trades: Vec<_> = trades.iter().collect();
+    let mut trades: Vec<_> = trades.iter().filter(|trade| !trade.hidden).collect();
     trades.sort_by_key(|trade| trade.timestamp_ms);
     let mut positions = HashMap::new();
     let mut symbols = Vec::new();
@@ -343,14 +383,16 @@ pub fn compute_stock_portfolio(
                 cost: (trade.quantity * trade.price + trade.fees) / trade.quantity.max(1e-9),
                 timestamp_ms: trade.timestamp_ms,
             });
-        } else if let Some(event) = realize(trade, symbol, &mut position.lots) {
-            if event.is_long_term {
-                out.ltcg_gains += event.realized_pnl;
-            } else {
-                out.stcg_gains += event.realized_pnl;
+        } else {
+            for event in realize(trade, &symbol, &mut position.lots) {
+                if event.is_long_term {
+                    out.ltcg_gains += event.realized_pnl;
+                } else {
+                    out.stcg_gains += event.realized_pnl;
+                }
+                out.total_realized_pnl += event.realized_pnl;
+                out.realized_events.push(event);
             }
-            out.total_realized_pnl += event.realized_pnl;
-            out.realized_events.push(event);
         }
     }
     out.realized_events.reverse();

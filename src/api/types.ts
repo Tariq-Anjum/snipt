@@ -159,6 +159,8 @@ export interface RestoreReport {
   blockedSenders: number;
   /** Incoming messages kept under a new id (their id was taken locally). */
   remappedMessages: number;
+  /** Portfolio records in the backup that were invalid and left out (messages are still restored). */
+  skippedPortfolio?: number;
 }
 
 export interface Capabilities {

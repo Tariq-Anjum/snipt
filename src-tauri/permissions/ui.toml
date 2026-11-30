@@ -28,6 +28,7 @@ permissions = [
   "allow-set-payment-method-override",
   "allow-portfolio-data",
   "allow-update-portfolio-data",
+  "allow-import-legacy-portfolio",
   "allow-stock-portfolio",
   "allow-budget-stats",
   "allow-set-cycle",
