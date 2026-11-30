@@ -19,9 +19,11 @@ permissions = [
   "allow-open-app-notification-settings",
   "allow-companion-reply",
   "allow-set-notification-settings",
+  "allow-set-messaging-prefs",
   "allow-biometric-unlock",
   "allow-vault-key",
   "allow-vault-pin",
   "allow-vault-crypt",
   "allow-vault-lock",
+  "allow-vault-reset",
 ]

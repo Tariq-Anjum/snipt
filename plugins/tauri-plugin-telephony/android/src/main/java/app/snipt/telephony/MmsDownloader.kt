@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.telephony.SmsManager
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -70,6 +71,7 @@ object MmsDownloader {
 
     /** Start (or retry) the platform download of a pending MMS. */
     fun start(ctx: Context, pendingId: Long, location: String, subId: Int) {
+        if (!ProviderSync.roleHeld(ctx) || !NotificationPrefs.enabled(ctx, NotificationPrefs.MMS_AUTO_DOWNLOAD)) return
         synchronized(inFlight) {
             if (!inFlight.add(pendingId)) return
         }
@@ -81,8 +83,9 @@ object MmsDownloader {
             val f = downloadFile(ctx, pendingId)
             f.delete()
             f.createNewFile()
-            manager(ctx, subId).downloadMultimediaMessage(
-                ctx, location, uriFor(ctx, f), null, resultIntent(ctx, "download", pendingId)
+            val sms = manager(ctx, subId)
+            sms.downloadMultimediaMessage(
+                ctx, location, uriFor(ctx, f), config(ctx, sms), resultIntent(ctx, "download", pendingId)
             )
             Log.i(TAG, "MMS download requested")
         } catch (e: Exception) {
@@ -148,7 +151,7 @@ object MmsDownloader {
         try {
             if (!NativeCore.ensure(ctx)) return
             val len = f.length()
-            if (len <= 0 || len > MAX_PDU) {
+            if (len <= 0 || len > minOf(MAX_PDU, NotificationPrefs.mmsLimitBytes(ctx))) {
                 Log.w(TAG, "downloaded MMS empty or too large")
                 failed(ctx, pendingId)
                 return
@@ -188,14 +191,25 @@ object MmsDownloader {
             val bytes = NativeCore.mmsNotifyResp(pendingId) ?: return
             val f = ackFile(ctx, pendingId)
             f.writeBytes(bytes)
-            manager(ctx, subId).sendMultimediaMessage(
-                ctx, uriFor(ctx, f), null, null, resultIntent(ctx, "ack", pendingId)
+            val sms = manager(ctx, subId)
+            sms.sendMultimediaMessage(
+                ctx, uriFor(ctx, f), null, config(ctx, sms), resultIntent(ctx, "ack", pendingId)
             )
         } catch (e: Exception) {
             // No result callback will come for an ack that was never handed off.
             ackFile(ctx, pendingId).delete()
             Log.w(TAG, "MMS acknowledge not sent: ${e.javaClass.simpleName}")
         }
+    }
+
+    private fun config(ctx: Context, sms: SmsManager): Bundle = Bundle().apply {
+        val limit = minOf(MAX_PDU, NotificationPrefs.mmsLimitBytes(ctx))
+        val carrier = sms.carrierConfigValues
+        val carrierLimit = carrier.getInt(SmsManager.MMS_CONFIG_MAX_MESSAGE_SIZE, limit)
+        putInt(SmsManager.MMS_CONFIG_MAX_MESSAGE_SIZE, if (carrierLimit > 0) minOf(limit, carrierLimit) else limit)
+        putBoolean(SmsManager.MMS_CONFIG_GROUP_MMS_ENABLED,
+            carrier.getBoolean(SmsManager.MMS_CONFIG_GROUP_MMS_ENABLED, true) &&
+                NotificationPrefs.enabled(ctx, NotificationPrefs.GROUP_MMS))
     }
 
     fun acked(ctx: Context, pendingId: Long, resultCode: Int) {

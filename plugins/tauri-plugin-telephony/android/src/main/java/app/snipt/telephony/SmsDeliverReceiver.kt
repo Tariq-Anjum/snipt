@@ -49,7 +49,10 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         if (!NativeCore.ensure(ctx)) return
         val json = JSONObject().apply {
             if (providerId >= 0) put("providerId", providerId)
-            if (!held) put("source", "companionSms")
+            if (!held) {
+                put("source", "companionSms")
+                put("smsFingerprint", ProviderSync.smsFingerprint(ctx, address, body, first.timestampMillis, subId))
+            }
             put("message", JSONObject().apply {
                 put("sender", address)
                 put("body", body)

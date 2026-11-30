@@ -194,12 +194,24 @@ impl Store {
         provider_id: Option<i64>,
         now_ms: i64,
     ) -> Result<(RawSms, bool)> {
+        self.ingest_with_receipt(input, provider_id, now_ms, |_, _, _| Ok(()))
+    }
+
+    /// Persist platform receipt metadata in the message's write transaction.
+    pub fn ingest_with_receipt(
+        &mut self,
+        input: &IncomingSms,
+        provider_id: Option<i64>,
+        now_ms: i64,
+        receipt: impl FnOnce(&Transaction<'_>, &RawSms, bool) -> rusqlite::Result<()>,
+    ) -> Result<(RawSms, bool)> {
         let link = match provider_id {
             Some(p) => ProviderLink::Sms(p),
             None => ProviderLink::None,
         };
         let tx = crate::write_tx(&mut self.conn)?;
         let r = ingest_in_tx(&tx, &self.engine, input, link, now_ms)?;
+        receipt(&tx, &r.0, r.1)?;
         tx.commit()?;
         Ok(r)
     }

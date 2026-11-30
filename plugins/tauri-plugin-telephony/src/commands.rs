@@ -171,6 +171,20 @@ pub(crate) async fn set_notification_settings<R: Runtime>(
 }
 
 #[command]
+pub(crate) async fn set_messaging_prefs<R: Runtime>(
+    app: AppHandle<R>,
+    settings: serde_json::Map<String, serde_json::Value>,
+) -> Result<Done> {
+    blocking(app, move |app| {
+        app.telephony().call(
+            "setMessagingPrefs",
+            serde_json::json!({"settings": settings}),
+        )
+    })
+    .await
+}
+
+#[command]
 pub(crate) async fn biometric_unlock<R: Runtime>(
     app: AppHandle<R>,
     reason: String,
@@ -223,4 +237,9 @@ pub(crate) async fn vault_crypt<R: Runtime>(
 #[command]
 pub(crate) async fn vault_lock<R: Runtime>(app: AppHandle<R>) -> Result<Done> {
     blocking(app, move |app| app.telephony().call("vaultLock", ())).await
+}
+
+#[command]
+pub(crate) async fn vault_reset<R: Runtime>(app: AppHandle<R>) -> Result<VaultResult> {
+    blocking(app, move |app| app.telephony().call("vaultReset", ())).await
 }

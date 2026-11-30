@@ -1,6 +1,7 @@
 package app.snipt.telephony
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
@@ -11,11 +12,13 @@ import android.os.Looper
 import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.util.Base64
 import app.tauri.plugin.JSObject
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -28,6 +31,8 @@ import javax.crypto.spec.SecretKeySpec
 class MessageVault(private val activity: Activity) {
     private val prefs = activity.getSharedPreferences("snipt_message_vault", Context.MODE_PRIVATE)
     private val random = SecureRandom()
+    private val handler = Handler(Looper.getMainLooper())
+    private val expire = Runnable { expireKey() }
     private var unlocked: ByteArray? = null
     private var unlockDeadline = 0L
     private var promptInFlight = false
@@ -37,6 +42,7 @@ class MessageVault(private val activity: Activity) {
     @Synchronized
     fun status(): JSObject {
         val mode = prefs.getString("mode", null)
+        if (mode == BIOMETRIC && !deviceSecured()) return invalidated()
         return JSObject().apply {
             put("ok", currentKey() != null)
             put("configured", mode != null)
@@ -57,23 +63,39 @@ class MessageVault(private val activity: Activity) {
 
     @Synchronized
     fun lock() {
+        handler.removeCallbacks(expire)
         unlocked?.fill(0)
         unlocked = null
         unlockDeadline = 0L
     }
 
     private fun currentKey(): ByteArray? {
-        if (!foreground || SystemClock.elapsedRealtime() > unlockDeadline) lock()
+        if (!foreground || SystemClock.elapsedRealtime() >= unlockDeadline) lock()
         return unlocked
+    }
+
+    @Synchronized
+    private fun expireKey() {
+        currentKey()
     }
 
     private fun install(key: ByteArray) {
         lock()
         unlocked = key.copyOf()
-        unlockDeadline = SystemClock.elapsedRealtime() + 5 * 60_000L
+        unlockDeadline = SystemClock.elapsedRealtime() + UNLOCK_MS
+        handler.postDelayed(expire, UNLOCK_MS)
     }
 
     fun biometric(reason: String, configure: Boolean, done: (JSObject) -> Unit) {
+        val mode = prefs.getString("mode", null)
+        if (mode == BIOMETRIC && !deviceSecured()) {
+            done(invalidated())
+            return
+        }
+        if (!configure && mode != BIOMETRIC) {
+            done(failure("A device lock is not configured for the vault"))
+            return
+        }
         if (promptInFlight) {
             done(failure("An unlock prompt is already open"))
             return
@@ -116,7 +138,7 @@ class MessageVault(private val activity: Activity) {
         }
         // A separate device-credential screen can return its result before Snipt resumes.
         credentialResult = finish
-        Handler(Looper.getMainLooper()).postDelayed({
+        handler.postDelayed({
             if (credentialResult === finish) {
                 credentialResult = null
                 promptInFlight = false
@@ -170,6 +192,17 @@ class MessageVault(private val activity: Activity) {
             key.fill(0)
             derived.fill(0)
         }
+    }
+
+    @Synchronized
+    fun reset(): JSObject = operation {
+        if (promptInFlight) return@operation failure("Close the unlock prompt before resetting the vault")
+        lock()
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        store.deleteEntry(alias(BIOMETRIC))
+        store.deleteEntry(alias(PIN))
+        check(prefs.edit().clear().commit())
+        JSObject().put("ok", true)
     }
 
     private fun unlockPin(pin: CharArray): JSObject {
@@ -240,10 +273,10 @@ class MessageVault(private val activity: Activity) {
     }
 
     private fun keystoreKey(mode: String): SecretKey {
-        val alias = "snipt_saved_message_wrap_v1_$mode"
+        val alias = alias(mode)
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        check(prefs.getString("mode", null) != mode)
+        if (prefs.getString("mode", null) == mode) throw UnrecoverableKeyException()
         val parameters = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
@@ -268,9 +301,23 @@ class MessageVault(private val activity: Activity) {
     private fun operation(block: () -> JSObject): JSObject = try {
         if (!foreground || activity.isFinishing || activity.isDestroyed) failure("Open Snipt to unlock the vault")
         else block()
-    } catch (_: Exception) {
-        failure("Vault data or authentication could not be verified")
+    } catch (e: Exception) {
+        if (generateSequence<Throwable>(e) { it.cause }.any {
+            it is KeyPermanentlyInvalidatedException || it is UnrecoverableKeyException
+        }) invalidated() else failure("Vault data or authentication could not be verified")
     }
+
+    private fun deviceSecured(): Boolean =
+        activity.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+
+    private fun invalidated(): JSObject {
+        lock()
+        return failure("The device can no longer unlock this vault. Reset it to start over and erase its saved items.")
+            .put("errorCode", "vault_key_invalidated").put("configured", true)
+            .put("mode", prefs.getString("mode", null))
+    }
+
+    private fun alias(mode: String) = "snipt_saved_message_wrap_v1_$mode"
 
     private fun derive(pin: CharArray, salt: ByteArray): ByteArray {
         val spec = PBEKeySpec(pin, salt, 600_000, 512)
@@ -306,6 +353,7 @@ class MessageVault(private val activity: Activity) {
 
     companion object {
         private const val MAX_PLAINTEXT = 2_000_000
+        private const val UNLOCK_MS = 5 * 60_000L
         private const val MAX_ENCODED = ((MAX_PLAINTEXT + 28 + 2) / 3) * 4
         private const val BIOMETRIC = "biometric"
         private const val PIN = "pin"

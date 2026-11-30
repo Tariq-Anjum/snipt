@@ -6,6 +6,9 @@ pub mod core;
 pub mod error;
 #[cfg(target_os = "android")]
 pub mod jni_bridge;
+#[cfg(any(target_os = "android", test))]
+#[path = "jni_bridge/receipt.rs"]
+mod native_receipt;
 pub mod picker;
 
 use tauri::Manager;

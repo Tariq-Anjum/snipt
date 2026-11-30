@@ -95,6 +95,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val text = reply?.trim().orEmpty()
                 val title = intent.getStringExtra(Notifier.EXTRA_TITLE) ?: ""
                 if (text.isEmpty()) return
+                val conversation = intent.getStringExtra(Notifier.EXTRA_CONVERSATION_KEY).orEmpty()
+                if (conversation.isNotEmpty() || address.startsWith("companion:")) {
+                    val sent = SniptNotificationListenerService.reply(ctx, conversation, address, text).optBoolean("sent")
+                    Notifier.replied(ctx, notifId, tag, title, text, if (sent) Notifier.ReplyState.SENT else Notifier.ReplyState.FAILED)
+                    return
+                }
                 val q = NativeCore.queueOutgoing(
                     JSONObject()
                         .put("threadId", threadId)

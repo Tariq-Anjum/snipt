@@ -23,13 +23,13 @@ use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::jbyteArray;
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jstring};
-use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sms_store::{IncomingSms, OutgoingSms, PartKind, PartOutcome, SendStatus, SendUpdate};
+use sms_store::{OutgoingSms, PartKind, PartOutcome, SendStatus, SendUpdate};
 use zeroize::Zeroizing;
 
 use crate::core::AppState;
 use crate::error::{CmdError, CmdResult};
+use crate::native_receipt::{self, Receipt as IngestIn, Source as IncomingSource};
 
 static STATE: OnceLock<AppState> = OnceLock::new();
 type Emitter = Box<dyn Fn(&str, serde_json::Value) + Send + Sync>;
@@ -121,97 +121,6 @@ fn long_call<'l>(env: &mut JNIEnv<'l>, f: impl FnOnce(&mut JNIEnv<'l>) -> CmdRes
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct IngestIn {
-    message: IncomingSms,
-    #[serde(default)]
-    provider_id: Option<i64>,
-    #[serde(default)]
-    source: Option<IncomingSource>,
-    #[serde(default)]
-    conversation_key: Option<String>,
-    /// Provider READ flag of a replayed / imported row: a newly stored
-    /// message is marked read at once instead of showing unread until the
-    /// next reconcile.
-    #[serde(default)]
-    read: bool,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-enum IncomingSource {
-    Companion,
-    CompanionSms,
-}
-
-impl IncomingSource {
-    fn provider_kind(&self) -> &str {
-        match self {
-            Self::Companion => "companion",
-            Self::CompanionSms => "companion_sms",
-        }
-    }
-}
-
-const COMPANION_MATCH: &str = "SELECT id, thread_id FROM messages
-               WHERE sender_lc = ?1 AND body = ?2 AND ts_ms BETWEEN ?3 AND ?4
-                 AND is_outgoing = 0
-                 AND ((?6 IS NOT NULL AND ?7 IS NULL AND provider_id IS NOT NULL)
-                      OR (provider_kind IN ('companion', 'companion_sms')
-                          AND ((?6 = provider_kind AND ts_ms = ?5 AND (?7 IS NULL OR provider_id IS NULL))
-                               OR ((?6 IS NULL OR ?6 <> provider_kind) AND provider_id IS NULL))))
-                 AND NOT EXISTS (SELECT 1 FROM messages WHERE provider_id = ?7)
-               ORDER BY ABS(ts_ms - ?5), id LIMIT 1";
-
-/// Finds the nearest cross-source receipt, or the same companion notification replayed.
-fn companion_match(
-    conn: &rusqlite::Connection,
-    input: &IngestIn,
-    source: Option<&IncomingSource>,
-) -> CmdResult<Option<(i64, i64)>> {
-    let Some(timestamp) = input.message.timestamp_ms else {
-        return Ok(None);
-    };
-    let sender = sms_types::js::trim(&input.message.sender).to_lowercase();
-    let body = sms_types::js::trim(&input.message.body);
-    conn.query_row(
-        COMPANION_MATCH,
-        params![
-            sender,
-            body,
-            timestamp.saturating_sub(120_000),
-            timestamp.saturating_add(120_000),
-            timestamp,
-            source.map(IncomingSource::provider_kind),
-            input.provider_id
-        ],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
-    .optional()
-    .map_err(|_| CmdError("could not match companion message".into()))
-}
-
-fn bind_companion(
-    conn: &rusqlite::Connection,
-    id: i64,
-    thread_id: i64,
-    provider_id: Option<i64>,
-) -> rusqlite::Result<()> {
-    let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "UPDATE messages SET provider_id = COALESCE(?1, provider_id), protocol = 'SMS' WHERE id = ?2",
-        params![provider_id, id],
-    )?;
-    tx.execute(
-        "UPDATE threads SET is_rcs = EXISTS(
-            SELECT 1 FROM messages WHERE thread_id = ?1 AND protocol = 'RCS')
-         WHERE thread_id = ?1",
-        [thread_id],
-    )?;
-    tx.commit()
-}
-
 /// What the receiver needs to post a notification. `body` is redacted (the
 /// OTP is bullets); the code is fetched only by the Copy OTP action.
 /// `address` is the stored sender: notification actions carry it and the
@@ -243,70 +152,14 @@ fn ingest_replayed(input: &IngestIn) -> CmdResult<Option<IngestOut>> {
     ingest_receipt(input, true)
 }
 
-fn replay_deleted(conn: &rusqlite::Connection, pid: i64) -> CmdResult<bool> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM provider_tombstones WHERE provider_id = ?1)",
-        [pid],
-        |row| row.get(0),
-    )
-    .map_err(|_| CmdError("could not check provider history".into()))
-}
-
 fn ingest_receipt(input: &IngestIn, replay: bool) -> CmdResult<Option<IngestOut>> {
     state()?.with_core(|c| {
-        let source = input.source.as_ref();
-        let replay = replay || source.is_some();
-        let conn = c.store().connection();
-        if let Some(pid) = input.provider_id
-            && replay
-            && replay_deleted(conn, pid)?
-        {
-            return Ok(None);
-        }
-        if (source.is_some() || input.provider_id.is_some())
-            && let Some((id, thread_id)) = companion_match(conn, input, source)?
-        {
-            let confirmed_sms =
-                input.provider_id.is_some() || source == Some(&IncomingSource::CompanionSms);
-            if confirmed_sms {
-                bind_companion(conn, id, thread_id, input.provider_id)
-                    .map_err(|_| CmdError("could not link companion message".into()))?;
-            }
-            if input.read {
-                c.mark_read(id)?;
-            }
-            let mut out = ingest_out(c.incoming_result(id, thread_id, false)?);
-            out.reconciled = confirmed_sms || input.read;
-            return Ok(Some(out));
-        }
-
-        let result = match input.provider_id {
-            Some(pid) if replay => c.ingest_replayed(&input.message, pid)?,
-            _ => Some(c.ingest_incoming(&input.message, input.provider_id)?),
-        };
-        let Some(result) = result else {
-            return Ok(None);
-        };
-        let out = ingest_out(result);
-        if out.inserted
-            && let Some(source) = source
-        {
-            tag_companion(c.store().connection(), out.msg_id, source)?;
-        }
-        if out.inserted && input.read {
-            c.mark_read(out.msg_id)?;
-        }
-        Ok(Some(out))
+        Ok(native_receipt::ingest(c, input, replay)?.map(|(result, reconciled)| {
+            let mut out = ingest_out(result);
+            out.reconciled = reconciled;
+            out
+        }))
     })
-}
-
-fn tag_companion(conn: &rusqlite::Connection, id: i64, source: &IncomingSource) -> CmdResult<()> {
-    conn.execute(
-        "UPDATE messages SET provider_kind = ?1 WHERE id = ?2",
-        params![source.provider_kind(), id],
-    )
-    .map_err(|_| CmdError("could not tag companion message".into()))?;
-    Ok(())
 }
 
 fn ingest_out(r: crate::core::IncomingResult) -> IngestOut {
@@ -357,7 +210,8 @@ fn emit_companion(input: &IngestIn, out: &IngestOut) {
         "companion-message",
         serde_json::json!({
             "source": "companion",
-            "protocol": out.protocol.unwrap_or(sms_types::MessageProtocol::Sms),
+            "protocol": out.protocol,
+            "companionOnly": out.address.starts_with("companion:"),
             "address": out.address,
             "threadId": out.thread_id,
             "messageId": out.msg_id,

@@ -291,7 +291,8 @@ export interface PhoneContact {
 
 export interface CompanionMessageEvent {
   source: 'companion';
-  protocol: 'SMS' | 'RCS';
+  protocol: 'SMS' | 'RCS' | null;
+  companionOnly?: boolean;
   address: string;
   threadId: number;
   messageId: number;
@@ -304,10 +305,18 @@ export type NativeNotificationSettings = Partial<Record<
   boolean
 >>;
 
+export interface NativeMessagingPrefs extends NativeNotificationSettings {
+  'messaging.sms.deliveryReports'?: boolean;
+  'messaging.mms.autoDownload'?: boolean;
+  'messaging.mms.maxSizeKb'?: number;
+  'messaging.groupMms'?: boolean;
+}
+
 export interface NativeVaultResult {
   ok: boolean;
   configured?: boolean;
   mode?: 'biometric' | 'pin';
   error?: string;
+  errorCode?: 'vault_key_invalidated';
   value?: string;
 }

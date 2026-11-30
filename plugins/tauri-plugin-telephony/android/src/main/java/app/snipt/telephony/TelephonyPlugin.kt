@@ -111,6 +111,11 @@ class NotificationSettingsArgs {
 }
 
 @InvokeArg
+class MessagingPrefsArgs {
+    var settings: Map<String, Any> = emptyMap()
+}
+
+@InvokeArg
 class BiometricArgs {
     var reason: String = ""
     var configure: Boolean = false
@@ -371,6 +376,18 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun setMessagingPrefs(invoke: Invoke) {
+        val args = invoke.parseArgs(MessagingPrefsArgs::class.java)
+        val ctx = activity.applicationContext
+        val autoDownload = NotificationPrefs.enabled(ctx, NotificationPrefs.MMS_AUTO_DOWNLOAD)
+        NotificationPrefs.set(ctx, JSONObject(args.settings))
+        if (!autoDownload && NotificationPrefs.enabled(ctx, NotificationPrefs.MMS_AUTO_DOWNLOAD) && ProviderSync.roleHeld(ctx)) {
+            Thread { MmsDownloader.maintenance(ctx) }.start()
+        }
+        invoke.resolve(JSObject().put("ok", true))
+    }
+
+    @Command
     fun biometricUnlock(invoke: Invoke) {
         val args = invoke.parseArgs(BiometricArgs::class.java)
         activity.runOnUiThread { vault.biometric(args.reason, args.configure) { invoke.resolve(it) } }
@@ -403,6 +420,21 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
     fun vaultLock(invoke: Invoke) {
         vault.lock()
         invoke.resolve(JSObject().put("ok", true))
+    }
+
+    @Command
+    fun vaultReset(invoke: Invoke) {
+        activity.runOnUiThread {
+            android.app.AlertDialog.Builder(activity)
+                .setTitle(R.string.snipt_vault_reset)
+                .setMessage(R.string.snipt_vault_reset_warning)
+                .setPositiveButton(R.string.snipt_vault_reset) { _, _ ->
+                    Thread { invoke.resolve(vault.reset()) }.start()
+                }
+                .setNegativeButton(android.R.string.cancel) { _, _ -> invoke.resolve(JSObject().put("ok", false)) }
+                .setOnCancelListener { invoke.resolve(JSObject().put("ok", false)) }
+                .show()
+        }
     }
 
     @Command

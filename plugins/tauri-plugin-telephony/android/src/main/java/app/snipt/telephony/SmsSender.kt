@@ -91,10 +91,11 @@ object SmsSender {
             return false
         }
         val sent = ArrayList<PendingIntent>(parts.size)
-        val delivered = ArrayList<PendingIntent>(parts.size)
+        val delivered = if (NotificationPrefs.enabled(ctx, NotificationPrefs.DELIVERY_REPORTS))
+            ArrayList<PendingIntent>(parts.size) else null
         for (i in parts.indices) {
             sent.add(status(ctx, ACTION_SENT, attempt, i, parts.size, reply))
-            delivered.add(status(ctx, ACTION_DELIVERED, attempt, i, parts.size, reply))
+            delivered?.add(status(ctx, ACTION_DELIVERED, attempt, i, parts.size, reply))
         }
         return try {
             sms.sendMultipartTextMessage(address, null, parts, sent, delivered)
