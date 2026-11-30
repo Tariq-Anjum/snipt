@@ -38,6 +38,7 @@ class MessageVault(private val activity: Activity) {
     private var promptInFlight = false
     private var credentialResult: (() -> Unit)? = null
     @Volatile private var foreground = true
+    private var sessionOpen = false
 
     @Synchronized
     fun status(): JSObject {
@@ -67,6 +68,14 @@ class MessageVault(private val activity: Activity) {
         unlocked?.fill(0)
         unlocked = null
         unlockDeadline = 0L
+        session(0)
+    }
+
+    /** Mirrors the vault state into the Rust core, which refuses vaulted threads while it is closed. */
+    private fun session(ttlMs: Long) {
+        if (ttlMs == 0L && !sessionOpen) return
+        sessionOpen = ttlMs > 0
+        NativeCore.setVaultSession(activity.applicationContext, ttlMs)
     }
 
     private fun currentKey(): ByteArray? {
@@ -84,6 +93,7 @@ class MessageVault(private val activity: Activity) {
         unlocked = key.copyOf()
         unlockDeadline = SystemClock.elapsedRealtime() + UNLOCK_MS
         handler.postDelayed(expire, UNLOCK_MS)
+        session(UNLOCK_MS)
     }
 
     fun biometric(reason: String, configure: Boolean, done: (JSObject) -> Unit) {
@@ -96,6 +106,22 @@ class MessageVault(private val activity: Activity) {
             done(failure("A device lock is not configured for the vault"))
             return
         }
+        authenticate(reason, false, done) { finishBiometric(configure) }
+    }
+
+    /**
+     * One system prompt, then [finish] on success. [credentialOnly] asks for the screen lock (PIN, pattern,
+     * password) and no biometric, for the actions that must not depend on a fingerprint or face
+     * (resetting the vault). Below Android 11 the platform cannot express that, so the prompt also takes
+     * a biometric there.
+     *
+     * Not bound to the key with a CryptoObject, on purpose: this app supports Android 10 (minSdk 29) and
+     * there a CryptoObject cannot be combined with the device-credential fallback, so a per-use key
+     * would lock out users whose only lock is a PIN. The key is instead valid only for 30 s after a
+     * strong biometric or credential check ([requireAuthentication]), the key is non-exportable, and the
+     * unwrap below happens only inside this success callback.
+     */
+    private fun authenticate(reason: String, credentialOnly: Boolean, done: (JSObject) -> Unit, finish: () -> JSObject) {
         if (promptInFlight) {
             done(failure("An unlock prompt is already open"))
             return
@@ -103,7 +129,9 @@ class MessageVault(private val activity: Activity) {
         val prompt = BiometricPrompt.Builder(activity)
             .setTitle(reason.trim().take(120).ifBlank { activity.getString(R.string.snipt_vault_unlock) })
         if (Build.VERSION.SDK_INT >= 30) {
-            prompt.setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
+            val allowed = if (credentialOnly) Authenticators.DEVICE_CREDENTIAL
+            else Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL
+            prompt.setAllowedAuthenticators(allowed)
         } else {
             @Suppress("DEPRECATION")
             prompt.setDeviceCredentialAllowed(true)
@@ -118,7 +146,7 @@ class MessageVault(private val activity: Activity) {
                     }
 
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                        authenticated(configure, done)
+                        authenticated(done, finish)
                     }
                 })
         } catch (_: Exception) {
@@ -127,19 +155,19 @@ class MessageVault(private val activity: Activity) {
         }
     }
 
-    private fun authenticated(configure: Boolean, done: (JSObject) -> Unit) {
-        val finish = {
+    private fun authenticated(done: (JSObject) -> Unit, finish: () -> JSObject) {
+        val complete = {
             promptInFlight = false
-            done(finishBiometric(configure))
+            done(finish())
         }
         if (foreground) {
-            finish()
+            complete()
             return
         }
         // A separate device-credential screen can return its result before Snipt resumes.
-        credentialResult = finish
+        credentialResult = complete
         handler.postDelayed({
-            if (credentialResult === finish) {
+            if (credentialResult === complete) {
                 credentialResult = null
                 promptInFlight = false
                 done(failure("Open Snipt to finish unlocking the vault"))
@@ -194,30 +222,42 @@ class MessageVault(private val activity: Activity) {
         }
     }
 
+    /**
+     * Erasing the vault key puts every vault conversation back in the inbox (the app does that right after
+     * this returns ok), so it needs the same proof as opening the vault: the screen lock. The app calls
+     * this only after its own confirmation dialog. A device with no screen lock has nothing to ask for,
+     * and anyone holding it can already open the app, so it goes ahead after the dialog.
+     */
+    fun reset(done: (JSObject) -> Unit) {
+        if (promptInFlight) {
+            done(failure("Close the unlock prompt before resetting the vault"))
+        } else if (!deviceSecured()) {
+            done(finishReset())
+        } else {
+            authenticate(activity.getString(R.string.snipt_vault_reset), true, done) { finishReset() }
+        }
+    }
+
     @Synchronized
-    fun reset(): JSObject = operation {
-        if (promptInFlight) return@operation failure("Close the unlock prompt before resetting the vault")
+    private fun finishReset(): JSObject = operation {
         lock()
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         store.deleteEntry(alias(BIOMETRIC))
         store.deleteEntry(alias(PIN))
         check(prefs.edit().clear().commit())
+        // The user just proved the screen lock: open the core's vault session briefly so the app can move
+        // the conversations back to the inbox; it closes when the app locks the vault or after a minute.
+        session(RESET_SESSION_MS)
         JSObject().put("ok", true)
     }
 
     private fun unlockPin(pin: CharArray): JSObject {
         if (prefs.getString("mode", null) != PIN) return failure("A vault PIN is not configured")
-        val now = System.currentTimeMillis()
-        val nextWall = prefs.getLong("nextWall", 0)
-        val nextElapsed = prefs.getLong("nextElapsed", 0)
-        val sameBoot = prefs.getInt("boot", -1) == bootCount()
-        if ((sameBoot && SystemClock.elapsedRealtime() < nextElapsed) || (!sameBoot && now < nextWall)) {
-            return failure("Wait before trying your PIN again")
-        }
+        if (backoffRemaining() > 0) return failure("Wait before trying your PIN again")
         val attempts = (prefs.getInt("attempts", 0) + 1).coerceAtMost(20)
-        val delay = if (attempts < 3) 0L else (1_000L shl (attempts - 3)).coerceAtMost(300_000)
-        check(prefs.edit().putInt("attempts", attempts).putInt("boot", bootCount())
-            .putLong("nextWall", now + delay).putLong("nextElapsed", SystemClock.elapsedRealtime() + delay).commit())
+        val delay = if (attempts < 3) 0L else (1_000L shl (attempts - 3)).coerceAtMost(MAX_BACKOFF_MS)
+        check(prefs.edit().putInt("attempts", attempts).putLong("delay", delay)
+            .putInt("boot", bootCount()).putLong("baseElapsed", SystemClock.elapsedRealtime()).commit())
         val derived = derive(pin, read("salt"))
         val wrapped = try {
             open(keystoreKey(PIN), read("wrapped"))
@@ -231,7 +271,7 @@ class MessageVault(private val activity: Activity) {
             }
             val key = open(pinKey(derived), wrapped.copyOfRange(32, wrapped.size))
             try {
-                check(prefs.edit().remove("attempts").remove("nextWall").remove("nextElapsed").commit())
+                check(clearBackoff(prefs.edit()).commit())
                 install(key)
                 return status()
             } finally {
@@ -269,7 +309,30 @@ class MessageVault(private val activity: Activity) {
 
     private fun save(mode: String, wrapped: ByteArray, salt: ByteArray? = null) {
         check(prefs.edit().putString("mode", mode).putString("wrapped", encode(wrapped))
-            .putString("salt", salt?.let(::encode)).remove("attempts").remove("nextWall").remove("nextElapsed").commit())
+            .putString("salt", salt?.let(::encode)).also(::clearBackoff).commit())
+    }
+
+    private fun clearBackoff(edit: android.content.SharedPreferences.Editor) =
+        edit.remove("attempts").remove("delay").remove("baseElapsed").remove("boot")
+            .remove("nextWall").remove("nextElapsed")
+
+    /**
+     * Milliseconds left of the wrong-PIN wait. It runs on the monotonic clock ([SystemClock.elapsedRealtime])
+     * of the current boot, so changing the wall clock does nothing. After a reboot (boot count changed, or
+     * uptime is below the stored value when the boot count is unavailable) the old uptime means nothing:
+     * the whole stored wait, at most [MAX_BACKOFF_MS], starts again from now and is re-based so it can run
+     * out. A reboot therefore never shortens the wait and never makes it longer than five minutes.
+     */
+    private fun backoffRemaining(): Long {
+        val delay = prefs.getLong("delay", 0)
+        if (delay <= 0) return 0
+        val now = SystemClock.elapsedRealtime()
+        val base = prefs.getLong("baseElapsed", -1)
+        val boot = bootCount()
+        val sameBoot = base in 0..now && (boot < 0 || prefs.getInt("boot", -1) == boot)
+        if (sameBoot) return (base + delay - now).coerceIn(0, delay)
+        check(prefs.edit().putInt("boot", boot).putLong("baseElapsed", now).commit())
+        return delay
     }
 
     private fun keystoreKey(mode: String): SecretKey {
@@ -354,6 +417,8 @@ class MessageVault(private val activity: Activity) {
     companion object {
         private const val MAX_PLAINTEXT = 2_000_000
         private const val UNLOCK_MS = 5 * 60_000L
+        private const val RESET_SESSION_MS = 60_000L
+        private const val MAX_BACKOFF_MS = 300_000L
         private const val MAX_ENCODED = ((MAX_PLAINTEXT + 28 + 2) / 3) * 4
         private const val BIOMETRIC = "biometric"
         private const val PIN = "pin"

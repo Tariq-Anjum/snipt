@@ -6,11 +6,20 @@ use serde::{Serialize, Serializer};
 #[derive(Debug, PartialEq, Eq)]
 pub struct CmdError(pub String);
 
+/// Error code inside [`CmdError::vault_locked`].
+pub const VAULT_LOCKED: &str = "vault_locked";
+
 pub type CmdResult<T> = Result<T, CmdError>;
 
 impl CmdError {
     pub fn invalid(msg: &str) -> Self {
         CmdError(format!("invalid input: {msg}"))
+    }
+
+    /// A vaulted conversation was asked for while the vault is locked. The text reads well on its own;
+    /// the code in brackets is what the UI matches on.
+    pub fn vault_locked() -> Self {
+        CmdError(format!("This conversation is in the Vault. Unlock the Vault to open it. ({VAULT_LOCKED})"))
     }
 }
 

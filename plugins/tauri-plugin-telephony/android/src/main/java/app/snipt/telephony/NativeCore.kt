@@ -3,6 +3,8 @@ package app.snipt.telephony
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * JNI bridge into the Rust core (src-tauri/src/jni_bridge.rs, library
@@ -58,6 +60,35 @@ object NativeCore {
         }
     }
 
+    private val sessionWorker = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "snipt-vault-session").apply { isDaemon = true }
+    }
+
+    /**
+     * Tells the Rust core whether the user has unlocked the message vault. The core refuses vaulted
+     * threads while it is closed, and this is the only way it opens: the UI cannot set it. Pushes run on
+     * one thread so a lock can never be overtaken by an older unlock. An open waits for the core (up to
+     * 2 s) so the UI's next read already sees it; a close never blocks the caller.
+     */
+    fun setVaultSession(ctx: Context, ttlMs: Long) {
+        if (ttlMs > 0 && !ensure(ctx)) return
+        if (!ready) return
+        val job = sessionWorker.submit {
+            try {
+                vaultSession(ttlMs)
+            } catch (_: UnsatisfiedLinkError) {
+                // library not loaded: nothing to lock
+            }
+        }
+        if (ttlMs > 0) {
+            try {
+                job.get(2, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                // the push still runs; a late read fails closed and is retried by the user
+            }
+        }
+    }
+
     @JvmStatic external fun init(dbPath: String, dek: ByteArray?): Boolean
     @JvmStatic external fun ingest(json: String): String?
     @JvmStatic external fun ingestBatch(json: String): String?
@@ -84,6 +115,8 @@ object NativeCore {
     @JvmStatic external fun reconcile(json: String): String?
     @JvmStatic external fun emit(event: String)
     @JvmStatic external fun defaultRoleChanged(held: Boolean)
+    /** The message vault is unlocked (ttlMs > 0, the core caps it at five minutes) or locked (0). */
+    @JvmStatic external fun vaultSession(ttlMs: Long): Boolean
     @JvmStatic external fun budgetAlert(): String?
 
     // ---- MMS receive (S15); PDUs are passed as byte arrays, JSON out ----
