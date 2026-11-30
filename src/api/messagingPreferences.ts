@@ -5,12 +5,17 @@ import type { Capabilities } from './types';
 export const SWIPE_ACTIONS = ['delete', 'reply', 'vault', 'forward', 'none'] as const;
 export type SwipeAction = typeof SWIPE_ACTIONS[number];
 
+/**
+ * The SMS/MMS defaults equal what the Android side did before these settings existed (delivery reports on, MMS up to
+ * 8 MB, group MMS on, automatic download), so the first sync never changes behaviour. The native defaults are in
+ * NotificationPrefs.kt (`enabled`, `mmsLimitBytes`); messagingPreferences.test.ts keeps the two together.
+ */
 export const DEFAULT_PREFERENCES = {
   'messaging.notifications': false,
-  'messaging.sms.deliveryReports': false,
+  'messaging.sms.deliveryReports': true,
   'messaging.mms.autoDownload': true,
-  'messaging.mms.maxSizeKb': 300,
-  'messaging.groupMms': false,
+  'messaging.mms.maxSizeKb': 8192,
+  'messaging.groupMms': true,
   'messaging.charCounter': true,
   'messaging.signature': '',
   'messaging.sendOnEnter': true,

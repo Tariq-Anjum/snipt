@@ -27,7 +27,8 @@ export function BudgetHistory({ summary, manual, period, nowMs, limit, onChangeL
       if (window) window.spent += amount;
     }
     for (const { txn, timestampMs } of summary.transactions) {
-      if (txn.direction === 'Debit' && (!txn.currency || txn.currency === 'INR')) add(timestampMs, txn.amount);
+      // Card-bill payments and own-account transfers are not spend (the card spends they settle already count).
+      if (txn.direction === 'Debit' && !txn.kind && (!txn.currency || txn.currency === 'INR')) add(timestampMs, txn.amount);
     }
     for (const { direction, timestampMs, amount } of manual) {
       if (direction === 'Debit') add(timestampMs, amount);
