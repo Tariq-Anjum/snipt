@@ -157,3 +157,42 @@ Promotion	VM-MYNTRA-S	Big savings alert! Flat 60% off + extra Rs 200 off on your
 Promotion	AD-ICICIB-S	Apply for an ICICI Bank Amazon Pay Credit Card today and enjoy 5% back. Visit icicibank.com/apply. T&C apply.
 Promotion	+918899001122	Hello dear, work from home and earn Rs 5000 daily. Join our WhatsApp group now: wa.me/9199
 Promotion	VK-DOMINO-S	Craving pizza? Order any large pizza and get a free garlic bread. Use code PIZZA5 at checkout.
+# engine fix round 2: synthetic rows for shapes seen on a real phone (invented names/numbers)
+Transactions	VM-NETFBR-S	Dear Customer, it's taking longer than expected to resolve No Connectivity issue for 4471209. We are working on it and will update you shortly. -SkyFibre
+Transactions	VM-NETFBR-P	Dear Customer, it's taking longer than expected to resolve Slow Speed issue for 5530981. Thank you for your patience.
+Transactions	AX-NETFBR-S	Hi, there is a new update on your request 770412853! Track status https://skyfibre.example/t/ab12
+Transactions	AX-NETFBR-T	Dear Customer, ticket 880213546 is RESOLVED. If the issue persists, reply NO or call 198.
+Transactions	JM-NETFBR-P	Dear Customer, ticket 880213599 is RESOLVED. Please rate our service at skyfibre.example/r
+Banking	VK-ZOMATO-S	Rs. 150.00 added to Zomato Money (on mobile ending with **4821). This balance expires on 30-Mar-27. Use it on your next order.
+Banking	VK-ZOMATO-P	Rs. 75.50 added to Zomato Money (on mobile ending with **9902). This balance expires on 12-Apr-27.
+Transactions	VM-BIGBZR-S	Thanks for shopping at Big Bazaar Koramangala! Please click the link to give your valuable feedback: bigbz.example/f/88231
+Transactions	AD-RELSMT-P	Thanks for shopping with Reliance Smart To see your bill, click: rsmart.example/b/7712098
+Transactions	VM-LIFSTL-S	Thanks for shopping at Lifestyle Indiranagar! Please click the link to give your valuable feedback https://lfs.example/fb/2231
+Promotion	VM-LIFSTL-P	Thanks for shopping at Lifestyle! Get 20% off on your next purchase. Use code THANKS20. T&Cs apply.
+Transactions	JM-JIOCOM-S	Recharge Plan Expired on 12-Oct-26 for Jio Number 9000011111. Plan Name: 239 Prime. Recharge now to continue enjoying benefits.
+Transactions	JM-JIOCOM-P	Your plan 299 - Prime Rs 299_NSD is now active on Jio Number 9000022222. Enjoy unlimited 5G.
+Banking	VK-ESICHQ-S	The Contribution of Rs.1450 against 26 days for Sep'26 has been submitted for IP No 4412009981. Thank you. -ESIC
+Banking	AD-EPFOHO-S	Dear Member, your passbook balance against UAN 100200300400 is Rs. 84,512/-. Contribution of Rs 3,600 for 09/2026 has been received. -EPFO
+Banking	AD-EPFOHO-P	Dear Member, your passbook balance against MHBAN00112230000112 is Rs. 41,010/-. Contribution of Rs 1,800 for 10/2026 received.
+Transactions	AX-BSESDL-S	Dear Customer, payment against CA NO. 150331229 of Rs. 1840.5 / has been received, subject to realization. Thank you. -BSES
+Transactions	AX-BSESDL-T	Complaint has been registered with complaint number 22093817. Our team will contact you shortly. -BSES
+Banking	VM-PLUXEE-S	Your Pluxee card XX4402 will expire on 31-12-2026. For active users, renewal is processed automatically.
+Banking	VM-PLUXEE-P	Your Pluxee card XX7788 will expire on 28-02-2027. For active users, renewal is processed automatically.
+Transactions	AD-VOLTAS-S	Request No.220013457891 has been successfully registered for your AC service. Our engineer will contact you within 24 hours.
+Transactions	AD-VOLTAS-P	Service Update: Authorised Service partner will visit on 04-Dec-26 between 10AM-1PM. Request No.220013457891.
+Transactions	VM-HPGASX-S	Order for Cons No 4410012234 is registered with Ref No 77120934. Expected delivery is within a week. -HP Gas
+Transactions	VM-HPGASX-P	Order for Cons No 4410012298 is registered with Ref No 77120999. Expected delivery is within a week.
+Transactions	AD-BLUDRT-S	We have delivered your Myntra order:445120098812345 on 2026-11-28 to Anil, For feedback pls click bluedart.example/fb
+Transactions	AD-DELHVY-P	We have delivered your Nykaa order:445120098812377 on 2026-11-29 to Meena, For feedback pls click delhivery.example/fb
+Transactions	VM-AJIOSH-S	Your Ajio return (Return No: RET_88120934) for 1 item(s) from order 8812093 is approved. Pickup will be scheduled soon.
+Transactions	VM-AJIOSH-P	Your Meesho return (Return No: RET_88120999) for 2 item(s) is approved. Refund will follow after pickup.
+Banking	AX-ICICIB-S	Payee Rahul Verma added. Transfer funds after 30 mins. Not you? Call 18601207777.
+Banking	JD-HDFCBK-S	Payee Sunita Rao added successfully. Transfer funds after 30 mins. If not done by you, call 18002586161.
+Promotion	AD-GOVIND-S	Har Ghar Tiranga: 13-15 August tak apne ghar par tiranga fehraye. Bharat sarkar ka abhiyan.
+Promotion	AD-NDMACB-S	This is a test message from NDMA. Cell Broadcast alert system test. No action required.
+Promotion	AD-SANCHR-S	Sanchar Saathi: Download the Sanchar Saathi app to check mobile connections in your name and report fraud. -DoT
+Promotion	VM-SWIGGY-S	Welcome Rohit! Avail your welcome coupon of Rs 150 on your first order. Order now on Swiggy.
+Promotion	AD-ZOMATO-S	Welcome to Zomato. Avail your welcome coupon of Rs 100 on your first order from the app.
+Promotion	VM-ZOMATO-S	Welcome to Zomato Meena, avail your welcome coupon of Rs 100 on your first order. Use code WELCOME100.
+OTP	VM-BLINKT-T	Please share 4821 OTP with our delivery partner to receive your order. Do not share it with anyone else.
+OTP	AD-ZEPTOO-S	PLEASE SHARE THIS CODE AFTER CHECKING ALL THE ITEMS IN THE DELIVERED ORDER : 5532

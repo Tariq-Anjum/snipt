@@ -29,6 +29,9 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(schema::SCHEMA_V10),
     Step::SqlThen(schema::SCHEMA_V11, repair_v11),
     Step::Sql(schema::SCHEMA_V12),
+    // v13: engine fix round 2 (service/finance tabs, card repayments, autopay and due reminders,
+    // delivery OTPs) re-analyzes every stored message with the current rules.
+    Step::SqlThen("SELECT 1;", repair_v13),
 ];
 
 /// Re-analyzes every message with the current rules (inbox tab, OTP, accounts) and rebuilds the
@@ -38,6 +41,11 @@ fn repair_v11(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute("DELETE FROM stock_trades WHERE source_sms_id IS NOT NULL", [])?;
     crate::reanalyze::reanalyze_all(tx)?;
     crate::portfolio::backfill_stocks(tx)
+}
+
+fn repair_v13(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    crate::reanalyze::reanalyze_all(tx)?;
+    Ok(())
 }
 
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;

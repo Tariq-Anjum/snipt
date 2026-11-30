@@ -2,9 +2,10 @@ use crate::accounts::{account_bank, canonical_account_digits};
 use crate::finance::{detect_payment_method, extract_account_digits};
 use crate::inbox_tab::{InboxTabInput, inbox_tab};
 use crate::jsre::js_regex;
+use crate::reminder::extract_reminder;
 use regex::Regex;
 use sms_types::payment_methods::{AccountKind, PaymentMethodDetails, PaymentMethodOverride};
-use sms_types::{InboxTab, ParsedSms, PaymentMethod};
+use sms_types::{InboxTab, ParsedSms, PaymentMethod, ReminderKind};
 use std::collections::{BTreeMap, HashSet};
 
 js_regex!(
@@ -43,7 +44,7 @@ js_regex!(
     i
 );
 js_regex!(debit_card, r"\bdebit\s*card\b", i);
-js_regex!(wallet, r"\bwallet\b", i);
+js_regex!(wallet, r"\b(?:wallet|fastag|zomato\s+money)\b", i);
 
 fn value(pattern: &Regex, body: &str) -> Option<f64> {
     pattern.captures(body)?[1]
@@ -58,6 +59,14 @@ fn day(pattern: &Regex, body: &str) -> Option<u8> {
         .parse::<u8>()
         .ok()
         .filter(|n| (1..=31).contains(n))
+}
+
+/// Due day from a bill reminder ("due by 15 June", "Amount Due ... by 05-Oct-26").
+fn reminder_due_day(body: &str) -> Option<u8> {
+    let reminder = extract_reminder(body).filter(|r| r.kind == ReminderKind::BillDue)?;
+    let text = reminder.date_text?;
+    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<u8>().ok().filter(|n| (1..=31).contains(n))
 }
 
 fn account_kind(body: &str, p: &ParsedSms) -> AccountKind {
@@ -158,7 +167,9 @@ fn apply_alert(method: &mut PaymentMethodDetails, alert: Alert<'_>) {
         if card_statement().is_match(body) {
             method.statement_day = day(statement_day(), body).or(method.statement_day);
         }
-        method.due_day = day(due_day(), body).or(method.due_day);
+        method.due_day = day(due_day(), body)
+            .or_else(|| reminder_due_day(body))
+            .or(method.due_day);
         let available = value(avail_limit(), body);
         let total = value(total_limit(), body).or_else(|| {
             let sum = available? + value(outstanding(), body)?;

@@ -182,6 +182,14 @@ impl PaymentMethod {
     }
 }
 
+/// Money moved between the user's own holdings: a card repayment or a bill/FASTag transfer.
+/// Not spend, not income.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TxnKind {
+    CardPayment,
+    Transfer,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtractedTransaction {
@@ -194,6 +202,9 @@ pub struct ExtractedTransaction {
     pub reference_id: Option<String>,
     pub available_balance: Option<f64>,
     pub is_upi: bool,
+    /// Absent for ordinary spends and income.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TxnKind>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -203,13 +214,16 @@ pub enum ReminderKind {
     Delivery,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtractedReminder {
     pub kind: ReminderKind,
     pub reference: Option<String>,
     pub date_text: Option<String>,
     pub summary: String,
+    /// Amount due, when the message states one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]

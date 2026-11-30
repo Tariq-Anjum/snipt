@@ -1,0 +1,22 @@
+# held-out finance SMS: expected parser output (never forced to pass; scripts/eval-inbox.ts reports accuracy)
+# txn = none | txn:<Direction>:<amount>:<digits or ->:<kind or -> ; rem = - | rem:<amount or ->:<date text or ->
+# txn	reminder	sender	body
+txn:Debit:15000:903:Transfer	-	JD-ICICIT-S	ICICI Bank Acc XX903 debited Rs. 15,000.00 on 05-Oct-26 InfoBIL*INFT*001234567890.Avl Bal Rs. 41,233.40.To dispute call 18002662 or SMS BLOCK 903 to 9215676766
+txn:Debit:2499.5:4417:Transfer	-	BP-ICICIT-S	ICICI Bank Acct XX4417 debited Rs. 2,499.50 on 11-Nov-26 InfoBIL*INFT*889120034455.Avl Bal Rs. 9,000.10.To dispute call 18002662
+txn:Credit:12500:2231:CardPayment	-	JD-ICICIB-S	Dear Customer, Payment of INR 12,500.00 has been received on your ICICI Bank Credit Card Account #xxx2231 on 14-JUN-26.Thank you.
+txn:Credit:3400:7781:CardPayment	-	AD-IDFCFB-S	Thank you for payment of INR 3,400.00 towards your FIRST Millennia Credit Card XX7781.
+txn:Credit:900:6650:CardPayment	-	JD-ICICIB-S	Dear Customer, Payment of INR 900.00 has been received on your ICICI Bank Credit Card Account 6650 on 02-SEP-26.Thank you.
+txn:Debit:199:4410:-	-	BP-ICICIT-S	We have successfully processed payment of INR 199.00 to Merchant NETFLIX as per your Standing Instruction on ICICI Bank Credit Card 4410. Avl Limit INR 60,000.00.
+txn:Debit:1799:5566:-	-	BP-ICICIT-S	Dear Customer, your transaction of Rs 1,799.00 using ICICI Bank Credit Card XX5566 at AMAZON PAY has been completed successfully.
+txn:Debit:84:-:-	-	VK-ZOMATO-S	Payment of Rs. 84.00 from Zomato Money Balance is successful.
+none	rem:649:05-Dec-26	BP-ICICIT-S	Payment of INR 649.00 towards Merchant NETFLIX to be debited from ICICI Bank Credit Card 4410, as per Standing Instruction SI98712, is due on 05-Dec-26. Ensure sufficient limit.
+none	rem:649:-	BP-ICICIT-S	Payment of INR 649.00 towards Merchant NETFLIX to be debited from ICICI Bank Credit Card 4410, as per Standing Instruction SI98713, is due. Please ensure sufficient limit.
+none	rem:4200:-	AD-IDFCFB-S	Dear Customer, we have still NOT received your FIRST Millennia Credit Card bill payment. Total Due: Rs 4,200, Minimum Due: Rs 210. Please pay at once to avoid late fee.
+none	rem:18440:05-Oct-26	JD-ICICIB-S	Pay Total Amount Due of Rs 18,440.00 or Minimum Amount Due of Rs 922.00 by 05-Oct-26 towards ICICI Bank Credit Card XX2231. Ignore if paid.
+none	rem:3300:15 June	AD-IDFCFB-S	Your FIRST Millennia Credit Card XX7781 bill due by 15 June. Total due Rs 3,300.
+none	rem:7250:03-Dec-26	JD-ICICIB-S	EMI of Rs 7,250 for ICICI Bank Personal Loan XX9012 is due on 03-Dec-26. Maintain sufficient balance.
+txn:Debit:500:-:Transfer	-	JD-ICICIB-S	Recharge of Rs. 500.00 for ICICI Bank FASTag linked veh. no. KA01AB1234 is processed on 12-Nov-26. Balance is Rs. 640.00.
+txn:Debit:500:1234:-	-	JD-HDFCBK-S	Rs 500 debited from a/c XX1234 on 03-Nov-26 at MART. Avl Bal Rs 8,000.00
+txn:Credit:45200:903:-	-	JD-ICICIT-S	ICICI Bank Acct XX903 credited with Rs 45,200.00 on 30-Nov-26; SALARY ACME TECH. Avl Bal Rs 61,233.40.
+none	-	AX-JIOCOM-S	Recharge Plan Expired on 12-Oct-26 for Jio Number 9000011111. Plan Name: 239 Prime.
+none	-	AX-BSESDL-S	Dear Customer, payment against CA NO. 150331229 of Rs. 1840.5 / has been received, subject to realization.

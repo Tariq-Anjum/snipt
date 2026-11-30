@@ -260,7 +260,8 @@ export function computeFinanceSummary(
       });
 
       // Foreign-currency spends stay in the ledger but not in INR totals.
-      if ((!onlyActiveCycle || inActiveCycle) && txn.currency === 'INR') {
+      // Card repayments and own-money transfers stay in the ledger but are neither spend nor income.
+      if ((!onlyActiveCycle || inActiveCycle) && txn.currency === 'INR' && !txn.kind) {
         if (txn.direction === 'Debit') {
           totalDebits += txn.amount;
           if (txn.paymentMethod === 'UPI') upiDebitTotal += txn.amount;

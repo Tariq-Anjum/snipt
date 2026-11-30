@@ -25,6 +25,17 @@ js_regex!(
     r"\b(?:use|enter)\s+(?:[0-9]+[- ]digit\s+)?(?:(?:otp|code|pin)\s+)?([0-9]{4,8})\s+(?:to|as|for)\b.{0,40}?\b(?:log ?in|sign ?in|verify|confirm|authenticate|register|activate|otp|code)\b",
     i
 );
+// Delivery handover codes: "share 4821 OTP with our delivery partner", "SHARE THIS CODE AFTER CHECKING ... : 5532".
+js_regex!(
+    otp_share_code,
+    r"\bshare\s+([0-9]{4,8})\s+(?:otp|code)\b",
+    i
+);
+js_regex!(
+    otp_share_this,
+    r"\bshare\s+this\s+(?:otp|code)\b[^0-9]{0,100}?\b([0-9]{4,8})\b",
+    i
+);
 // "Your Uber code is 3391": a bare "code" is only an OTP when the message warns against sharing it.
 js_regex!(otp_code_is, r"\bcode\s+(?:is|:)\s*([0-9]{4,8})\b", i);
 js_regex!(
@@ -62,6 +73,8 @@ pub fn extract_otp(body: &str, sender_kind: &SenderKind) -> Option<ExtractedOtp>
         otp_for_action(),
         otp_after_kw(),
         otp_use_code(),
+        otp_share_code(),
+        otp_share_this(),
     ];
     if share_warning().is_match(body) {
         regexes.push(otp_code_is());

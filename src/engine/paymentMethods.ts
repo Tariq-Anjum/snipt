@@ -1,6 +1,7 @@
 import { accountBank, canonicalAccountDigits } from './accounts';
 import { detectPaymentMethod, extractAccountDigits } from './finance';
 import { inboxTab } from './inboxTab';
+import { extractReminder } from './reminder';
 import type { ParsedSms } from './types';
 
 export type AccountKind = 'account' | 'creditCard' | 'debitCard' | 'wallet';
@@ -32,7 +33,7 @@ const STATEMENT_DAY = /\b(?:stmt|statement)\s+(?:date(?:d)?\s*[:.-]?\s*|as\s+of\
 const DUE_DAY = /\b(?:due\s*(?:date|on|by)?|pay(?:able)?\s+by)\s*(?:is|:)?\s*([0-9]{1,2})[-/. ](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|0?[1-9]|1[0-2])\b/i;
 const CARD_STATEMENT = /\b(?:statement|stmt|credit\s*card\s+bill)\b/i;
 const DEBIT_CARD = /\bdebit\s*card\b/i;
-const WALLET = /\bwallet\b/i;
+const WALLET = /\b(?:wallet|fastag|zomato\s+money)\b/i;
 
 function value(pattern: RegExp, body: string): number | null {
   const raw = pattern.exec(body)?.[1];
@@ -43,6 +44,13 @@ function value(pattern: RegExp, body: string): number | null {
 function day(pattern: RegExp, body: string): number | null {
   const n = value(pattern, body);
   return n !== null && n >= 1 && n <= 31 ? n : null;
+}
+
+/** Due day from a bill reminder ("due by 15 June", "Amount Due ... by 05-Oct-26"). */
+function reminderDueDay(body: string): number | null {
+  const r = extractReminder(body);
+  const n = r?.kind === 'BillDue' && r.dateText ? Number.parseInt(r.dateText, 10) : NaN;
+  return n >= 1 && n <= 31 ? n : null;
 }
 
 function accountKind(body: string, p: ParsedSms): AccountKind {
@@ -90,7 +98,7 @@ export function paymentMethods(
       const { body } = alert;
       if (kind === 'creditCard') {
         if (CARD_STATEMENT.test(body)) method.statementDay = day(STATEMENT_DAY, body) ?? method.statementDay;
-        method.dueDay = day(DUE_DAY, body) ?? method.dueDay;
+        method.dueDay = day(DUE_DAY, body) ?? reminderDueDay(body) ?? method.dueDay;
         const available = value(AVAIL_LIMIT, body);
         const outstanding = value(OUTSTANDING, body);
         const total = value(TOTAL_LIMIT, body) ??

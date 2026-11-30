@@ -1,4 +1,4 @@
-import type { ExtractedTransaction, PaymentMethod, TxnDirection } from './types';
+import type { ExtractedTransaction, PaymentMethod, TxnDirection, TxnKind } from './types';
 
 const FAILED_RE = /\b(?:was not (?:debited|credited|charged)|no amount (?:was )?(?:debited|charged)|(?:transaction|payment|purchase)\b.{0,65}\b(?:failed|declined|unsuccessful))\b/i;
 const REVERSAL_RE = /\b(?:reversed|refund(?:ed)?)\b/i;
@@ -27,20 +27,36 @@ const PROMO_BLOCKER_RE =
 const DUE_NOTICE_RE =
   /\b(?:is\s+due|are\s+due|due\s+(?:on|by|date)|amount\s+due|min(?:imum)?\.?\s+(?:amt\.?|amount)\s+due|ignore\s+if\s+(?:already\s+)?paid|bill\s+(?:is\s+)?generated)\b/i;
 const COMPLETED_RE = /\b(?:debited|credited|spent|withdrawn|deducted|charged)\b/i;
-const FUTURE_DEBIT_RE = /\bwill\s+be\s+(?:auto-?\s*)?(?:debited|deducted|charged)\b/i;
+const FUTURE_DEBIT_RE = /\b(?:will\s+be|to\s+be)\s+(?:auto-?\s*)?(?:debited|deducted|charged)\b/i;
+// A bill that is still unpaid ("we have still NOT received your bill payment") is a reminder, not a credit.
+const UNPAID_RE = /\bnot\s+(?:yet\s+|been\s+)?received\b|\byet\s+to\s+(?:receive|be\s+received)\b/i;
+const OTP_CONTEXT_RE = /\b(?:otp|one[- ]?time|verification\s+code|cvv)\b/i;
+// The card issuer confirms a repayment: money into the card account, neither income nor spend.
+const CARD_PAYMENT_RE =
+  /\b(?:payment\b.{0,60}?\b(?:(?:has\s+been|is|was)\s+)?received\b.{0,80}?\bcredit\s*card|thank\s+you\s+for\s+(?:the\s+|your\s+)?payment\b.{0,60}?\btowards\b.{0,80}?\bcredit\s*card)/i;
+// Debits that carry no "debited/spent": autopay processed, "your transaction of Rs X using ...", wallet balance payment.
+const PROCESSED_DEBIT_RE =
+  /\b(?:successfully\s+processed\s+(?:the\s+)?payment\s+of\b|your\s+transaction\s+of\s+(?:rs\.?|inr|₹)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+(?:using|on|at|with)\b|payment\s+of\s+(?:rs\.?|inr|₹)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+from\s+(?:[a-z]+\s+){0,3}(?:balance|wallet)\s+is\s+successful\b)/i;
+const FASTAG_RE =
+  /\brecharge\s+of\s+(?:rs\.?|inr|₹)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+for\b.{0,60}?\bfastag\b.{0,80}?\b(?:is\s+)?(?:processed|successful|done)\b/i;
+const BILL_INFT_RE = /BIL\*INFT\b/i;
 const BILLER_RECEIPT_RE =
   /\b(?:payment\b[^\n]{0,100}?\b(?:has\s+been\s+|is\s+)?received|received\s+(?:your\s+)?payment)\b/i;
 const CREDITED_RE = /\bcredited\b/i;
-// Internal fund transfer between the user's own accounts (e.g. a card bill
-// paid from savings, "InfoBIL*INFT*"): not spending, and the card spends it
-// settles are already counted.
-const OWN_TRANSFER_RE = /\b(?:INFT|self\s+transfer|own\s+account\s+transfer)\b/i;
+// Transfer between the user's own accounts: not a transaction at all. A bank
+// "InfoBIL*INFT*" debit (bill or card settlement) is kept but flagged kind
+// 'Transfer', so it stays in the ledger and out of spend totals.
+const OWN_TRANSFER_RE = /\b(?:self\s+transfer|own\s+account\s+transfer)\b/i;
+const INFT_RE = /\bINFT\b/i;
 const AMOUNT_ALL_RE = /(?:rs\.?|inr|₹)\s*[:.,]?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi;
 const BALANCE_ALL_RE =
   /(?:(?:avl|avbl|clr)\.?\s*bal|avail(?:able)?\s*bal(?:ance)?|bal(?:ance)?|(?:total\s+)?credit\s+(?:limit|lmt)|avl\.?\s*lmt|avl\.?\s*limit|avail(?:able)?\s*(?:credit\s*)?(?:limit|lmt))\s*(?:is|:)?\s*(?:rs\.?|inr|₹)\s*[:.,]?\s*(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)/gi;
 const FOREIGN_AMOUNT_RE = /\b(USD|EUR|GBP|AED|SGD)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i;
 const MERCHANT_ALL_RE =
   /\b(?:at|to|from|towards|paid\s+to|trf\s+to|vpa)\s+([A-Za-z0-9][A-Za-z0-9 &._@-]{1,32}?)(?:\s+(?:on|via|ref|upi|avl|bal|using|for|at|if)\b|[.,;]|$)/gi;
+// "to Merchant NETFLIX as per ...": autopay and standing-instruction notices name the merchant after the label.
+const MERCHANT_LABEL_RE =
+  /\bmerchant\s+([A-Za-z0-9][A-Za-z0-9 &._@-]{1,32}?)(?:\s+(?:on|via|ref|upi|avl|bal|using|for|at|if|as|towards|from|has|is|credit|debit)\b|[.,;]|$)/i;
 const UPI_PAYEE_RE = /\bUPI[-:/][0-9]{6,}[-/]([A-Za-z][A-Za-z0-9 &._-]{1,32}?)(?:\.(?:\s|$)|\s+to\s+dispute\b|$)/i;
 const NAME_CREDITED_RE = /;\s*([A-Za-z][A-Za-z0-9 &._-]{1,40}?)\s+credited\b/i;
 const PHONE_LIKE_RE = /^\+?[0-9][0-9 -]{6,}$/;
@@ -115,9 +131,12 @@ function pickMerchant(body: string): string | null {
     const p = payee[1].trim();
     if (p.length >= 2) return p;
   }
+  const labelled = MERCHANT_LABEL_RE.exec(body)?.[1].trim();
+  if (labelled && labelled.length >= 2) return labelled;
   for (const m of body.matchAll(MERCHANT_ALL_RE)) {
-    const c = m[1].trim();
-    if (c.length < 2 || PHONE_LIKE_RE.test(c)) continue;
+    // "to dispute call ..." is bank boilerplate; "to Merchant Netflix" names Netflix.
+    const c = m[1].trim().replace(/^merchant\s+/i, '');
+    if (c.length < 2 || PHONE_LIKE_RE.test(c) || /^dispute\b/i.test(c)) continue;
     return c;
   }
   return null;
@@ -135,16 +154,19 @@ export function extractTransaction(body: string): ExtractedTransaction | null {
   if (DUE_NOTICE_RE.test(body) && !COMPLETED_RE.test(body)) {
     return null;
   }
-  if (BILLER_RECEIPT_RE.test(body) && !CREDITED_RE.test(body)) {
+  if (OWN_TRANSFER_RE.test(body) || UNPAID_RE.test(body)) {
     return null;
   }
-  if (OWN_TRANSFER_RE.test(body)) {
+  const cardPayment = CARD_PAYMENT_RE.test(body);
+  if (!cardPayment && BILLER_RECEIPT_RE.test(body) && !CREDITED_RE.test(body)) {
     return null;
   }
 
-  const debitMatch = DEBIT_RE.exec(body);
+  const fastag = FASTAG_RE.test(body);
+  const processed = OTP_CONTEXT_RE.test(body) ? null : PROCESSED_DEBIT_RE.exec(body);
+  const debitMatch = DEBIT_RE.exec(body) ?? processed;
   const creditMatch = CREDIT_RE.exec(body);
-  if (!debitMatch && !creditMatch) {
+  if (!debitMatch && !creditMatch && !fastag && !cardPayment) {
     return null;
   }
 
@@ -162,14 +184,18 @@ export function extractTransaction(body: string): ExtractedTransaction | null {
   }
 
   if (reversed && creditMatch) direction = 'Credit';
+  if (fastag) direction = 'Debit';
+  if (cardPayment) direction = 'Credit';
 
-  const accountLast4 = extractAccountDigits(body);
-  const balanceMatch = BALANCE_RE.exec(body);
+  const accountLast4 = fastag ? null : extractAccountDigits(body);
+  const balanceMatch = fastag ? null : BALANCE_RE.exec(body);
   const refMatch = REF_RE.exec(body);
-  const merchantOrVpa = pickMerchant(body);
+  const billInft = BILL_INFT_RE.test(body);
+  const merchantOrVpa = fastag ? 'FASTag' : billInft ? 'Bill payment' : cardPayment ? null : pickMerchant(body);
 
   const referenceId = refMatch ? refMatch[1] : null;
-  const paymentMethod = detectPaymentMethod(body, referenceId);
+  const paymentMethod = cardPayment ? 'Credit Card' : detectPaymentMethod(body, referenceId);
+  const kind: TxnKind | undefined = cardPayment ? 'CardPayment' : fastag || INFT_RE.test(body) ? 'Transfer' : undefined;
 
   return {
     amount,
@@ -181,6 +207,7 @@ export function extractTransaction(body: string): ExtractedTransaction | null {
     referenceId,
     availableBalance: balanceMatch ? parseInr(balanceMatch[1]) : null,
     isUpi: paymentMethod === 'UPI',
+    ...(kind ? { kind } : {}),
   };
 }
 

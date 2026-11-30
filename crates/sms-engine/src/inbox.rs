@@ -327,8 +327,9 @@ pub fn compute_finance_summary_since(
                 }
             }
 
-            // Foreign-currency spends stay in the ledger but not in INR totals.
-            if (only_active_cycle && !in_active) || txn.currency != "INR" {
+            // Foreign-currency spends stay in the ledger but not in INR totals; card repayments and
+            // own-money transfers are neither spend nor income.
+            if (only_active_cycle && !in_active) || txn.currency != "INR" || txn.kind.is_some() {
                 continue;
             }
             match txn.direction {

@@ -1,7 +1,7 @@
 //! Port of finance.ts — Indian UPI / credit card / savings transaction extraction.
 
 use crate::jsre::js_regex;
-use sms_types::{ExtractedTransaction, PaymentMethod, TxnDirection, js};
+use sms_types::{ExtractedTransaction, PaymentMethod, TxnDirection, TxnKind, js};
 
 js_regex!(
     amount_re,
@@ -49,6 +49,11 @@ js_regex!(
     i
 );
 js_regex!(
+    merchant_label_re,
+    r"\bmerchant\s+([A-Za-z0-9][A-Za-z0-9 &._@-]{1,32}?)(?:\s+(?:on|via|ref|upi|avl|bal|using|for|at|if|as|towards|from|has|is|credit|debit)\b|[.,;]|$)",
+    i
+);
+js_regex!(
     debit_re,
     r"\b(?:debited|spent|paid|sent|withdrawn|deducted|purchase|dr|charged)\b",
     i
@@ -82,19 +87,49 @@ js_regex!(
 );
 js_regex!(
     future_debit_re,
-    r"\bwill\s+be\s+(?:auto-?\s*)?(?:debited|deducted|charged)\b",
+    r"\b(?:will\s+be|to\s+be)\s+(?:auto-?\s*)?(?:debited|deducted|charged)\b",
     i
 );
+// A bill that is still unpaid is a reminder, not a credit.
+js_regex!(
+    unpaid_re,
+    r"\bnot\s+(?:yet\s+|been\s+)?received\b|\byet\s+to\s+(?:receive|be\s+received)\b",
+    i
+);
+js_regex!(
+    otp_context_re,
+    r"\b(?:otp|one[- ]?time|verification\s+code|cvv)\b",
+    i
+);
+// The card issuer confirms a repayment: money into the card account, neither income nor spend.
+js_regex!(
+    card_payment_re,
+    r"\b(?:payment\b.{0,60}?\b(?:(?:has\s+been|is|was)\s+)?received\b.{0,80}?\bcredit\s*card|thank\s+you\s+for\s+(?:the\s+|your\s+)?payment\b.{0,60}?\btowards\b.{0,80}?\bcredit\s*card)",
+    i
+);
+// Debits that carry no "debited/spent": autopay processed, "your transaction of Rs X using ...", wallet balance payment.
+js_regex!(
+    processed_debit_re,
+    r"\b(?:successfully\s+processed\s+(?:the\s+)?payment\s+of\b|your\s+transaction\s+of\s+(?:rs\.?|inr|₹)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+(?:using|on|at|with)\b|payment\s+of\s+(?:rs\.?|inr|₹)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+from\s+(?:[a-z]+\s+){0,3}(?:balance|wallet)\s+is\s+successful\b)",
+    i
+);
+js_regex!(
+    fastag_re,
+    r"\brecharge\s+of\s+(?:rs\.?|inr|₹)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?\s+for\b.{0,60}?\bfastag\b.{0,80}?\b(?:is\s+)?(?:processed|successful|done)\b",
+    i
+);
+js_regex!(bill_inft_re, r"BIL\*INFT\b", i);
+js_regex!(inft_re, r"\bINFT\b", i);
 js_regex!(
     biller_receipt_re,
     r"\b(?:payment\b[^\n]{0,100}?\b(?:has\s+been\s+|is\s+)?received|received\s+(?:your\s+)?payment)\b",
     i
 );
 js_regex!(credited_re, r"\bcredited\b", i);
-// Own-account transfer (card bill from savings, "InfoBIL*INFT*"): not spending.
+// Transfer between the user's own accounts: not a transaction. A bank "InfoBIL*INFT*" debit is kept as kind Transfer.
 js_regex!(
     own_transfer_re,
-    r"\b(?:INFT|self\s+transfer|own\s+account\s+transfer)\b",
+    r"\b(?:self\s+transfer|own\s+account\s+transfer)\b",
     i
 );
 js_regex!(
@@ -178,6 +213,9 @@ fn pick_amount(body: &str) -> Option<(f64, String)> {
     inr.map(|(n, _)| (n, "INR".to_string()))
 }
 
+js_regex!(merchant_prefix_re, r"^merchant\s+", i);
+js_regex!(dispute_re, r"^dispute\b", i);
+
 fn pick_merchant(body: &str) -> Option<String> {
     if let Some(c) = upi_payee_re()
         .captures(body)
@@ -188,10 +226,23 @@ fn pick_merchant(body: &str) -> Option<String> {
             return Some(p);
         }
     }
+    if let Some(c) = merchant_label_re().captures(body) {
+        let label = js::trim(&c[1]);
+        if js::utf16_len(label) >= 2 {
+            return Some(label.to_string());
+        }
+    }
+    // "to dispute call ..." is bank boilerplate; "to Merchant Netflix" names Netflix.
     merchant_re()
         .captures_iter(body)
-        .map(|c| js::trim(&c[1]).to_string())
-        .find(|m| js::utf16_len(m) >= 2 && !phone_like_re().is_match(m))
+        .map(|c| {
+            merchant_prefix_re()
+                .replace(js::trim(&c[1]), "")
+                .into_owned()
+        })
+        .find(|m| {
+            js::utf16_len(m) >= 2 && !phone_like_re().is_match(m) && !dispute_re().is_match(m)
+        })
 }
 
 pub fn extract_transaction(body: &str) -> Option<ExtractedTransaction> {
@@ -208,20 +259,29 @@ pub fn extract_transaction(body: &str) -> Option<ExtractedTransaction> {
     if due_notice_re().is_match(body) && !completed_re().is_match(body) {
         return None;
     }
-    if biller_receipt_re().is_match(body) && !credited_re().is_match(body) {
+    if own_transfer_re().is_match(body) || unpaid_re().is_match(body) {
         return None;
     }
-    if own_transfer_re().is_match(body) {
+    let card_payment = card_payment_re().is_match(body);
+    if !card_payment && biller_receipt_re().is_match(body) && !credited_re().is_match(body) {
         return None;
     }
-    let debit = debit_re().find(body);
+    let fastag = fastag_re().is_match(body);
+    let processed = if otp_context_re().is_match(body) {
+        None
+    } else {
+        processed_debit_re().find(body)
+    };
+    let debit = debit_re().find(body).or(processed);
     let credit = credit_re().find(body);
-    if debit.is_none() && credit.is_none() {
+    if debit.is_none() && credit.is_none() && !fastag && !card_payment {
         return None;
     }
     let (amount, currency) = pick_amount(body)?;
 
     let direction = match (debit, credit) {
+        _ if card_payment => TxnDirection::Credit,
+        _ if fastag => TxnDirection::Debit,
         (_, Some(_)) if reversed => TxnDirection::Credit,
         (Some(_), None) => TxnDirection::Debit,
         (None, Some(_)) => TxnDirection::Credit,
@@ -235,12 +295,39 @@ pub fn extract_transaction(body: &str) -> Option<ExtractedTransaction> {
         (None, None) => TxnDirection::Unknown,
     };
 
-    let account = extract_account_digits(body).map(str::to_owned);
-    let balance = balance_re().captures(body).and_then(|c| parse_inr(&c[1]));
+    let account = if fastag {
+        None
+    } else {
+        extract_account_digits(body).map(str::to_owned)
+    };
+    let balance = if fastag {
+        None
+    } else {
+        balance_re().captures(body).and_then(|c| parse_inr(&c[1]))
+    };
     let reference_id = ref_re().captures(body).map(|c| c[1].to_string());
-    let merchant_or_vpa = pick_merchant(body);
+    let merchant_or_vpa = if fastag {
+        Some("FASTag".to_string())
+    } else if bill_inft_re().is_match(body) {
+        Some("Bill payment".to_string())
+    } else if card_payment {
+        None
+    } else {
+        pick_merchant(body)
+    };
 
-    let payment_method = detect_payment_method(body, reference_id.as_deref());
+    let payment_method = if card_payment {
+        PaymentMethod::CreditCard
+    } else {
+        detect_payment_method(body, reference_id.as_deref())
+    };
+    let kind = if card_payment {
+        Some(TxnKind::CardPayment)
+    } else if fastag || inft_re().is_match(body) {
+        Some(TxnKind::Transfer)
+    } else {
+        None
+    };
 
     Some(ExtractedTransaction {
         amount,
@@ -252,6 +339,7 @@ pub fn extract_transaction(body: &str) -> Option<ExtractedTransaction> {
         reference_id,
         available_balance: balance,
         is_upi: payment_method == PaymentMethod::Upi,
+        kind,
     })
 }
 

@@ -7,7 +7,7 @@
  * Deterministic: fixed nowMs, and crypto.getRandomValues is replaced by a seeded
  * generator only while the backup fixture is created (test passphrase constant).
  */
-import { heldOutInbox, labelledInbox } from './eval-inbox';
+import { heldOutFinance, heldOutInbox, labelledInbox } from './eval-inbox';
 import { computeStockPortfolio, createSeedStockTrades, DEFAULT_LTP_MAP, parseStockSms } from "../src/engine/stocks";
 import { inboxTab } from '../src/engine/inboxTab';
 import { createHash } from 'node:crypto';
@@ -226,7 +226,7 @@ const hazardInputs: RawSms[] = [
   makeSms('VM-LABXYZ-S', 'Dear Customer, Lab No 559000, your report is ready. You can collect from counter / download from https://example.org/'),
   makeSms('BP-ICICIT-S', 'MICROSOFT INDIA refund of Rs 2.00 credited to ICICI Bank Credit Card XX1111 on 29-OCT-26. Revised total due Rs 20,086.06, minimum due Rs 12,348.55'),
 ];
-const analyzeInputs = [...seed, ...bulkOnly.slice(0, 2000), ...hazardInputs.map(canon)];
+const analyzeInputs = [...seed, ...bulkOnly.slice(0, 2000), ...hazardInputs.map(canon), ...heldOutFinance().map(({ sms }) => canon(sms))];
 const fnvInputs = [
   '', 'foobar', 'a', 'kyc', 'lottery', '₹', 'हिन्दी', 'اردو', '😀', 'aĀb', 'é', 'İ',
   'ok_bye', 'flat_50', '﻿', 'x'.repeat(100),

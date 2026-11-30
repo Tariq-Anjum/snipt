@@ -73,6 +73,9 @@ export const PAYMENT_METHODS: readonly PaymentMethod[] = [
   'Savings Account',
 ] as const;
 
+/** Money moved between the user's own holdings: a card repayment or a bill/FASTag transfer. Not spend, not income. */
+export type TxnKind = 'CardPayment' | 'Transfer';
+
 export interface ExtractedTransaction {
   amount: number;
   currency: string;
@@ -83,6 +86,8 @@ export interface ExtractedTransaction {
   referenceId: string | null;
   availableBalance: number | null;
   isUpi: boolean;
+  /** Absent for ordinary spends and income. */
+  kind?: TxnKind;
 }
 
 export type ReminderKind = 'BillDue' | 'TravelPnr' | 'Delivery';
@@ -92,6 +97,8 @@ export interface ExtractedReminder {
   reference: string | null;
   dateText: string | null;
   summary: string;
+  /** Amount due, when the message states one. */
+  amount?: number;
 }
 
 export type ClassificationReason =

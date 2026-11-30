@@ -176,3 +176,17 @@ Banking	BZ-SCBANK-T	INR 50.00 debited from account XXXXXX781291, then credited t
 Transactions	VM-LIVCNF-S	SonyLIV subscription 7112891 is activated and will autorenew on 30-Dec.
 Transactions	AX-LICIND-S	Premium for your policy 183836012 is due on 12-Dec.
 Transactions	BZ-TPPLAY-S	DTH recharge of Rs. 293 completed for your subscriber ID. Valid through 09-Dec.
+# engine fix round 2: wording variants of the new shapes (invented)
+Transactions	VM-AIRFBR-S	Dear Customer, your request 9900123 has been updated. Our technician will call you before the visit.
+Transactions	VM-AIRFBR-T	Your complaint no 77120045 has been closed. Thank you for your patience.
+Transactions	AD-ZUDIOO-S	Thanks for shopping at Zudio! View your e-bill here: zudio.example/b/88123
+Transactions	AX-AIRTEL-S	Your Airtel prepaid plan has expired. Recharge now to continue enjoying calls and data.
+Transactions	VM-AMAZON-S	We have delivered your Amazon order: 4451200988 on 2026-11-28 to Ravi.
+Transactions	VM-FLPKRT-P	Your Flipkart return (Return ID: RET55120) has been initiated. Pickup will be arranged.
+Banking	AD-EPFOHO-S	Dear Member, your EPF passbook balance is Rs. 1,20,000/-. Visit the member portal for details.
+Banking	VM-PAYTMB-S	Rs 200.00 has been added to your Paytm Wallet. Thank you.
+Banking	VM-SODEXO-S	Your Sodexo card ending 4455 will expire on 31-01-2027. Renewal will be processed.
+Banking	VK-SBIBNK-S	New payee Anita Rao added to your SBI account. You can transfer after 30 min.
+Promotion	AX-AIRTEL-P	Upgrade offer: recharge now with Rs 299 plan and get 5GB extra data. T&Cs apply.
+Promotion	VM-PAYTMB-P	Rs 500 cashback added to your wallet! Shop now at Fashion Hub and win big.
+OTP	AD-SWIGGY-S	Please share 7821 OTP with the delivery executive to hand over your order.

@@ -262,7 +262,7 @@ export function computeAnalyticsOverview(
   const currentMonth = now.getMonth();
 
   const unified = [
-    ...summary.transactions.map((t) => ({
+    ...summary.transactions.filter((t) => !t.txn.kind).map((t) => ({
       amount: t.txn.amount,
       direction: t.txn.direction,
       paymentMethod: t.txn.paymentMethod,

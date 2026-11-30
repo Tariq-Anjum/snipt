@@ -14,6 +14,10 @@ const OTP_PREFIXED = /\bG-([0-9]{6})\b/i;
 const OTP_USE_CODE =
   /\b(?:use|enter)\s+(?:[0-9]+[- ]digit\s+)?(?:(?:otp|code|pin)\s+)?([0-9]{4,8})\s+(?:to|as|for)\b.{0,40}?\b(?:log ?in|sign ?in|verify|confirm|authenticate|register|activate|otp|code)\b/i;
 
+// "Please share 4821 OTP with our delivery partner" / "SHARE THIS CODE AFTER CHECKING THE ITEMS : 5532": delivery handover codes.
+const OTP_SHARE_CODE = /\bshare\s+([0-9]{4,8})\s+(?:otp|code)\b/i;
+const OTP_SHARE_THIS = /\bshare\s+this\s+(?:otp|code)\b[^0-9]{0,100}?\b([0-9]{4,8})\b/i;
+
 // "Your Uber code is 3391": a bare "code" is only an OTP when the message warns against sharing it.
 const OTP_CODE_IS = /\bcode\s+(?:is|:)\s*([0-9]{4,8})\b/i;
 const SHARE_WARNING = /\b(?:do\s+not|don'?t|never)\s+(?:share|disclose|tell)\b/i;
@@ -21,7 +25,7 @@ const SHARE_WARNING = /\b(?:do\s+not|don'?t|never)\s+(?:share|disclose|tell)\b/i
 const FALSE_POSITIVE_PREFIX = /(?:rs\.?|inr|₹|a\/c|acct|xx+|ending)\s*$/i;
 
 export function extractOtp(body: string, senderKind: SenderKind): ExtractedOtp | null {
-  const regexes = [OTP_PREFIXED, OTP_BEFORE_KW, OTP_FOR_ACTION, OTP_AFTER_KW, OTP_USE_CODE,
+  const regexes = [OTP_PREFIXED, OTP_BEFORE_KW, OTP_FOR_ACTION, OTP_AFTER_KW, OTP_USE_CODE, OTP_SHARE_CODE, OTP_SHARE_THIS,
     ...SHARE_WARNING.test(body) ? [OTP_CODE_IS] : []];
 
   for (const re of regexes) {
