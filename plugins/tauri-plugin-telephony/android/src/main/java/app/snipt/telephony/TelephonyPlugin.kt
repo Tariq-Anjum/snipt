@@ -89,7 +89,6 @@ class SmsConversationArgs {
 @InvokeArg
 class ThreadIdsArgs {
     var threadIds: LongArray = LongArray(0)
-    var vaulted: Boolean = false
 }
 
 @InvokeArg
@@ -592,21 +591,23 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         }.start()
     }
 
-    /** The core marked these conversations read or moved them into the vault: their notifications go. */
+    /** The core moved these conversations into the vault. Clear both preview surfaces independently. */
     @Command
     fun cancelNotifications(invoke: Invoke) {
         val a = invoke.parseArgs(ThreadIdsArgs::class.java)
         val ctx = activity.applicationContext
         Thread {
-            // `ok` false = something old may still show: the caller retries and then warns the user.
-            val ok = try {
-                val notifications = Notifier.cancelThreads(ctx, a.threadIds.toList())
-                val widgets = !a.vaulted || SniptWidgets.clearPreviews(ctx)
-                notifications && widgets
-            } catch (e: RuntimeException) {
+            val notifications = try {
+                Notifier.cancelThreads(ctx, a.threadIds.toList())
+            } catch (_: RuntimeException) {
                 false
             }
-            invoke.resolve(JSObject().put("ok", ok))
+            val widgets = try {
+                SniptWidgets.clearPreviews(ctx)
+            } catch (_: RuntimeException) {
+                false
+            }
+            invoke.resolve(JSObject().put("notificationsCleared", notifications).put("widgetsCleared", widgets))
         }.start()
     }
 

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use sms_crypto::message_vault::Key;
 use sms_engine::stocks::parse_stock_sms;
 use sms_engine::{
     Analysis, SmsEngine,
@@ -35,8 +36,7 @@ fn symbol_valid(symbol: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'&' | b'-' | b'.' | b'_'))
 }
 
-/// Writes one trade; returns whether a row was inserted or updated.
-fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -> Result<bool> {
+fn validate_trade(trade: &StockTrade) -> Result<()> {
     if !id_valid(&trade.id)
         || !symbol_valid(&trade.symbol)
         || !is_valid_timestamp_ms(trade.timestamp_ms)
@@ -49,6 +49,12 @@ fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -> Result<bo
     {
         return Err(StoreError::Invalid("invalid stock trade"));
     }
+    Ok(())
+}
+
+/// Writes one trade; returns whether a row was inserted or updated.
+pub(crate) fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -> Result<bool> {
+    validate_trade(trade)?;
     // A conflict never changes `hidden`: re-ingesting an SMS the user hid keeps it hidden.
     let changed = conn.prepare_cached(
         "INSERT INTO stock_trades(id,symbol,company_name,exchange,side,quantity,price_per_share,
@@ -67,41 +73,35 @@ fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -> Result<bo
 }
 
 pub(crate) fn ingest_stock(conn: &Connection, sms: &RawSms, analysis: &Analysis) -> Result<()> {
-    ingest_stock_with_body(conn, sms, analysis, true)
-}
-
-pub(crate) fn ingest_stock_with_body(conn: &Connection, sms: &RawSms, analysis: &Analysis, keep_body: bool) -> Result<()> {
-    if sms.is_outgoing || sms.is_known_contact {
-        return Ok(());
-    }
-    if let Some(mut trade) = parse_stock_sms(&sms.body, &sms.sender, sms.timestamp_ms, Some(sms.id)) {
-        if trade.side == TradeSide::Dividend {
-            // Automatic dividends are posted payouts, not announcements or mutual fund scheme names.
-            let text = sms.body.to_ascii_lowercase();
-            if !text.contains("credited") && !text.contains("paid") && !text.contains("received") {
-                return Ok(());
-            }
-        }
-        if !symbol_valid(&trade.symbol) || !(trade.quantity * trade.price).is_finite() {
-            return Ok(());
-        }
-        let tab = inbox_tab(InboxTabInput {
-            sender: &sms.sender,
-            sender_kind: &analysis.sender_kind,
-            body: &sms.body,
-            classification: &analysis.classification,
-            finance_parsed: analysis.transaction.as_ref(),
-            is_saved_contact: sms.is_known_contact,
-            has_otp: analysis.otp.is_some(),
-        });
-        // A finance alert can be a dividend, but a fund holding isn't an equity trade.
-        if tab != InboxTab::Trading || sms.body.to_ascii_lowercase().contains("folio") {
-            return Ok(());
-        }
-        if !keep_body { trade.source_body = None; }
+    if let Some(trade) = stock_from_sms(sms, analysis) {
         save_trade(conn, &trade, false)?;
     }
     Ok(())
+}
+
+pub(crate) fn stock_from_sms(sms: &RawSms, analysis: &Analysis) -> Option<StockTrade> {
+    if sms.is_outgoing || sms.is_known_contact {
+        return None;
+    }
+    let trade = parse_stock_sms(&sms.body, &sms.sender, sms.timestamp_ms, Some(sms.id))?;
+    let text = sms.body.to_ascii_lowercase();
+    // Automatic dividends are posted payouts, not announcements or mutual fund scheme names.
+    if trade.side == TradeSide::Dividend
+        && !text.contains("credited") && !text.contains("paid") && !text.contains("received")
+    {
+        return None;
+    }
+    let tab = inbox_tab(InboxTabInput {
+        sender: &sms.sender,
+        sender_kind: &analysis.sender_kind,
+        body: &sms.body,
+        classification: &analysis.classification,
+        finance_parsed: analysis.transaction.as_ref(),
+        is_saved_contact: sms.is_known_contact,
+        has_otp: analysis.otp.is_some(),
+    });
+    (tab == InboxTab::Trading && !text.contains("folio") && validate_trade(&trade).is_ok())
+        .then_some(trade)
 }
 
 pub(crate) fn backfill_stocks(conn: &Connection) -> Result<()> {
@@ -232,14 +232,44 @@ fn read_rows<T: DeserializeOwned>(conn: &Connection, sql: &str) -> Result<Vec<T>
         .collect()
 }
 
-impl Store {
-    pub fn portfolio_data(&self) -> Result<PortfolioData> {
-        let stock_trades = read_rows(&self.conn, "SELECT json_object(
+const TRADE_JSON: &str = "SELECT json_object(
             'id',id,'symbol',symbol,'companyName',company_name,'exchange',exchange,'side',side,
             'quantity',quantity,'price',price_per_share,'fees',charges,'timestampMs',timestamp_ms,
             'broker',broker,'note',note,'source',source,'sourceSmsId',source_sms_id,'sourceBody',raw_sms,
             'hidden',json(CASE hidden WHEN 1 THEN 'true' ELSE 'false' END))
-         FROM stock_trades ORDER BY timestamp_ms,rowid")?;
+         FROM stock_trades";
+
+pub(crate) fn trades_for_sms(conn: &Connection, id: i64) -> Result<Vec<StockTrade>> {
+    conn.prepare_cached(&format!("{TRADE_JSON} WHERE source_sms_id = ?1 ORDER BY rowid"))?
+        .query_map([id], |row| row.get::<_, String>(0))?
+        .map(|row| Ok(serde_json::from_str(&row?)?))
+        .collect()
+}
+
+pub(crate) fn remap_trade(trade: &mut StockTrade, id: i64) {
+    if trade.source_sms_id != Some(id) {
+        let tag = if trade.side == TradeSide::Dividend { "div" } else { "trd" };
+        trade.id = format!("sms-{tag}-{id}-{}", trade.symbol.to_ascii_uppercase());
+        trade.source_sms_id = Some(id);
+    }
+}
+
+impl Store {
+    pub fn portfolio_data(&self) -> Result<PortfolioData> {
+        self.portfolio_data_with_vault(None)
+    }
+
+    pub fn portfolio_data_with_vault(&self, key: Option<&Key>) -> Result<PortfolioData> {
+        let mut stock_trades = read_rows(&self.conn, &format!(
+            "{TRADE_JSON} WHERE NOT EXISTS (
+                SELECT 1 FROM messages m JOIN vault_threads v USING(thread_id)
+                WHERE m.id = stock_trades.source_sms_id
+            ) ORDER BY timestamp_ms,rowid"
+        ))?;
+        if let Some(key) = key {
+            stock_trades.extend(self.vault_trades(key)?);
+            stock_trades.sort_by_key(|trade| trade.timestamp_ms);
+        }
         let stock_ltp = read_rows::<(String, StockLtp)>(
             &self.conn,
             "SELECT json_array(symbol,
@@ -287,6 +317,15 @@ impl Store {
     }
 
     pub fn update_portfolio_data(&mut self, change: &PortfolioChange, now_ms: i64) -> Result<()> {
+        self.update_portfolio_with_vault(change, now_ms, None)
+    }
+
+    pub fn update_portfolio_with_vault(
+        &mut self,
+        change: &PortfolioChange,
+        now_ms: i64,
+        key: Option<&Key>,
+    ) -> Result<()> {
         use PortfolioChange::*;
         let tx = write_tx(&mut self.conn)?;
         match change {
@@ -307,6 +346,9 @@ impl Store {
                 )?;
             }
             HideTrade { id, hidden } => {
+                if let Some(key) = key {
+                    crate::vault::hide_trade(&tx, id, *hidden, key)?;
+                }
                 // Only SMS-derived trades are hidden; manual ones are deleted instead.
                 tx.execute(
                     "UPDATE stock_trades SET hidden = ?2
@@ -379,34 +421,7 @@ pub(crate) fn merge_portfolio(
     legacy: bool,
 ) -> Result<PortfolioMergeReport> {
     let mut report = PortfolioMergeReport::default();
-    for trade in &data.stock_trades {
-        let mut trade = trade.clone();
-        if let Some(source) = trade.source_sms_id {
-            // SMS trades follow their message; a trade whose message is not restored is dropped.
-            let Some(mapped) = message_ids.get(&source) else {
-                continue;
-            };
-            let tag = if trade.side == TradeSide::Dividend {
-                "div"
-            } else {
-                "trd"
-            };
-            trade.id = format!("sms-{tag}-{mapped}-{}", trade.symbol.to_ascii_uppercase());
-            trade.source_sms_id = Some(*mapped);
-            if conn.prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND vault_record IS NOT NULL")?.exists([mapped])? {
-                trade.source_body = None;
-            }
-        }
-        let hidden = trade.hidden && trade.source_sms_id.is_some();
-        let id = trade.id.clone();
-        tally(save_trade(conn, &trade, false), &mut report)?;
-        if hidden {
-            conn.execute(
-                "UPDATE stock_trades SET hidden = 1 WHERE id = ?1 AND source_sms_id IS NOT NULL",
-                [&id],
-            )?;
-        }
-    }
+    merge_trades(conn, &data.stock_trades, message_ids, &mut report)?;
     for (symbol, price) in &data.stock_ltp {
         tally(save_price(conn, symbol, price, legacy), &mut report)?;
     }
@@ -437,6 +452,43 @@ pub(crate) fn merge_portfolio(
     }
     crate::payment_methods::merge_overrides(conn, &data.payment_method_overrides)?;
     Ok(report)
+}
+
+fn merge_trades(
+    conn: &Connection,
+    trades: &[StockTrade],
+    message_ids: &HashMap<i64, i64>,
+    report: &mut PortfolioMergeReport,
+) -> Result<()> {
+    let mut protected = HashMap::<i64, Vec<StockTrade>>::new();
+    for trade in trades {
+        let mut trade = trade.clone();
+        if let Some(source) = trade.source_sms_id {
+            let Some(&mapped) = message_ids.get(&source) else {
+                continue;
+            };
+            remap_trade(&mut trade, mapped);
+            if crate::vault::has_sealed_message(conn, mapped)? {
+                if validate_trade(&trade).is_ok() {
+                    protected.entry(mapped).or_default().push(trade);
+                } else {
+                    report.skipped += 1;
+                }
+                continue;
+            }
+        }
+        tally(save_trade(conn, &trade, false), report)?;
+        if trade.hidden && trade.source_sms_id.is_some() {
+            conn.execute(
+                "UPDATE stock_trades SET hidden = 1 WHERE id = ?1 AND source_sms_id IS NOT NULL",
+                [&trade.id],
+            )?;
+        }
+    }
+    for (id, trades) in protected {
+        crate::vault::import_sealed_trades(conn, id, &trades)?;
+    }
+    Ok(())
 }
 
 fn row_exists(conn: &Connection, message_id: i64) -> Result<bool> {
@@ -493,6 +545,7 @@ impl Store {
             }
             trade.source = TradeSource::Manual;
             trade.source_sms_id = None;
+            trade.source_body = None;
             trade.hidden = false;
             true
         });

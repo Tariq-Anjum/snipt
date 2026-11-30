@@ -1,7 +1,7 @@
 import { defaultSavingsGoals, type ManualTransaction, type SavingsGoal, type TransactionOverride } from './personalFinance';
 import { createSeedStockTrades, type StockTrade } from './stocks';
 
-/** localStorage keys the pre-database UI used for the portfolio. They are left in place as a backup. */
+/** localStorage keys the pre-database UI used for the portfolio. */
 export const LEGACY_PORTFOLIO_KEYS = {
   trades: 'snipt-stock-trades-v1',
   quotes: 'snipt-stock-ltp-v1',
@@ -68,17 +68,57 @@ export function collectLegacyPortfolio(storage: StorageReader): string | null {
   return empty ? null : JSON.stringify({ ...portfolio, epfBalance: Number.isFinite(portfolio.epfBalance) ? portfolio.epfBalance : null });
 }
 
-/**
- * Runs the one-time import: skipped when it already ran, otherwise collects the old data, imports it, and marks
- * the run done. A failed import does not set the flag, so it is retried on the next start.
- */
+type LegacyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+export function cleanLegacyTrades(storage: LegacyStorage, messageIds?: readonly number[]): void {
+  const key = LEGACY_PORTFOLIO_KEYS.trades;
+  const original = storage.getItem(key);
+  if (original === null) return;
+
+  let value: unknown;
+  try {
+    value = JSON.parse(original);
+  } catch {
+    storage.removeItem(key);
+    return;
+  }
+  if (!Array.isArray(value)) {
+    storage.removeItem(key);
+    return;
+  }
+
+  const ids = new Set(messageIds);
+  let changed = false;
+  const retained = value.filter((trade: Partial<StockTrade> | null) => {
+    if (!trade || typeof trade !== 'object') return true;
+    const encodedId = typeof trade.id === 'string' ? /^sms-(?:trd|div)-(\d+)-/.exec(trade.id)?.[1] : undefined;
+    const sourceIds = [Number(trade.sourceSmsId), Number(encodedId)].filter((id) => Number.isSafeInteger(id) && id > 0);
+    // Ingest already owns SMS trades. Dropping their old copies also covers conversations vaulted before this update.
+    if (messageIds ? sourceIds.some((id) => ids.has(id)) : sourceIds.length > 0) {
+      changed = true;
+      return false;
+    }
+    if (!messageIds && 'sourceBody' in trade) {
+      delete trade.sourceBody;
+      changed = true;
+    }
+    return true;
+  });
+  if (changed) {
+    if (retained.length) storage.setItem(key, JSON.stringify(retained));
+    else storage.removeItem(key);
+  }
+}
+
+/** The done flag is written after both import and local cleanup succeed. */
 export async function runLegacyPortfolioImport(
-  storage: Pick<Storage, 'getItem' | 'setItem'>,
+  storage: LegacyStorage,
   importFn: (json: string) => Promise<{ imported: number; skipped: number }>
 ): Promise<{ imported: number; skipped: number } | null> {
-  if (storage.getItem(LEGACY_PORTFOLIO_DONE_KEY)) return null;
-  const json = collectLegacyPortfolio(storage);
+  const done = storage.getItem(LEGACY_PORTFOLIO_DONE_KEY);
+  const json = done ? null : collectLegacyPortfolio(storage);
   const report = json ? await importFn(json) : null;
-  storage.setItem(LEGACY_PORTFOLIO_DONE_KEY, new Date().toISOString());
+  cleanLegacyTrades(storage);
+  if (!done) storage.setItem(LEGACY_PORTFOLIO_DONE_KEY, new Date().toISOString());
   return report;
 }

@@ -15,7 +15,7 @@ const EMPTY: PortfolioData = {
 /**
  * Stock trades, manual transactions, overrides, goals and EPF live in the core's database (native: SQLite,
  * dev browser: the in-page store). The first run after the upgrade moves the old localStorage copy over once;
- * the old keys stay until that import succeeded and are never deleted by this code.
+ * the old SMS text is cleared after the import succeeds.
  */
 export function usePortfolio(version: number, onError: (message: string) => void) {
   const [data, setData] = useState<PortfolioData>(EMPTY);
@@ -29,7 +29,7 @@ export function usePortfolio(version: number, onError: (message: string) => void
       if (report && report.skipped > 0) onError(`Moved your saved portfolio. ${report.skipped} damaged entries were skipped.`);
     }).catch(() => {
       // The done flag is only set after a successful import, so the next start tries again.
-      onError('Could not move your saved portfolio into the new database yet. It will retry next time.');
+      onError('Could not finish moving and cleaning up your older portfolio. Snipt will retry the next time it opens.');
     });
     await migration.current;
     const next = await portfolioData();
@@ -54,5 +54,10 @@ export function usePortfolio(version: number, onError: (message: string) => void
     }
   }, [refresh, onError]);
 
-  return { data, loaded, change };
+  const invalidateStocks = useCallback(() => {
+    request.current += 1;
+    setData((current) => ({ ...current, stockTrades: [] }));
+  }, []);
+
+  return { data, loaded, change, invalidateStocks };
 }

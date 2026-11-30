@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_telephony::TelephonyExt;
 
-use tauri_plugin_telephony::models::{BackRequest, PowerState, ProviderIds, ReadNotification, SendRequest, ThreadIds};
+use tauri_plugin_telephony::models::{BackRequest, PowerState, ProviderIds, ReadNotification, SendRequest, ThreadIds, VaultPreviewCleanup};
 use zeroize::Zeroizing;
 
 use crate::core::{
@@ -154,21 +154,13 @@ pub async fn archive(state: State<'_, AppState>, thread_id: i64, archived: bool)
     state.run(move |c| c.archive(thread_id, archived)).await
 }
 
-/// Outcome of a vault move. The move itself is saved; `cleanup_failed` says the old notifications or widget
-/// previews of the moved conversations could not be cleared (tried twice), so the UI warns the user.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultMoveOutcome {
-    pub cleanup_failed: bool,
-}
-
-/// True when `attempt` succeeds on the first try or on one retry.
-async fn succeeds_with_one_retry<F, Fut>(mut attempt: F) -> bool
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    attempt().await || attempt().await
+    message_ids: Vec<i64>,
+    database_cleanup_failed: bool,
+    notification_cleanup_failed: bool,
+    widget_cleanup_failed: bool,
 }
 
 #[tauri::command]
@@ -179,30 +171,47 @@ pub async fn set_threads_vaulted<R: Runtime>(
     vaulted: bool,
 ) -> CmdResult<VaultMoveOutcome> {
     let moved = thread_ids.clone();
-    state
-        .run(move |c| c.set_threads_vaulted(&thread_ids, vaulted))
-        .await?;
-    // Notifications already posted for a conversation that just went into the vault, and the widget preview that
-    // may show it, go before this call returns. A native failure (or a missing reply) is retried once, then
-    // reported to the UI instead of being ignored.
-    let mut cleanup_failed = false;
-    if vaulted && cfg!(target_os = "android") {
-        cleanup_failed = !succeeds_with_one_retry(|| {
-            let ids = moved.clone();
-            let app = &app;
-            async move {
-                matches!(
-                    native(app, move |a| a
-                        .telephony()
-                        .cancel_notifications(ThreadIds { thread_ids: ids, vaulted: true }))
-                    .await,
-                    Some(Ok(done)) if done.ok
-                )
+    let saved = state.run(move |c| c.set_threads_vaulted(&thread_ids, vaulted)).await?;
+    Ok(finish_vault_move(saved, vaulted && cfg!(target_os = "android"), || {
+        let thread_ids = moved.clone();
+        let app = &app;
+        async move {
+            native(app, move |a| a.telephony().cancel_notifications(ThreadIds { thread_ids }))
+                .await
+                .and_then(Result::ok)
+        }
+    }).await)
+}
+
+async fn finish_vault_move<F>(
+    saved: sms_store::VaultMove,
+    clear_previews: bool,
+    mut attempt: impl FnMut() -> F,
+) -> VaultMoveOutcome
+where
+    F: std::future::Future<Output = Option<VaultPreviewCleanup>>,
+{
+    let mut cleared = VaultPreviewCleanup {
+        notifications_cleared: !clear_previews,
+        widgets_cleared: !clear_previews,
+    };
+    if clear_previews {
+        for _ in 0..2 {
+            if let Some(done) = attempt().await {
+                cleared.notifications_cleared |= done.notifications_cleared;
+                cleared.widgets_cleared |= done.widgets_cleared;
             }
-        })
-        .await;
+            if cleared.notifications_cleared && cleared.widgets_cleared {
+                break;
+            }
+        }
     }
-    Ok(VaultMoveOutcome { cleanup_failed })
+    VaultMoveOutcome {
+        message_ids: saved.message_ids,
+        database_cleanup_failed: saved.database_cleanup_failed,
+        notification_cleanup_failed: !cleared.notifications_cleared,
+        widget_cleanup_failed: !cleared.widgets_cleared,
+    }
 }
 
 #[tauri::command]
@@ -393,8 +402,9 @@ pub async fn queue_outgoing<R: Runtime>(
 #[tauri::command]
 pub async fn portfolio_data(
     state: State<'_, AppState>,
+    include_vaulted: Option<bool>,
 ) -> CmdResult<sms_types::portfolio_data::PortfolioData> {
-    state.run(|c| c.portfolio_data()).await
+    state.run(move |c| c.portfolio_data_with_vault(include_vaulted.unwrap_or(true))).await
 }
 
 #[tauri::command]
@@ -758,24 +768,22 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
 
 #[cfg(test)]
 mod tests {
-    use super::succeeds_with_one_retry;
-    use std::cell::Cell;
-
-    fn tries(results: &[bool]) -> (bool, usize) {
-        let calls = Cell::new(0usize);
-        let ok = tauri::async_runtime::block_on(succeeds_with_one_retry(|| {
-            let n = calls.get();
-            calls.set(n + 1);
-            let result = results[n.min(results.len() - 1)];
-            async move { result }
-        }));
-        (ok, calls.get())
-    }
+    use super::{VaultPreviewCleanup, finish_vault_move};
 
     #[test]
-    fn native_cleanup_is_retried_once_and_a_second_failure_is_reported() {
-        assert_eq!(tries(&[true]), (true, 1));
-        assert_eq!(tries(&[false, true]), (true, 2));
-        assert_eq!(tries(&[false, false, true]), (false, 2));
+    fn committed_move_attempts_preview_cleanup_even_if_database_cleanup_failed() {
+        let saved = sms_store::VaultMove { message_ids: vec![4], database_cleanup_failed: true };
+        let mut replies = [None, Some(VaultPreviewCleanup {
+            notifications_cleared: false,
+            widgets_cleared: true,
+        })].into_iter();
+        let outcome = tauri::async_runtime::block_on(finish_vault_move(saved, true, || {
+            std::future::ready(replies.next().expect("at most two attempts"))
+        }));
+        assert_eq!(replies.len(), 0);
+        assert_eq!(outcome.message_ids, [4]);
+        assert!(outcome.database_cleanup_failed);
+        assert!(outcome.notification_cleanup_failed);
+        assert!(!outcome.widget_cleanup_failed);
     }
 }

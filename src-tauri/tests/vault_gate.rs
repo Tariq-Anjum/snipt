@@ -348,24 +348,34 @@ fn backup_round_trip_keeps_ciphertext_and_requires_the_original_key() {
 }
 
 #[test]
-fn portfolio_trades_from_a_vaulted_message_lose_the_raw_text_while_locked() {
+fn portfolio_and_backup_hide_vaulted_trades_while_locked() {
     let mut c = phone();
     let t = trade_sms(&mut c, now());
     assert!(c.portfolio_data().unwrap().stock_trades[0].source_body.is_some());
     move_in(&mut c, t);
-    let hidden = c.portfolio_data().unwrap();
-    assert_eq!(hidden.stock_trades.len(), 1, "the holding stays");
-    assert!(hidden.stock_trades[0].source_body.is_none());
-    assert_eq!(hidden.stock_trades[0].quantity, 5.0);
+    assert!(c.portfolio_data().unwrap().stock_trades.is_empty());
+    assert!(serde_json::to_value(c.stock_portfolio().unwrap()).unwrap()["holdings"] == serde_json::json!([]));
     let file = c.backup_create("pass-phrase-3").unwrap();
     let plain = sms_crypto::restore_encrypted_backup(&file.content, "pass-phrase-3").unwrap();
-    assert!(plain.portfolio.unwrap().stock_trades.iter().all(|trade| trade.source_body.is_none()));
-    let persisted: Option<String> = c.store().connection().query_row(
-        "SELECT raw_sms FROM stock_trades", [], |r| r.get(0),
-    ).unwrap();
-    assert!(persisted.is_none());
+    assert!(plain.portfolio.unwrap().stock_trades.is_empty());
+    assert!(plain.vault.unwrap().records.values().any(|message| message.trades.is_some()));
     unlock(&mut c, 60_000);
-    assert!(c.portfolio_data().unwrap().stock_trades[0].source_body.is_some());
+    let revealed = c.portfolio_data().unwrap();
+    assert!(revealed.stock_trades[0].source_body.is_some());
+    assert_eq!(revealed.stock_trades[0].quantity, 5.0);
+    assert_eq!(serde_json::to_value(c.stock_portfolio().unwrap()).unwrap()["holdings"][0]["quantity"], 5.0);
+    assert!(c.portfolio_data_with_vault(false).unwrap().stock_trades.is_empty());
+
+    let mut target = phone();
+    target.ingest_incoming(&sms("+919800000001", "Existing message", None), Some(30)).unwrap();
+    target.backup_restore(&file.content, "pass-phrase-3").unwrap();
+    assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
+    unlock(&mut target, 60_000);
+    let restored = target.portfolio_data().unwrap().stock_trades.remove(0);
+    assert_eq!(restored.symbol, "INFY");
+    assert_eq!(restored.source_body, revealed.stock_trades[0].source_body);
+    assert_ne!(restored.source_sms_id, revealed.stock_trades[0].source_sms_id);
+    assert_eq!(restored.id, format!("sms-trd-{}-INFY", restored.source_sms_id.unwrap()));
 }
 
 #[test]

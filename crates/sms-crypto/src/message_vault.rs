@@ -167,6 +167,8 @@ pub struct VaultPart {
 #[serde(rename_all = "camelCase")]
 pub struct VaultMessage {
     pub record: VaultRecord,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trades: Option<VaultRecord>,
     pub finance: Option<sms_types::ExtractedTransaction>,
     pub parts: Vec<VaultPart>,
 }

@@ -7,7 +7,7 @@ import { extractAccountDigits } from './finance.ts';
 import { buildThreads, latestInboxTab } from './store.ts';
 import { computeStockPortfolio, parseStockSms, type StockTrade } from './stocks.ts';
 import { mergePortfolio } from './portfolioMerge.ts';
-import { collectLegacyPortfolio, runLegacyPortfolioImport } from './legacyPortfolio.ts';
+import { cleanLegacyTrades, collectLegacyPortfolio, LEGACY_PORTFOLIO_DONE_KEY, LEGACY_PORTFOLIO_KEYS, runLegacyPortfolioImport } from './legacyPortfolio.ts';
 import type { PortfolioData } from './portfolioData.ts';
 import type { RawSms } from './types.ts';
 
@@ -183,6 +183,7 @@ describe('Legacy localStorage import', () => {
   const storage = (items: Record<string, string>) => ({
     getItem: (key: string) => items[key] ?? null,
     setItem: (key: string, value: string) => { items[key] = value; },
+    removeItem: (key: string) => { delete items[key]; },
   });
   it('collects real entries and drops demo data', () => {
     const json = collectLegacyPortfolio(storage({
@@ -197,11 +198,43 @@ describe('Legacy localStorage import', () => {
     assert.equal(parsed.epfBalance, 42000);
     assert.equal(collectLegacyPortfolio(storage({})), null);
   });
+  const key = LEGACY_PORTFOLIO_KEYS.trades;
+  const trades = [
+    { id: 'sms-trd-4-INFY', sourceBody: 'broker alert one' },
+    { id: 'old-id', sourceSmsId: 5, sourceBody: 'broker alert two' },
+    { id: 'manual', sourceBody: 'pasted broker alert' },
+  ];
+  it('removes SMS text after import and from an already imported copy', async () => {
+    const saved = JSON.stringify(trades);
+    const items = { [key]: saved };
+    const report = { imported: 1, skipped: 2 };
+    assert.deepEqual(await runLegacyPortfolioImport(storage(items), async () => {
+      assert.equal(items[key], saved);
+      return report;
+    }), report);
+    const scrubbed = [{ id: trades[2].id }];
+    assert.deepEqual(JSON.parse(items[key]), scrubbed);
+    items[key] = saved;
+    const importAgain = async () => { throw new Error('already imported'); };
+    assert.equal(await runLegacyPortfolioImport(storage(items), importAgain), null);
+    assert.deepEqual(JSON.parse(items[key]), scrubbed);
+  });
+
+  it('removes matching records for a committed vault move without touching other trades', () => {
+    const items = { [key]: JSON.stringify(trades) };
+    cleanLegacyTrades(storage(items), [4, 5]);
+    assert.deepEqual(JSON.parse(items[key]), [trades[2]]);
+    cleanLegacyTrades(storage(items), [4, 5]);
+    assert.deepEqual(JSON.parse(items[key]), [trades[2]]);
+  });
+
   it('runs once and retries after a failure', async () => {
-    const items: Record<string, string> = { 'snipt-epf-balance-v1': '42000' };
+    const items: Record<string, string> = { [key]: JSON.stringify(trades) };
     let calls = 0;
     const failing = async () => { calls += 1; throw new Error('db busy'); };
     await assert.rejects(runLegacyPortfolioImport(storage(items), failing));
+    assert.equal(items[LEGACY_PORTFOLIO_DONE_KEY], undefined);
+    assert.deepEqual(JSON.parse(items[key]), trades);
     const report = await runLegacyPortfolioImport(storage(items), async () => { calls += 1; return { imported: 1, skipped: 0 }; });
     assert.deepEqual(report, { imported: 1, skipped: 0 });
     assert.equal(await runLegacyPortfolioImport(storage(items), failing), null);

@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { LockKeyhole } from 'lucide-react';
 import { acquireVaultSecure, openSmsConversation } from '../api/telephony';
 import { vaultMigrationPending } from '../api/threads';
+import { portfolioData } from '../api/finance';
+import { StocksView } from './StocksView';
+import type { PortfolioData } from '../engine/portfolioData';
 import { MmsAttachments } from './MmsAttachments';
 import {
   KEY_INVALIDATED, PIN_REQUIRED, VaultError, lockNativeVault, openVault, removeFromVault, resetVault, saveToVault, unlockVault,
@@ -9,13 +12,14 @@ import {
 } from '../api/manualVault';
 import type { Capabilities } from '../api/types';
 
-export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSettings, onBack }: {
+export function ManualVault({ platform, lock, pending, onChanged, onMoving, onLocked, onSettings, onBack }: {
   platform: Capabilities['platform'];
   lock: 'pin' | 'biometric';
   /** Conversations waiting to be moved in: ids only, so no message text outlives a lock. */
   pending: number[];
-  /** The vault membership changed: the inbox lists and counts must be reloaded. */
+  /** The vault membership changed: the inbox and portfolio must be refreshed. */
   onChanged: () => void;
+  onMoving: (moving: boolean) => void;
   /** The vault locked; the parent drops anything it was holding for a pending save. */
   onLocked: () => void;
   onSettings: () => void;
@@ -24,6 +28,9 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
   const [entries, setEntries] = useState<VaultConversation[] | null>(null);
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [showStocks, setShowStocks] = useState(false);
+  const expiresAt = useRef(0);
   const [keyLost, setKeyLost] = useState(false);
   const [resetPin, setResetPin] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -33,6 +40,7 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
   const lockVault = useCallback(() => {
     generation.current += 1;
     setEntries(null);
+    setShowStocks(false);
     setPin('');
     onLocked();
     if (platform === 'android') void lockNativeVault(platform).catch(() => {});
@@ -66,7 +74,7 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
 
   useEffect(() => {
     if (!entries) return;
-    const timer = setTimeout(lockVault, 5 * 60_000);
+    const timer = setTimeout(lockVault, Math.max(0, expiresAt.current - performance.now()));
     return () => clearTimeout(timer);
   }, [entries !== null, lockVault]);
 
@@ -82,6 +90,7 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
         await lockNativeVault(platform);
         return;
       }
+      expiresAt.current = performance.now() + 5 * 60_000;
       const saved = await openVault();
       if (attempt === generation.current && !document.hidden) {
         setMigrationPending(false);
@@ -97,18 +106,25 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
     }
   }
 
-  async function update(work: () => Promise<VaultConversation[]>, done = () => {}) {
+  async function update(work: () => Promise<string[]>, done = () => {}) {
     if (!entries || busy) return;
     const attempt = generation.current;
     setBusy(true);
     setError('');
+    setWarnings([]);
+    onMoving(true);
     try {
-      const next = await work();
-      if (attempt === generation.current) { setEntries(next); done(); }
-      onChanged();
+      const cleanupWarnings = await work();
+      setWarnings(cleanupWarnings);
+      if (attempt === generation.current) {
+        done();
+        const next = await openVault();
+        if (attempt === generation.current) setEntries(next);
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
+      onMoving(false);
       setBusy(false);
     }
   }
@@ -140,37 +156,44 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
           <h2 className="flex items-center gap-2 text-lg font-bold"><LockKeyhole size={18} />Vault</h2>
           {entries && <button type="button" onClick={lockVault} className="text-xs font-semibold">Lock</button>}
         </div>
+        {warnings.map((warning) => <p key={warning} role="alert" className="text-red-700 dark:text-red-300">{warning}</p>)}
         {migrationPending && <p role="status">Unlock the vault once to encrypt conversations saved before this update.</p>}
         {platform !== 'android' ? (
           <p>Unlocking the manual vault requires the Android app.</p>
         ) : entries ? (
           <>
-            {pending.length > 0 && <button type="button" className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-2 disabled:opacity-50"
-              disabled={busy} onClick={() => void update(() => saveToVault(pending, setError), onLocked)}>
-              Move {pending.length} {pending.length === 1 ? 'conversation' : 'conversations'} to the vault
-            </button>}
-            <p className="text-slate-600 dark:text-slate-300">Snipt encrypts saved messages. Google Messages and the Android SMS store can still have copies. Open the conversation in your default SMS app to delete its copies.</p>
-            {entries.length === 0 && <p>No saved conversations.</p>}
-            {entries.map((entry) => (
-              <details key={entry.id} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3">
-                <summary className="cursor-pointer font-semibold">{entry.title}</summary>
-                {entry.unavailable && <p className="mt-2">These messages need the vault key from the original Snipt installation.</p>}
-                {entry.messages.map((message) => (
-                  <div key={message.id} className="mt-2">
-                    <p className="whitespace-pre-wrap break-words">{message.outgoing ? 'You: ' : ''}{message.body}</p>
-                    {message.attachments.length > 0 && <MmsAttachments attachments={message.attachments} />}
+            <button type="button" className="block text-sm font-semibold snipt-accent-text"
+              onClick={() => setShowStocks(!showStocks)}>
+              {showStocks ? 'Show conversations' : 'Show stocks and holdings'}
+            </button>
+            {showStocks ? <VaultStocks /> : <>
+              {pending.length > 0 && <button type="button" className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-2 disabled:opacity-50"
+                disabled={busy} onClick={() => void update(() => saveToVault(pending), onLocked)}>
+                Move {pending.length} {pending.length === 1 ? 'conversation' : 'conversations'} to the vault
+              </button>}
+              <p className="text-slate-600 dark:text-slate-300">Snipt encrypts saved messages. Google Messages and the Android SMS store can still have copies. Open the conversation in your default SMS app to delete its copies.</p>
+              {entries.length === 0 && <p>No saved conversations.</p>}
+              {entries.map((entry) => (
+                <details key={entry.id} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3">
+                  <summary className="cursor-pointer font-semibold">{entry.title}</summary>
+                  {entry.unavailable && <p className="mt-2">These messages need the vault key from the original Snipt installation.</p>}
+                  {entry.messages.map((message) => (
+                    <div key={message.id} className="mt-2">
+                      <p className="whitespace-pre-wrap break-words">{message.outgoing ? 'You: ' : ''}{message.body}</p>
+                      {message.attachments.length > 0 && <MmsAttachments attachments={message.attachments} />}
+                    </div>
+                  ))}
+                  <div className="mt-3 flex flex-wrap gap-3">
+                    <button type="button" className="font-semibold"
+                      onClick={() => void openSmsConversation(platform, entry.address).catch((err) => setError(String(err)))}>
+                      {entry.address && !entry.address.startsWith('companion:') ? 'Open in default SMS app' : 'Open default SMS app'}
+                    </button>
+                    {!entry.unavailable && <button type="button" disabled={busy} onClick={() => void update(() => removeFromVault(entry.id))}
+                      className="font-semibold text-red-700 dark:text-red-300">Remove from vault</button>}
                   </div>
-                ))}
-                <div className="mt-3 flex flex-wrap gap-3">
-                  <button type="button" className="font-semibold"
-                    onClick={() => void openSmsConversation(platform, entry.address).catch((err) => setError(String(err)))}>
-                    {entry.address && !entry.address.startsWith('companion:') ? 'Open in default SMS app' : 'Open default SMS app'}
-                  </button>
-                  {!entry.unavailable && <button type="button" disabled={busy} onClick={() => void update(() => removeFromVault(entries, entry.id))}
-                    className="font-semibold text-red-700 dark:text-red-300">Remove from vault</button>}
-                </div>
-              </details>
-            ))}
+                </details>
+              ))}
+            </>}
           </>
         ) : keyLost ? (
           <div className="space-y-2">
@@ -196,4 +219,22 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
       </div>
     </section>
   );
+}
+
+function VaultStocks() {
+  const [data, setData] = useState<PortfolioData | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let live = true;
+    portfolioData(true).then((result) => {
+      if (live) setData(result);
+    }).catch(() => {
+      if (live) setError(true);
+    });
+    return () => { live = false; };
+  }, []);
+  if (error) return <p role="alert">Could not load stocks and holdings.</p>;
+  if (!data) return <p role="status">Loading stocks and holdings…</p>;
+  const ltpMap = Object.fromEntries(Object.entries(data.stockLtp).map(([symbol, quote]) => [symbol, quote.price]));
+  return <StocksView trades={data.stockTrades.filter((trade) => !trade.hidden)} ltpMap={ltpMap} />;
 }

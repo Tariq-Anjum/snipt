@@ -11,6 +11,7 @@ pub fn remove_v14(conn: &Connection) {
          ALTER TABLE messages DROP COLUMN vault_record;
          ALTER TABLE messages DROP COLUMN vault_origin_msg;
          ALTER TABLE messages DROP COLUMN vault_origin_thread;
+         ALTER TABLE messages DROP COLUMN vault_trades;
          ALTER TABLE mms_parts DROP COLUMN vault_record;
          ALTER TABLE mms_parts DROP COLUMN vault_thumb;",
     )

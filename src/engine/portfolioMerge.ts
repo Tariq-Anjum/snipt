@@ -87,7 +87,7 @@ export function mergePortfolio(
   mergeList(data.stockTrades, 'stockTrades', tradeValid, trade => {
     // A legacy trade the SMS parser made itself is recreated by ingest; the rest become manual trades.
     if (typeof trade.id === 'string' && SMS_TRADE_ID.test(trade.id)) return null;
-    return options.legacy ? { ...trade, source: 'manual' as const, sourceSmsId: undefined, hidden: false } : trade;
+    return options.legacy ? { ...trade, source: 'manual' as const, sourceSmsId: undefined, sourceBody: undefined, hidden: false } : trade;
   }, trade => !options.legacy && trade.sourceSmsId != null);
   mergeList(data.manualTransactions, 'manualTransactions', transactionValid);
   mergeList(data.savingsGoals, 'savingsGoals', goalValid);

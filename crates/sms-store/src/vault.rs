@@ -5,10 +5,12 @@ use sms_crypto::message_vault::{
     self as crypto, DropKey, Key, VaultArchive, VaultMessage, VaultPart, VaultRecord,
 };
 use sms_types::{ExtractedOtp, ExtractedReminder, ExtractedTransaction, ParsedSms, RawSms};
+use sms_types::stocks::StockTrade;
 use zeroize::Zeroizing;
 
 use crate::{
     Result, Store, StoreError,
+    portfolio::{remap_trade, save_trade, trades_for_sms},
     query::{PARSED_COLS, RAW_COLS, parsed_from_row},
     threads::recompute_thread,
 };
@@ -123,19 +125,31 @@ pub(crate) fn record(
     key: Option<&Key>,
     content: &impl Serialize,
 ) -> Result<String> {
-    let data = Zeroizing::new(serde_json::to_vec(content)?);
-    let aad = aad(sms.id, sms.thread_id, part);
-    let sealed = match key {
-        Some(k) => crypto::seal(k, &aad, &data)?,
-        None => crypto::drop_seal(public, &aad, &data)?,
-    };
-    Ok(serde_json::to_string(&VaultRecord {
+    let mut record = VaultRecord {
         public: *public,
         message_id: sms.id,
         thread_id: sms.thread_id,
         drop_box: key.is_none(),
-        ciphertext: B64.encode(sealed),
-    })?)
+        ciphertext: String::new(),
+    };
+    seal_record(&mut record, &aad(sms.id, sms.thread_id, part), key, content)?;
+    Ok(serde_json::to_string(&record)?)
+}
+
+fn seal_record(
+    record: &mut VaultRecord,
+    aad: &[u8],
+    key: Option<&Key>,
+    content: &impl Serialize,
+) -> Result<()> {
+    let data = Zeroizing::new(serde_json::to_vec(content)?);
+    let sealed = match key {
+        Some(key) => crypto::seal(key, aad, &data)?,
+        None => crypto::drop_seal(&record.public, aad, &data)?,
+    };
+    record.drop_box = key.is_none();
+    record.ciphertext = B64.encode(sealed);
+    Ok(())
 }
 
 fn decrypt<T: DeserializeOwned>(
@@ -145,14 +159,17 @@ fn decrypt<T: DeserializeOwned>(
     key: &Key,
 ) -> Result<T> {
     let record: VaultRecord = serde_json::from_str(record)?;
+    open_record(conn, &record, &aad(record.message_id, record.thread_id, part), key)
+}
+
+fn open_record<T: DeserializeOwned>(conn: &Connection, record: &VaultRecord, aad: &[u8], key: &Key) -> Result<T> {
     let drop_key = read_drop_key(conn, &record.public)?;
     let private = drop_key.open(key)?;
     let ciphertext = decode(&record.ciphertext)?;
-    let aad = aad(record.message_id, record.thread_id, part);
     let plain = if record.drop_box {
-        crypto::drop_open(&private, &record.public, &aad, &ciphertext)?
+        crypto::drop_open(&private, &record.public, aad, &ciphertext)?
     } else {
-        crypto::open(key, &aad, &ciphertext)?
+        crypto::open(key, aad, &ciphertext)?
     };
     Ok(serde_json::from_slice(&plain)?)
 }
@@ -213,6 +230,104 @@ fn message_record(conn: &Connection, id: i64) -> Result<Option<String>> {
     Ok(record)
 }
 
+pub(crate) fn has_sealed_message(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND vault_record IS NOT NULL")?
+        .exists([id])?)
+}
+
+fn trade_aad(record: &VaultRecord) -> Vec<u8> {
+    let mut bytes = aad(record.message_id, record.thread_id, None);
+    bytes.extend(b"/trades");
+    bytes
+}
+
+pub(crate) fn import_sealed_trades(conn: &Connection, id: i64, trades: &[StockTrade]) -> Result<()> {
+    if conn.prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND vault_trades IS NOT NULL")?.exists([id])? {
+        return Ok(());
+    }
+    let anchor = message_record(conn, id)?.ok_or(StoreError::Invalid("missing encrypted vault message"))?;
+    save_sealed_trades(conn, id, serde_json::from_str(&anchor)?, trades, None)
+}
+
+fn save_sealed_trades(
+    conn: &Connection,
+    id: i64,
+    mut record: VaultRecord,
+    trades: &[StockTrade],
+    key: Option<&Key>,
+) -> Result<()> {
+    let aad = trade_aad(&record);
+    seal_record(&mut record, &aad, key, &trades)?;
+    conn.execute("UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
+        params![id, serde_json::to_string(&record)?])?;
+    Ok(())
+}
+
+pub(crate) fn ingest_trade(conn: &Connection, sms: &RawSms, a: &sms_engine::Analysis, public: Option<&Key>) -> Result<()> {
+    if let Some(trade) = crate::portfolio::stock_from_sms(sms, a) {
+        match public {
+            Some(_) => import_sealed_trades(conn, sms.id, &[trade])?,
+            None => { save_trade(conn, &trade, false)?; }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn seal_legacy_trades(tx: &Transaction<'_>) -> Result<()> {
+    let ids: Vec<i64> = tx.prepare_cached(
+        "SELECT DISTINCT m.id FROM messages m JOIN stock_trades t ON t.source_sms_id = m.id
+         WHERE m.vault_record IS NOT NULL",
+    )?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for id in &ids {
+        import_sealed_trades(tx, *id, &trades_for_sms(tx, *id)?)?;
+        tx.execute("DELETE FROM stock_trades WHERE source_sms_id = ?1", [id])?;
+    }
+    if !ids.is_empty() {
+        mark_scrub_pending(tx)?;
+    }
+    Ok(())
+}
+
+fn trades_record(conn: &Connection, id: i64) -> Result<Option<VaultRecord>> {
+    let encrypted: Option<String> = conn.prepare_cached("SELECT vault_trades FROM messages WHERE id = ?1")?
+        .query_row([id], |r| r.get(0)).optional()?.flatten();
+    encrypted.map(|encrypted| {
+        check_origin(&encrypted, message_origin(conn, id)?)?;
+        Ok(serde_json::from_str(&encrypted)?)
+    }).transpose()
+}
+
+fn open_trades(conn: &Connection, id: i64, record: &VaultRecord, key: &Key) -> Result<Vec<StockTrade>> {
+    let mut trades: Vec<StockTrade> = open_record(conn, record, &trade_aad(record), key)?;
+    let legacy_content: Option<Content> = if trades.iter().any(|trade| trade.source_body.is_none()) {
+        message_record(conn, id)?.map(|message| decrypt(conn, &message, None, key)).transpose()?
+    } else {
+        None
+    };
+    for trade in &mut trades {
+        if let Some(content) = &legacy_content {
+            trade.source_body.get_or_insert_with(|| content.raw_copies.iter()
+                .find(|(id, _)| *id == trade.id).map_or(&content.body, |(_, raw)| raw).clone());
+        }
+        remap_trade(trade, id);
+    }
+    Ok(trades)
+}
+
+pub(crate) fn hide_trade(conn: &Connection, trade_id: &str, hidden: bool, key: &Key) -> Result<()> {
+    let id = trade_id.strip_prefix("sms-trd-").or_else(|| trade_id.strip_prefix("sms-div-"))
+        .and_then(|rest| rest.split_once('-'))
+        .and_then(|(id, _)| id.parse().ok());
+    let Some(id) = id else { return Ok(()) };
+    let Some(record) = trades_record(conn, id)? else { return Ok(()) };
+    let mut trades = open_trades(conn, id, &record, key)?;
+    if let Some(trade) = trades.iter_mut().find(|trade| trade.id == trade_id) {
+        trade.hidden = hidden;
+        save_sealed_trades(conn, id, record, &trades, Some(key))?;
+    }
+    Ok(())
+}
+
 fn clear_legacy_receipts(conn: &Connection, id: i64) -> Result<()> {
     conn.execute(
         "UPDATE native_receipts SET
@@ -236,9 +351,7 @@ fn seal_message(tx: &Transaction<'_>, id: i64, public: &Key, key: Option<&Key>) 
         txn: row.transaction,
         reminder: row.reminder,
         search_extra,
-        raw_copies: tx.prepare_cached(
-            "SELECT id, raw_sms FROM stock_trades WHERE source_sms_id = ?1 AND raw_sms IS NOT NULL",
-        )?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?,
+        raw_copies: Vec::new(),
     };
     let encrypted = record(&row.sms, None, public, key, &content)?;
     tx.execute(
@@ -251,10 +364,11 @@ fn seal_message(tx: &Transaction<'_>, id: i64, public: &Key, key: Option<&Key>) 
             balance = NULL, budget_category = 'Other' WHERE msg_id = ?1",
         params![id, day_bucket(row.sms.timestamp_ms)],
     )?;
-    tx.execute(
-        "UPDATE stock_trades SET raw_sms = NULL WHERE source_sms_id = ?1",
-        [id],
-    )?;
+    let trades = trades_for_sms(tx, id)?;
+    if !trades.is_empty() {
+        save_sealed_trades(tx, id, serde_json::from_str(&encrypted)?, &trades, key)?;
+        tx.execute("DELETE FROM stock_trades WHERE source_sms_id = ?1", [id])?;
+    }
     clear_legacy_receipts(tx, id)?;
     seal_parts(tx, &row.sms, public, key)
 }
@@ -290,9 +404,15 @@ fn restore_message(tx: &Transaction<'_>, id: i64, key: &Key) -> Result<()> {
     };
     let content: Content = decrypt(tx, &encrypted, None, key)?;
     restore_parts(tx, id, key)?;
+    if let Some(record) = trades_record(tx, id)? {
+        for trade in open_trades(tx, id, &record, key)? {
+            save_trade(tx, &trade, false)?;
+        }
+    }
     tx.execute(
         "UPDATE messages SET body = ?2, rcs_card_json = ?3, otp_json = ?4, txn_json = ?5, reminder_json = ?6,
-            search_extra = ?7, vault_record = NULL, vault_origin_msg = NULL, vault_origin_thread = NULL WHERE id = ?1",
+            search_extra = ?7, vault_record = NULL, vault_origin_msg = NULL, vault_origin_thread = NULL,
+            vault_trades = NULL WHERE id = ?1",
         params![id, content.body, json(&content.card)?, json(&content.otp)?, json(&content.txn)?,
             json(&content.reminder)?, content.search_extra],
     )?;
@@ -302,16 +422,6 @@ fn restore_message(tx: &Transaction<'_>, id: i64, key: &Key) -> Result<()> {
                 last4 = ?3, merchant = ?4, ref_id = ?5, balance = ?6, budget_category = ?7 WHERE msg_id = ?1",
             params![id, t.payment_method.as_str(), t.account_last4, t.merchant_or_vpa, t.reference_id, t.available_balance,
                 sms_engine::budget::categorize_merchant_expense(t.merchant_or_vpa.as_deref(), &content.body).as_str()],
-        )?;
-    }
-    tx.execute(
-        "UPDATE stock_trades SET raw_sms = ?2 WHERE source_sms_id = ?1",
-        params![id, content.body],
-    )?;
-    for (trade, raw) in content.raw_copies {
-        tx.execute(
-            "UPDATE stock_trades SET raw_sms = ?3 WHERE source_sms_id = ?1 AND id = ?2",
-            params![id, trade, raw],
         )?;
     }
     Ok(())
@@ -350,6 +460,17 @@ fn restore_parts(tx: &Transaction<'_>, msg: i64, key: &Key) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[derive(Debug)]
+pub struct VaultMove {
+    pub message_ids: Vec<i64>,
+    pub database_cleanup_failed: bool,
+}
+
+fn thread_message_ids(conn: &Connection, thread: i64) -> Result<Vec<i64>> {
+    Ok(conn.prepare_cached("SELECT id FROM messages WHERE thread_id = ?1")?
+        .query_map([thread], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
 }
 
 impl Store {
@@ -405,10 +526,11 @@ impl Store {
         self.scrub_vault_history()
     }
 
-    pub fn set_vaulted(&mut self, threads: &[i64], vaulted: bool, key: &Key) -> Result<()> {
+    pub fn set_vaulted(&mut self, threads: &[i64], vaulted: bool, key: &Key) -> Result<VaultMove> {
         let tx = crate::write_tx(&mut self.conn)?;
         let public = active_public(&tx)?.ok_or(StoreError::Invalid("Unlock the vault first"))?;
         let mut scrub = false;
+        let mut message_ids = Vec::new();
         for &thread in threads {
             if vaulted {
                 tx.execute(
@@ -419,12 +541,9 @@ impl Store {
                     seal_message(&tx, id, &public, Some(key))?;
                     scrub = true;
                 }
+                message_ids.extend(thread_message_ids(&tx, thread)?);
             } else if is_vaulted(&tx, thread)? {
-                let ids: Vec<i64> = tx
-                    .prepare_cached("SELECT id FROM messages WHERE thread_id = ?1")?
-                    .query_map([thread], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-                for id in ids {
+                for id in thread_message_ids(&tx, thread)? {
                     restore_message(&tx, id, key)?;
                 }
                 tx.execute("DELETE FROM vault_threads WHERE thread_id = ?1", [thread])?;
@@ -435,7 +554,10 @@ impl Store {
             mark_scrub_pending(&tx)?;
         }
         tx.commit()?;
-        self.scrub_vault_history()
+        Ok(VaultMove {
+            message_ids,
+            database_cleanup_failed: self.scrub_vault_history().is_err(),
+        })
     }
 
     pub(crate) fn scrub_vault_history(&self) -> Result<()> {
@@ -462,7 +584,7 @@ impl Store {
     pub fn reset_vault(&mut self) -> Result<()> {
         let tx = crate::write_tx(&mut self.conn)?;
         tx.execute_batch(
-            "UPDATE stock_trades SET raw_sms = NULL WHERE source_sms_id IN (
+            "DELETE FROM stock_trades WHERE source_sms_id IN (
                  SELECT m.id FROM messages m JOIN vault_threads v USING(thread_id)
              );
              UPDATE native_receipts SET
@@ -522,19 +644,25 @@ impl Store {
         Ok(unreadable.into_iter().collect())
     }
 
-    pub fn vault_source_body(&self, msg: i64, trade: &str, key: &Key) -> Result<Option<String>> {
-        let Some(encrypted) = message_record(&self.conn, msg)? else {
-            return Ok(None);
-        };
-        let content: Content = decrypt(&self.conn, &encrypted, None, key)?;
-        Ok(Some(
-            content
-                .raw_copies
-                .into_iter()
-                .find(|(id, _)| id == trade)
-                .map_or(content.body, |(_, raw)| raw),
-        ))
+    pub(crate) fn vault_trades(&self, key: &Key) -> Result<Vec<StockTrade>> {
+        let conn = &self.conn;
+        let mut trades = Vec::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id FROM messages WHERE vault_trades IS NOT NULL ORDER BY id",
+        )?;
+        for id in stmt.query_map([], |r| r.get::<_, i64>(0))? {
+            let id = id?;
+            if let Some(record) = trades_record(conn, id)? {
+                match open_trades(conn, id, &record, key) {
+                    Ok(mut revealed) => trades.append(&mut revealed),
+                    Err(StoreError::VaultCipher(_)) => {} // A restored record may require the original key.
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(trades)
     }
+
 }
 
 fn keys(conn: &Connection) -> Result<Vec<DropKey>> {
@@ -635,21 +763,23 @@ impl Store {
     pub fn vault_archive(&self) -> Result<VaultArchive> {
         let mut records = std::collections::BTreeMap::new();
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id, vault_record, txn_json FROM messages WHERE vault_record IS NOT NULL ORDER BY id",
+            "SELECT id, vault_record, txn_json, vault_trades FROM messages WHERE vault_record IS NOT NULL ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
             ))
         })?;
         for row in rows {
-            let (id, encrypted, finance) = row?;
+            let (id, encrypted, finance, trades) = row?;
             records.insert(
                 id,
                 VaultMessage {
                     record: serde_json::from_str(&encrypted)?,
+                    trades: trades.as_deref().map(serde_json::from_str).transpose()?,
                     finance: finance.as_deref().map(serde_json::from_str).transpose()?,
                     parts: self.vault_archive_parts(id)?,
                 },
@@ -730,6 +860,7 @@ pub(crate) fn validate_archive(
             || !m.body.is_empty()
             || m.rcs_rich_card.is_some()
             || !valid(anchor)
+            || sealed.trades.as_ref().is_some_and(|r| !valid(r) || r.public != anchor.public)
             || sealed
                 .finance
                 .as_ref()

@@ -76,7 +76,7 @@ impl<R: Runtime> Telephony<R> {
         self.call("cancelReadNotification", req)
     }
 
-    pub fn cancel_notifications(&self, ids: ThreadIds) -> crate::Result<Done> {
+    pub fn cancel_notifications(&self, ids: ThreadIds) -> crate::Result<VaultPreviewCleanup> {
         self.call("cancelNotifications", ids)
     }
 

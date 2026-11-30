@@ -40,6 +40,7 @@ pub use platform::{
 pub use query::MessageCursor;
 pub use restore::{RestoreInput, RestoreOutcome};
 pub use threads::{ThreadCursor, ThreadPage, ThreadRow};
+pub use vault::VaultMove;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { dispatch } from './devFallback';
 import type { InboxCounts, ThreadPage } from './types';
+import type { VaultMoveOutcome } from './threads';
+import { vaultCleanupWarnings } from './manualVault';
 
 const page = async (extra: object = {}) =>
   (await dispatch('threads_page', { filter: 'All', sim: null, after: null, limit: 500, ...extra })) as ThreadPage;
@@ -11,10 +13,10 @@ test('moving a thread to the vault hides it everywhere and moving it back restor
   const target = before.threads[0];
   const countsBefore = (await dispatch('inbox_counts', { sim: null })) as InboxCounts;
 
-  assert.deepEqual(
-    await dispatch('set_threads_vaulted', { threadIds: [target.threadId, 987654321], vaulted: true }),
-    { cleanupFailed: false },
-  );
+  const moved = (await dispatch('set_threads_vaulted', { threadIds: [target.threadId, 987654321], vaulted: true })) as VaultMoveOutcome;
+  const { messageIds, ...cleanup } = moved;
+  assert.ok(messageIds.length > 0);
+  assert.deepEqual(cleanup, { databaseCleanupFailed: false, notificationCleanupFailed: false, widgetCleanupFailed: false });
   assert.deepEqual(await dispatch('vault_thread_ids', {}), [target.threadId], 'unknown ids are ignored');
   assert.ok(!(await page()).threads.some((row) => row.threadId === target.threadId));
   assert.ok(!(await page({ tab: 'All' })).threads.some((row) => row.threadId === target.threadId));
@@ -38,4 +40,13 @@ test('search pages with an offset', async () => {
   const all = (await dispatch('search', { filter: 'All', sim: null, query: '', limit: 500 })) as Array<{ threadId: number }>;
   const second = (await dispatch('search', { filter: 'All', sim: null, query: '', limit: 2, offset: 2 })) as Array<{ threadId: number }>;
   assert.deepEqual(second.map((row) => row.threadId), all.slice(2, 4).map((row) => row.threadId));
+});
+
+test('vault cleanup reports each preview and database result separately', () => {
+  const messages = vaultCleanupWarnings({
+    messageIds: [1], databaseCleanupFailed: true, notificationCleanupFailed: false, widgetCleanupFailed: true,
+  });
+  assert.equal(messages.length, 2);
+  assert.match(messages[0], /database/);
+  assert.match(messages[1], /widget/);
 });

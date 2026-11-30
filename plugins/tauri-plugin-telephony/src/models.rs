@@ -126,9 +126,13 @@ pub struct ReadNotification {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadIds {
     pub thread_ids: Vec<i64>,
-    /// The conversations just went into the vault: the widget previews (which may show them) are blanked too.
-    #[serde(default)]
-    pub vaulted: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultPreviewCleanup {
+    pub notifications_cleared: bool,
+    pub widgets_cleared: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

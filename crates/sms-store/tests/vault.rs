@@ -259,3 +259,100 @@ fn a_move_removes_plaintext_from_the_database_file_and_wal() {
     drop(s);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+const TRADE: &str =
+    "NSE trade executed. BOUGHT 5 shares of PRIVSTOCK on NSE at avg price INR 1500 via Zerodha.";
+const BROKER: &str = "AX-ZERODHA-T";
+
+fn trade_db(name: &str) -> std::path::PathBuf {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    std::env::temp_dir().join(format!("snipt-{name}-{}-{nonce}.sqlite", std::process::id()))
+}
+
+#[test]
+fn vault_encrypts_the_full_trade_on_move_and_locked_delivery() {
+    let path = trade_db("vault");
+    let mut s = Store::open(&path, 330).unwrap();
+    let key = [57; 32];
+    s.ingest_batch(&[sms(1, 1, BROKER, TRADE)]).unwrap();
+    let expected = s.portfolio_data().unwrap().stock_trades;
+    assert_eq!(expected[0].symbol, "PRIVSTOCK");
+    s.unlock_vault(&key).unwrap();
+    let moved = s.set_vaulted(&[1], true, &key).unwrap();
+    assert_eq!(moved.message_ids, [1]);
+    assert!(!moved.database_cleanup_failed);
+
+    s.ingest_batch(&[sms(2, 1, BROKER, TRADE)]).unwrap();
+    assert!(s.portfolio_data().unwrap().stock_trades.is_empty());
+    assert!(s.portfolio_data_with_vault(Some(&[58; 32])).unwrap().stock_trades.is_empty());
+    let opened = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
+    assert_eq!(opened.len(), 2);
+    assert_eq!(opened[0], expected[0]);
+    assert_eq!(opened[1].source_body.as_deref(), Some(TRADE));
+    assert!(s.vault_archive().unwrap().records[&2].trades.as_ref().unwrap().drop_box);
+
+    for file in [&path, &path.with_extension("sqlite-wal")] {
+        let bytes = std::fs::read(file).unwrap();
+        assert!(!bytes.windows(b"PRIVSTOCK".len()).any(|data| data == b"PRIVSTOCK"));
+    }
+
+    s.set_vaulted(&[1], false, &key).unwrap();
+    assert_eq!(s.portfolio_data().unwrap().stock_trades, opened);
+    drop(s);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn older_vaulted_trades_are_sealed_on_db_upgrade_without_the_pin() {
+    let path = trade_db("legacy");
+    let key = [57; 32];
+    let mut s = Store::open(&path, 330).unwrap();
+    s.ingest_batch(&[sms(1, 1, BROKER, TRADE)]).unwrap();
+    s.unlock_vault(&key).unwrap();
+    s.set_vaulted(&[1], true, &key).unwrap();
+    s.connection().execute_batch(
+        "ALTER TABLE messages DROP COLUMN vault_trades;
+         INSERT INTO stock_trades (id, symbol, exchange, side, quantity, price_per_share,
+            charges, broker, timestamp_ms, source, source_sms_id, hidden)
+         VALUES ('sms-trd-1-PRIVSTOCK', 'PRIVSTOCK', 'NSE', 'BUY', 5, 1500,
+            0, 'Zerodha', 1795336200001, 'sms', 1, 1);
+         PRAGMA user_version = 14;",
+    ).unwrap();
+    drop(s);
+
+    let mut s = Store::open(&path, 330).unwrap();
+    assert!(s.portfolio_data().unwrap().stock_trades.is_empty());
+    assert!(s.vault_archive().unwrap().records[&1].trades.as_ref().unwrap().drop_box);
+    let trade = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades.remove(0);
+    assert_eq!(trade.source_body.as_deref(), Some(TRADE));
+    assert!(trade.hidden);
+    s.set_vaulted(&[1], false, &key).unwrap();
+    assert_eq!(s.portfolio_data().unwrap().stock_trades, [trade]);
+    drop(s);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn busy_checkpoint_reports_cleanup_separately_from_the_committed_move() {
+    let path = trade_db("busy");
+    let key = [57; 32];
+    let mut s = Store::open(&path, 330).unwrap();
+    s.ingest_batch(&[sms(1, 1, BROKER, TRADE)]).unwrap();
+    s.unlock_vault(&key).unwrap();
+    s.connection().busy_timeout(std::time::Duration::ZERO).unwrap();
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN; SELECT body FROM messages;").unwrap();
+
+    let moved = s.set_vaulted(&[1], true, &key).unwrap();
+    assert_eq!(moved.message_ids, [1]);
+    assert!(moved.database_cleanup_failed);
+    assert_eq!(s.vault_thread_ids().unwrap(), [1]);
+    assert!(s.portfolio_data().unwrap().stock_trades.is_empty());
+    assert!(s.vault_migration_pending().unwrap());
+
+    drop(reader);
+    s.unlock_vault(&key).unwrap();
+    assert!(!s.vault_migration_pending().unwrap());
+    drop(s);
+    std::fs::remove_file(path).unwrap();
+}

@@ -307,6 +307,7 @@ export default function App() {
   // Vault: the conversations waiting to be moved in are kept as ids only.
   const [vaultPending, setVaultPending] = useState<number[]>([]);
   const [vaultIds, setVaultIds] = useState<number[]>([]);
+  const [vaultMovesPending, setVaultMovesPending] = useState(0);
   const [latestNotification, setLatestNotification] = useState<NotificationPayload | null>(
     null
   );
@@ -318,7 +319,17 @@ export default function App() {
   const [localContacts, setContacts] = useState<SavedContact[]>(() => loadContacts());
   const [localContactsGranted, setContactsGranted] = useState<boolean>(() => loadContactsPermission());
   const portfolio = usePortfolio(version, setNotice);
-  const stockTrades = useMemo(() => portfolio.data.stockTrades.filter((trade) => !trade.hidden), [portfolio.data.stockTrades]);
+  const invalidateStocks = portfolio.invalidateStocks;
+  const onVaultChanged = useCallback(() => {
+    invalidateStocks();
+    bump();
+  }, [bump, invalidateStocks]);
+  const onVaultMoving = useCallback((moving: boolean) => {
+    setVaultMovesPending((count) => count + (moving ? 1 : -1));
+    if (!moving) onVaultChanged();
+  }, [onVaultChanged]);
+  const stockTrades = useMemo(() => vaultMovesPending ? [] : portfolio.data.stockTrades.filter((trade) => !trade.hidden),
+    [vaultMovesPending, portfolio.data.stockTrades]);
   const stockLtpMap = useMemo(() => Object.fromEntries(
     Object.entries(portfolio.data.stockLtp).map(([symbol, quote]) => [symbol, quote.price])), [portfolio.data.stockLtp]);
   const { manualTransactions, txnOverrides, savingsGoals, epfBalance } = {
@@ -1130,7 +1141,7 @@ export default function App() {
           >
             {activeTab === 'inbox' && inboxFilter === 'Vault' && (
               <ManualVault key={preferences['vault.lock']} platform={platform} lock={preferences['vault.lock']} pending={vaultPending}
-                onChanged={bump} onLocked={clearVaultPending}
+                onChanged={onVaultChanged} onMoving={onVaultMoving} onLocked={clearVaultPending}
                 onSettings={() => openSettings('Vault & Backup')} onBack={() => changeInboxFilter('All')} />
             )}
             {activeTab === 'inbox' && (

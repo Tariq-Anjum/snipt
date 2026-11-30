@@ -111,9 +111,9 @@ pub(crate) fn insert_analyzed(
         "INSERT INTO messages (id, ins_seq, thread_id, sender, sender_lc, contact_name, body, ts_ms,
             is_known_contact, is_outgoing, sim_slot, is_read, is_starred, protocol, rcs_status,
             rcs_card_json, category, confidence, reason, scores_json, sender_kind_json, otp_json,
-            txn_json, reminder_json, search_extra, vault_record, vault_origin_msg, vault_origin_thread)
+            txn_json, reminder_json, search_extra, vault_record, vault_origin_msg, vault_origin_thread, vault_trades)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
     )?
     .execute(params![
         sms.id,
@@ -144,10 +144,11 @@ pub(crate) fn insert_analyzed(
         record,
         restored.map(|v| v.record.message_id).filter(|id| *id != sms.id),
         restored.map(|v| v.record.thread_id).filter(|id| *id != sms.thread_id),
+        restored.and_then(|v| v.trades.as_ref()).map(serde_json::to_string).transpose()?,
     ])?;
     insert_transaction(tx, sms, txn.as_ref(), clear)?;
     if restored.is_none() {
-        crate::portfolio::ingest_stock_with_body(tx, sms, a, clear)?;
+        vault::ingest_trade(tx, sms, a, public)?;
     }
     note_used(tx, IdKind::Message, sms.id)?;
     note_used(tx, IdKind::Thread, sms.thread_id)?;

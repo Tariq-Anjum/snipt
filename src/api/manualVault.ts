@@ -1,5 +1,6 @@
 import { messagesPage } from './messages';
-import { getThread, setThreadsVaulted, vaultThreadIds } from './threads';
+import { getThread, setThreadsVaulted, vaultThreadIds, type VaultMoveOutcome } from './threads';
+import { cleanLegacyTrades } from '../engine/legacyPortfolio';
 import { biometricUnlock, vaultKey, vaultLock, vaultPin, vaultReset } from './telephony';
 import type { AttachmentMeta, Capabilities, ThreadRow } from './types';
 
@@ -83,18 +84,27 @@ export async function openVault() {
   return loadVaultConversations(await vaultThreadIds());
 }
 
-export const CLEANUP_WARNING =
-  'Moved to the Vault, but old notifications or the home-screen widget may still show these messages. Clear them from the notification shade and remove or re-add the widget.';
-
-export async function saveToVault(threadIds: number[], onWarning: (message: string) => void) {
-  const moved = await setThreadsVaulted(threadIds, true);
-  if (moved.cleanupFailed) onWarning(CLEANUP_WARNING);
-  return openVault();
+export function vaultCleanupWarnings(moved: VaultMoveOutcome): string[] {
+  const warnings: string[] = [];
+  if (moved.databaseCleanupFailed) warnings.push('Snipt could not erase old database copies. Lock and reopen the Vault to retry.');
+  if (moved.notificationCleanupFailed) warnings.push('Old notifications may still show these messages. Clear them from the notification shade.');
+  if (moved.widgetCleanupFailed) warnings.push('The home-screen widget may still show these messages. Remove and re-add it to clear the preview.');
+  return warnings;
 }
 
-export async function removeFromVault(entries: VaultConversation[], threadId: number) {
-  await setThreadsVaulted([threadId], false);
-  return entries.filter((entry) => entry.id !== threadId);
+export async function saveToVault(threadIds: number[]): Promise<string[]> {
+  const moved = await setThreadsVaulted(threadIds, true);
+  const warnings = vaultCleanupWarnings(moved);
+  try {
+    if (moved.messageIds.length) cleanLegacyTrades(localStorage, moved.messageIds);
+  } catch {
+    warnings.push('Snipt could not clear older stock copies from its browser storage.');
+  }
+  return warnings;
+}
+
+export async function removeFromVault(threadId: number): Promise<string[]> {
+  return vaultCleanupWarnings(await setThreadsVaulted([threadId], false));
 }
 
 export async function resetVault(platform: VaultPlatform, pin = ''): Promise<boolean> {

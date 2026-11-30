@@ -841,7 +841,7 @@ impl Core {
     }
 
     /// Moves conversations into the vault (hidden from every list) or back to the inbox.
-    pub fn set_threads_vaulted(&mut self, thread_ids: &[i64], vaulted: bool) -> CmdResult<()> {
+    pub fn set_threads_vaulted(&mut self, thread_ids: &[i64], vaulted: bool) -> CmdResult<sms_store::VaultMove> {
         if thread_ids.len() > 10_000 {
             return Err(CmdError::invalid("too many threads"));
         }
@@ -1210,26 +1210,20 @@ impl Core {
     }
 
     pub fn portfolio_data(&self) -> CmdResult<sms_types::portfolio_data::PortfolioData> {
-        let mut data = self.store.portfolio_data()?;
-        let protected = self.vaulted_message_ids()?;
-        let key = self.message_vault_key();
-        for trade in &mut data.stock_trades {
-            if let Some(id) = trade.source_sms_id.filter(|id| protected.contains(id)) {
-                trade.source_body = match key.as_ref() {
-                    Some(key) => self.store.vault_source_body(id, &trade.id, key)
-                        .or_else(|e| match e { sms_store::StoreError::VaultCipher(_) => Ok(None), other => Err(other) })?,
-                    None => None,
-                };
-            }
-        }
-        Ok(data)
+        self.portfolio_data_with_vault(true)
+    }
+
+    pub fn portfolio_data_with_vault(&self, include_vaulted: bool) -> CmdResult<sms_types::portfolio_data::PortfolioData> {
+        let key = include_vaulted.then(|| self.message_vault_key()).flatten();
+        Ok(self.store.portfolio_data_with_vault(key.as_deref())?)
     }
 
     pub fn update_portfolio_data(
         &mut self,
         change: &sms_types::portfolio_data::PortfolioChange,
     ) -> CmdResult<()> {
-        Ok(self.store.update_portfolio_data(change, now_ms())?)
+        let key = self.message_vault_key();
+        Ok(self.store.update_portfolio_with_vault(change, now_ms(), key.as_deref())?)
     }
 
     /// One-time import of the portfolio the web UI kept in localStorage; idempotent merge.
@@ -1244,7 +1238,7 @@ impl Core {
     }
 
     pub fn stock_portfolio(&self) -> CmdResult<sms_engine::stocks::PortfolioSummary> {
-        let data = self.store.portfolio_data()?;
+        let data = self.portfolio_data()?;
         let prices = data
             .stock_ltp
             .into_iter()

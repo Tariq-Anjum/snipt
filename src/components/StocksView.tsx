@@ -22,9 +22,9 @@ import { formatFullDateTime, formatInr } from '../utils/format';
 interface StocksViewProps {
   trades: StockTrade[];
   ltpMap: Record<string, number>;
-  onAddTrade: (trade: StockTrade) => void;
-  onDeleteTrade: (id: string) => void;
-  onUpdateLtp: (symbol: string, ltp: number) => void;
+  onAddTrade?: (trade: StockTrade) => void;
+  onDeleteTrade?: (id: string) => void;
+  onUpdateLtp?: (symbol: string, ltp: number) => void;
 }
 
 const SAMPLE_BROKER_SMS = [
@@ -103,7 +103,7 @@ export function StocksView({
     if (!sym || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) return;
 
     const ts = Date.parse(`${dateIso}T10:30:00`) || Date.now();
-    onAddTrade({
+    onAddTrade?.({
       id: `trd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       symbol: sym,
       exchange,
@@ -117,7 +117,7 @@ export function StocksView({
       source: 'manual',
     });
     if (side !== 'DIVIDEND' && !ltpMap[sym]) {
-      onUpdateLtp(sym, price);
+      onUpdateLtp?.(sym, price);
     }
     setSymbol('');
     setQtyStr('');
@@ -135,9 +135,9 @@ export function StocksView({
       );
       return;
     }
-    onAddTrade(parsed);
+    onAddTrade?.(parsed);
     if (parsed.side !== 'DIVIDEND' && !ltpMap[parsed.symbol]) {
-      onUpdateLtp(parsed.symbol, parsed.price);
+      onUpdateLtp?.(parsed.symbol, parsed.price);
     }
     setSmsInput('');
     setSmsFeedback(
@@ -158,7 +158,7 @@ export function StocksView({
               Offline NSE/BSE portfolio tracker auto-fed from Zerodha, Groww, CDSL &amp; dividend SMS with FIFO profit &amp; tax estimates.
             </p>
           </div>
-          <div className="flex items-center gap-2 self-start sm:self-auto">
+          {onAddTrade && <div className="flex items-center gap-2 self-start sm:self-auto">
             <button
               type="button"
               onClick={() => {
@@ -178,7 +178,7 @@ export function StocksView({
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Record Trade</span>
             </button>
-          </div>
+          </div>}
         </div>
 
         {/* Inline Broker SMS Parser Drawer */}
@@ -379,9 +379,9 @@ export function StocksView({
                 </span>
               </div>
             </div>
-            <p className="text-[11px] text-slate-400">
+            {onUpdateLtp && <p className="text-[11px] text-slate-400">
               100% offline: edit any LTP below to refresh current portfolio value without internet.
-            </p>
+            </p>}
           </div>
         </section>
 
@@ -435,10 +435,10 @@ export function StocksView({
                     <th className="py-3 px-5">Stock</th>
                     <th className="py-3 px-3 text-right">Qty</th>
                     <th className="py-3 px-3 text-right">Avg Buy</th>
-                    <th className="py-3 px-3 text-right">LTP (Editable)</th>
+                    <th className="py-3 px-3 text-right">LTP{onUpdateLtp && " (Editable)"}</th>
                     <th className="py-3 px-3 text-right">Current Value</th>
                     <th className="py-3 px-3 text-right">Unrealized P&amp;L</th>
-                    <th className="py-3 px-5 text-right">Action</th>
+                    {onAddTrade && <th className="py-3 px-5 text-right">Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
@@ -464,7 +464,7 @@ export function StocksView({
                           {formatInr(h.avgBuyPrice)}
                         </td>
                         <td className="py-3.5 px-3 text-right">
-                          <input
+                          {onUpdateLtp ? <input
                             type="number"
                             step="any"
                             min="0"
@@ -472,10 +472,10 @@ export function StocksView({
                             value={h.ltp}
                             onChange={(e) => {
                               const n = Number(e.target.value);
-                              if (Number.isFinite(n) && n >= 0) onUpdateLtp(h.symbol, n);
+                              if (Number.isFinite(n) && n >= 0) onUpdateLtp?.(h.symbol, n);
                             }}
                             className="w-24 text-right font-mono text-xs tabular-nums px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                          />
+                          /> : formatInr(h.ltp)}
                         </td>
                         <td className="py-3.5 px-3 text-right font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                           {formatInr(h.currentValue)}
@@ -501,7 +501,7 @@ export function StocksView({
                             {h.unrealizedPct.toFixed(2)}%
                           </p>
                         </td>
-                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                        {onAddTrade && <td className="py-3.5 px-5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
@@ -518,7 +518,7 @@ export function StocksView({
                               Sell
                             </button>
                           </div>
-                        </td>
+                        </td>}
                       </tr>
                     );
                   })}
@@ -588,14 +588,14 @@ export function StocksView({
                           </p>
                         )}
                       </div>
-                      <button
+                      {onDeleteTrade && <button
                         type="button"
                         onClick={() => onDeleteTrade(t.id)}
                         aria-label={`Delete ${t.symbol} trade`}
                         className="p-2 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-lg"
                       >
                         <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      </button>
+                      </button>}
                     </div>
                   </div>
                 );

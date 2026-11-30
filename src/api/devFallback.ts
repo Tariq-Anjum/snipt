@@ -267,7 +267,10 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
       const added = a.vaulted ? [...ids].filter((id) => known.has(id)) : [];
       state = { ...state, vaultThreadIds: [...rest, ...added] };
       touch();
-      return { cleanupFailed: false };
+      return {
+        messageIds: state.messages.filter((sms) => added.includes(sms.threadId)).map((sms) => sms.id),
+        databaseCleanupFailed: false, notificationCleanupFailed: false, widgetCleanupFailed: false,
+      };
     }
     case 'vault_thread_ids':
       return [...(state.vaultThreadIds ?? [])].sort((x, y) => x - y);
@@ -338,14 +341,14 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
       setDevPaymentOverride(a.id, a.value);
       return null;
     case 'portfolio_data':
-      return devPortfolio(state.messages);
+      return devPortfolio(state.messages.filter((sms) => !state.vaultThreadIds?.includes(sms.threadId)));
     case 'update_portfolio_data':
       updateDevPortfolio(a.change);
       return null;
     case 'import_legacy_portfolio':
       return importDevLegacyPortfolio(a.json);
     case 'stock_portfolio': {
-      const { stockTrades, stockLtp } = devPortfolio(state.messages);
+      const { stockTrades, stockLtp } = devPortfolio(state.messages.filter((sms) => !state.vaultThreadIds?.includes(sms.threadId)));
       return computeStockPortfolio(stockTrades,
         Object.fromEntries(Object.entries(stockLtp).map(([symbol, quote]) => [symbol, quote.price])));
     }

@@ -46,8 +46,8 @@ test('Mark as read covers the conversation up to the notified message and cancel
 
 test('a conversation moved into the vault loses its notifications and widget previews at once, and a failure is reported', () => {
   const plugin = native('TelephonyPlugin');
-  assert.match(plugin, /fun cancelNotifications\(invoke: Invoke\)[\s\S]*Notifier\.cancelThreads[\s\S]*!a\.vaulted \|\| SniptWidgets\.clearPreviews[\s\S]*put\("ok", ok\)/);
-  assert.doesNotMatch(plugin, /fun cancelNotifications[\s\S]{0,400}put\("ok", true\)/);
+  assert.match(plugin, /fun cancelNotifications\(invoke: Invoke\)[\s\S]*Notifier\.cancelThreads[\s\S]*catch \(_: RuntimeException\)[\s\S]*SniptWidgets\.clearPreviews/);
+  assert.match(plugin, /put\("notificationsCleared", notifications\)\.put\("widgetsCleared", widgets\)/);
   const widgets = native('SniptWidgets');
   assert.match(widgets, /fun clearPreviews\(ctx: Context\): Boolean[\s\S]*snap\.remove\("latest"\)[\s\S]*val written = [^\n]*\.commit\(\)[\s\S]*refreshAll\(ctx, snap\)[\s\S]*return written/);
 });
