@@ -403,8 +403,8 @@ export default function App() {
     return [...byNumber.values()];
   }, [platform, contactsGranted, localContacts, android.phoneContacts]);
   const { preferences, setPreference } = useMessagingPreferences(platform, caps.defaultSmsRole, prefs.colorPalette, themeMode);
-  const { counts, legacyRows } = useInboxTabs(simFilter, version, contacts);
-  const anySim = useInboxTabs('all', version, contacts, simFilter !== 'all');
+  const { counts } = useInboxTabs(simFilter, version);
+  const anySim = useInboxTabs('all', version, simFilter !== 'all');
   const otpExpires = otpTabExpires(counts?.newestOtpMs ?? 0);
   const otpVisible = otpExpires > Date.now();
   const vaultVisible = vaultSaved || vaultPending.length > 0;
@@ -417,18 +417,21 @@ export default function App() {
     const existing = selection.rows.some((current) => current.threadId === row.threadId);
     selection.select(existing ? selection.rows.filter((current) => current.threadId !== row.threadId) : [...selection.rows, row]);
   };
-  const [allSelected, setAllSelected] = useState<ThreadRow[]>([]);
+  const [allSelected, setAllSelected] = useState<{ rows: ThreadRow[]; truncated: boolean }>({ rows: [], truncated: false });
   const selectAll = async () => {
     if (!selection.loadAll) return;
     try {
-      const rows = (await selection.loadAll()).filter((row) => !pendingDeleteIds.has(row.threadId));
+      const { rows: loaded, truncated } = await selection.loadAll();
+      const rows = loaded.filter((row) => !pendingDeleteIds.has(row.threadId));
       selection.select(rows);
-      setAllSelected(rows);
+      setAllSelected({ rows, truncated });
+      if (truncated) setNotice(`Selected the first ${rows.length.toLocaleString('en-IN')} conversations. More match, so this is not everything.`);
     } catch { setNotice('Could not select the conversations in this tab.'); }
   };
   const selectedIds = new Set(selection.rows.map((row) => row.threadId));
-  const selectedAll = allSelected.length > 0 && selectedIds.size === allSelected.length &&
-    allSelected.every((row) => selectedIds.has(row.threadId));
+  // "All selected" is only ever claimed for a complete list.
+  const selectedAll = !allSelected.truncated && allSelected.rows.length > 0 && selectedIds.size === allSelected.rows.length &&
+    allSelected.rows.every((row) => selectedIds.has(row.threadId));
 
   useEffect(() => {
     if (!otpExpires) return;
@@ -1178,7 +1181,6 @@ export default function App() {
                 version={version}
                 activeFilter={inboxFilter}
                 onChangeFilter={changeInboxFilter}
-                legacyRows={legacyRows}
                 otpVisible={otpVisible}
                 vaultVisible={vaultVisible}
                 preferences={preferences}

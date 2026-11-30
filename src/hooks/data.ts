@@ -1,7 +1,9 @@
-import { tabPage, tabSearch, type InboxTab } from '../api/inboxTabs';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   messagesPage,
+  searchThreads,
+  threadsPage,
+  type InboxTab,
   translateText,
   type InboxFilter,
   type MessageCursor,
@@ -45,8 +47,8 @@ export function useThreadList(
     const limit = sameView ? clamp(lenRef.current, 50, 500) : 50;
     setLoading(true);
     const p = q
-      ? tabSearch(filter, sim, q, 100, tab).then((rows) => ({ threads: rows, next: null }))
-      : tabPage(filter, sim, null, limit, tab);
+      ? searchThreads(filter, sim, q, 100, tab).then((rows) => ({ threads: rows, next: null }))
+      : threadsPage(filter, sim, null, limit, tab);
     p.then((page) => {
       if (id !== req.current) return;
       setLoadedKey(key);
@@ -64,7 +66,7 @@ export function useThreadList(
     if (loadedKey !== key || !enabled || !next || moreBusy.current || q) return;
     moreBusy.current = true;
     const id = req.current;
-    tabPage(filter, sim, next, 50, tab)
+    threadsPage(filter, sim, next, 50, tab)
       .then((page) => {
         if (id !== req.current) return;
         setThreads((prev) => {

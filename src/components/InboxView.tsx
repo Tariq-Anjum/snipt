@@ -7,7 +7,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { OperatingMode } from './SettingsSheet';
 import { ThreadPane } from './ThreadPane';
 import type {
@@ -19,12 +19,11 @@ import type {
 } from '../api';
 import {
   looksLikePhoneNumber,
-  normalizePhone,
   resolveContactName,
   type SavedContact,
 } from '../engine/contacts';
 import { useThreadList, useTranslation } from '../hooks/data';
-import { collectThreads, INBOX_TABS, rowInboxTab, type InboxTab, type InboxTabCounts, type InboxViewFilter } from '../api/inboxTabs';
+import { collectThreads, INBOX_TABS, type InboxTab, type InboxTabCounts, type InboxViewFilter } from '../api/inboxTabs';
 import { type MessagingPreferences, type SwipeAction } from '../api/messagingPreferences';
 import { useInboxGesture } from '../hooks/useInboxGesture';
 import { useBackLayer } from '../utils/backStack';
@@ -35,13 +34,12 @@ interface InboxViewProps {
   version: number;
   activeFilter: InboxViewFilter;
   onChangeFilter: (filter: InboxViewFilter) => void;
-  legacyRows: ThreadRow[] | null;
   pendingDeleteIds: ReadonlySet<number>;
   otpVisible: boolean;
   vaultVisible: boolean;
   preferences: MessagingPreferences;
   selectedRows: ThreadRow[];
-  onRegisterAll: (load: () => Promise<ThreadRow[]>) => void;
+  onRegisterAll: (load: () => Promise<{ rows: ThreadRow[]; truncated: boolean }>) => void;
   onToggleSelected: (row: ThreadRow) => void;
   onSelectAll: () => void;
   onAction: (action: SwipeAction, rows: ThreadRow[]) => void;
@@ -79,8 +77,6 @@ interface InboxViewProps {
 }
 
 const COLLECTIONS = ['RCS', 'Starred', 'Archived'] as const;
-const NO_ROWS: ThreadRow[] = [];
-const byNewest = (a: ThreadRow, b: ThreadRow) => b.latestTs - a.latestTs || b.threadId - a.threadId;
 
 /** Row height: 24 px padding + 2 px slack, plus the text block (name 18.9 +
  *  2 + preview 2 x 16.85 + 4 + meta ~16 = ~75 px at scale 1), which grows
@@ -328,7 +324,7 @@ function ThreadList({
               onMenu={onMenu}
               onAction={onAction}
               swipe={swipe}
-              inboxTab={rowInboxTab(t, savedName !== null)}
+              inboxTab={t.inboxTab ?? 'All'}
               autoTranslate={autoTranslate}
               nowMs={nowMs}
               rowHeight={rowHeight}
@@ -371,7 +367,6 @@ export function InboxView({
   version,
   activeFilter,
   onChangeFilter,
-  legacyRows,
   pendingDeleteIds,
   otpVisible,
   vaultVisible,
@@ -415,22 +410,10 @@ export function InboxView({
 }: InboxViewProps) {
   const collection = COLLECTIONS.find((entry) => entry === activeFilter);
   const backendFilter: InboxFilter = collection ?? 'All';
-  const clientFilter = !collection && legacyRows !== null;
-  const serverTab = !clientFilter ? INBOX_TABS.find((tab): tab is Exclude<InboxTab, 'Vault'> => tab === activeFilter && tab !== 'Vault') : undefined;
-  const saved = useMemo(() => new Set(contactsGranted ? contacts.map((c) => c.normalizedPhone) : []), [contacts, contactsGranted]);
-  const matchesTab = useCallback((row: ThreadRow) =>
-    activeFilter === 'All' || rowInboxTab(row, saved.has(normalizePhone(row.sender))) === activeFilter,
-  [activeFilter, saved]);
-  const source = useThreadList(backendFilter, simFilter, debouncedQuery, version, serverTab, !clientFilter || !!debouncedQuery);
-  const spam = useThreadList('Spam', simFilter, clientFilter ? debouncedQuery : '', version, undefined, clientFilter && !!debouncedQuery);
-  const tabRows = useMemo(() => clientFilter
-    ? (debouncedQuery ? [...source.threads, ...spam.threads] : legacyRows ?? NO_ROWS).filter(matchesTab).sort(byNewest)
-    : source.threads, [clientFilter, debouncedQuery, source.threads, spam.threads, legacyRows, matchesTab]);
-  const threads = tabRows.filter((row) => !pendingDeleteIds.has(row.threadId));
-  const loading = (!clientFilter || !!debouncedQuery) && (source.loading || (clientFilter && spam.loading));
-  const error = !clientFilter || debouncedQuery ? source.error ?? (clientFilter ? spam.error : null) : null;
-  const { loadMore } = source;
-  const hasMore = clientFilter ? false : source.hasMore;
+  const serverTab = collection ? undefined : INBOX_TABS.find((tab): tab is Exclude<InboxTab, 'Vault'> => tab === activeFilter && tab !== 'Vault');
+  const source = useThreadList(backendFilter, simFilter, debouncedQuery, version, serverTab);
+  const threads = source.threads.filter((row) => !pendingDeleteIds.has(row.threadId));
+  const { loading, error, loadMore, hasMore } = source;
   const listRef = useRef<HTMLDivElement>(null);
   const noFilters = !searchQuery && activeFilter === 'All' && simFilter === 'all';
   const companionMode = operatingMode === 'companion';
@@ -443,15 +426,8 @@ export function InboxView({
   useBackLayer(menu !== null, () => setMenu(null));
   useEffect(() => { listRef.current?.scrollTo(0, 0); }, [activeFilter, simFilter, debouncedQuery]);
   useEffect(() => {
-    onRegisterAll(async () => {
-      if (clientFilter && !debouncedQuery) return tabRows;
-    if (clientFilter) {
-      const [all, promotions] = await Promise.all([collectThreads('All', simFilter, debouncedQuery), collectThreads('Spam', simFilter, debouncedQuery)]);
-      return [...all, ...promotions].filter(matchesTab).sort(byNewest);
-    }
-      return collectThreads(backendFilter, simFilter, debouncedQuery, serverTab);
-    });
-  }, [onRegisterAll, clientFilter, tabRows, backendFilter, simFilter, debouncedQuery, serverTab, matchesTab]);
+    onRegisterAll(() => collectThreads(backendFilter, simFilter, debouncedQuery, serverTab));
+  }, [onRegisterAll, backendFilter, simFilter, debouncedQuery, serverTab]);
 
   const selectedResolvedName = useMemo(() => {
     if (!selectedThread) return null;
