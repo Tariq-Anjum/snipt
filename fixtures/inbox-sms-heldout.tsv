@@ -1,0 +1,159 @@
+# held-out inbox SMS (never forced to pass in gen-fixtures; scripts/eval-inbox.ts reports P/R)
+# tab	sender	body	optional saved contact
+OTP	AD-PAYTMB-T	Use 482913 to log in to your Paytm account. Do not share with anyone. -Paytm
+OTP	VK-SWIGGY-T	Your Swiggy one time password is 7731. It is valid for 10 minutes.
+OTP	JM-KOTAKB-S	OTP for txn of INR 1,250.00 at FLIPKART on Kotak Card xx4521 is 559012. Valid for 3 mins. Do not share.
+Personal	+919876543210	Bhai kal shaam 7 baje milte hai, cake le aana
+Personal	+918877665544	Reached home safely. Call me when free
+Personal	+917012345678	Rs 500 bhej diya GPay pe, check kar lo	yes
+Banking	AX-HDFCBK-S	Sent Rs.349.00 From HDFC Bank A/C *4417 To SWIGGY On 28/11/26 Ref 433812765412 Not You? Call 18002586161/SMS BLOCK UPI to 7308080808
+Banking	VM-SBIUPI-S	Dear UPI user A/C X7782 debited by 120.0 on date 29Nov26 trf to RAMESH KUMAR Refno 433900112233. If not u? call 1800111109. -SBI
+Banking	JD-ICICIT-S	ICICI Bank Acct XX903 credited with Rs 45,200.00 on 30-Nov-26; SALARY ACME TECH. Avl Bal Rs 61,233.40.
+Banking	BP-AXISBK-S	INR 2,999.00 spent on AXIS Bank Card no. XX8812 at AMAZON on 27-11-26. Avl Lmt: INR 87,001.00. Not you? SMS BLOCK 8812 to 919951860002
+Banking	AD-SBICRD-S	Your SBI Card ending 5530 statement: Total Amt Due Rs 18,440.00, Min Amt Due Rs 922.00, payable by 18-Dec-26.
+Banking	VM-KOTAKB-S	Rs.1500.00 has been reversed to your Kotak Bank a/c x6621 for failed UPI txn Ref 433712349900.
+Banking	AX-IDFCFB-S	Your loan EMI of Rs 12,450 for loan a/c ending 3381 is due on 05-Dec-2026. Please maintain sufficient balance.
+Banking	JK-PHONPE-S	Mandate created successfully for Netflix of Rs 649 monthly from your HDFC a/c XX4417 via UPI AutoPay.
+Banking	VK-PNBSMS-S	Your a/c XXXXXXXX2290 is debited for Rs.250.00 on 26-11-2026 ATM WDL at SBI ATM DELHI. Bal Rs.12,005.30 -PNB
+Transactions	VM-FLPKRT-S	Your Flipkart order for boAt Airdopes 141 has been shipped and will be delivered by Tue, Dec 2. Track: fkrt.it/abc
+Transactions	AD-AMAZON-S	Delivered: Your package with Prestige Pressure Cooker was delivered. Rate your experience: amzn.in/d/xyz
+Transactions	JD-IRCTCI-S	PNR 4412739088 TRAIN 12951 DT 05-12-26 SL CNF S4 32. Chart prepared. Happy journey -IRCTC
+Transactions	VK-BESCOM-S	Dear Customer, electricity bill of Rs 1,842 for RR No. 5521003 is due on 10-Dec-26. Pay at bescom.co.in
+Transactions	AX-AIRTEL-S	Recharge of Rs 299 successful on 9876543210. Validity 28 days, 1.5GB/day. Thank you for choosing Airtel.
+Transactions	JM-APOLLO-S	Your appointment with Dr. Mehta is confirmed for 02 Dec 2026, 11:30 AM at Apollo Clinic Indiranagar.
+Transactions	VM-ZOMATO-S	Your Zomato order from Meghana Foods is out for delivery. Valet Ravi is on the way.
+Trading	VM-NSESMS-S	Trade executed: Bought 10 shares of INFY @ 1,845.50 on NSE on 28-Nov-26. -Zerodha
+Trading	AD-CDSL-S	CDSL: Debit in a/c *1234 of 20 TCS-EQ on 27Nov26. If not initiated by you, contact your DP.
+Trading	JD-CAMSMF-S	Your SIP instalment of Rs 5,000 in Parag Parikh Flexi Cap Fund Folio 12345678 has been processed. NAV 78.12. Units 64.004
+Trading	VK-KFINTE-S	IPO allotment status: You have been allotted 1 lot (35 shares) of Tata Technologies. Shares will be credited by 30-Nov.
+Trading	AX-GROWW-S	Your redemption request for 25.33 units of Nippon India Small Cap has been accepted. Amount will be credited in 3 working days.
+Loyalty	VM-AMEXIN-S	You have earned 1,250 Membership Rewards points on your Amex Card spends in November. Total balance: 18,430 points.
+Loyalty	AD-FLPKRT-S	42 SuperCoins have been credited to your Flipkart account for your recent order. Use them before they expire.
+Loyalty	JD-MYNTRA-S	Your Rs 200 voucher has been issued and added to your Myntra account. Valid till 31 Dec.
+Loyalty	VK-PAYBCK-S	Payback: 340 points earned on your purchase at BPCL. Points balance 2,115.
+Promotion	VM-HDFCBK-P	Upgrade to HDFC Bank Millennia Credit Card! Lifetime free, 5% cashback on Amazon. Apply now: hdfcbk.io/x
+Promotion	AD-ICICIB-S	Dear Customer, you are pre-approved for a Personal Loan of up to Rs 5,00,000 at attractive rates. Click icici.co/pl
+Promotion	JM-MYNTRA-P	END OF REASON SALE is LIVE! Flat 50-80% off on top brands. Shop now: myntr.it/eors
+Promotion	VK-AIRTEL-P	Get unlimited 5G data with Airtel Black. Call 121 to upgrade today!
+Promotion	AX-PAYTMB-S	Pay your electricity bill via Paytm UPI and get Rs 100 cashback. Use code POWER100. T&C apply.
+Promotion	VM-SBICRD-S	Earn 10X reward points on dining this weekend with your SBI Card. Offer valid till 1 Dec.
+Promotion	+919812300011	Congratulations! You have won Rs 25 lakh in KBC lottery. Call 9812300011 to claim your prize now
+Promotion	JD-DREAM1-P	Join the mega contest and win up to Rs 1 Crore! Use bonus cash on Dream11 today.
+Banking	AD-HDFCBK-S	Txn of Rs 899 on HDFC Bank Credit Card xx4521 at NETFLIX has failed due to insufficient limit.
+Transactions	AD-AMAZON-S	Order #4412839 confirmed: Prestige Pressure Cooker. Arriving Thursday.
+Transactions	JD-IRCTCI-S	Ticket 8812345 cancelled. Refund of Rs 540 will be processed in 5 days.
+Banking	AD-HDFCBK-S	Your HDFC Bank Credit Card XX4521 limit has been enhanced to Rs 3,00,000 effective today.
+Promotion	AD-HDFCBK-S	Dear Customer, your credit card is eligible for an instant EMI on purchases above Rs 5000. Know more hdfc.bank/emi
+Promotion	VM-AXISBK-S	Open an Axis Bank savings account in 5 minutes with video KYC and get a free debit card! axisbk.in/sa
+Promotion	AD-PHONPE-S	Recharge now on PhonePe and get assured cashback up to Rs 50 on your UPI payment.
+Loyalty	AX-PAYTMB-S	Cashback of Rs 25 credited to your Paytm wallet for your recharge.
+Promotion	VM-SWIGGY-P	Rs 150 cashback waiting for you! Order now on Swiggy.
+Banking	AD-HDFCBK-S	Rs.2,000 debited from HDFC Bank A/c XX4417 towards SIP of Axis Bluechip Fund on 05-12-26.
+Trading	VM-ZERODHA-S	Your order to BUY 5 RELIANCE @ 2,512.30 on NSE has been executed. Order ID 1300000012345.
+OTP	AD-GOOGLE-T	G-482913 is your Google verification code.
+OTP	AD-ZOMATO-T	<#> 5521 is your Zomato login code. Don't share it with anyone. abc123xyz
+OTP	VK-HDFCBK-S	Dear Customer, 394821 is the OTP for adding beneficiary Rahul Sharma. Valid for 10 mins. Do not share with anyone.
+OTP	BZ-IRCTCI-S	Use 8821 as OTP to verify your mobile number for IRCTC login. Do not disclose it to anybody.
+OTP	AX-UBER-T	Your Uber code is 3391. Never share this code with anyone, even drivers.
+Personal	+919845012345	Hey are you coming for dinner tonight? Mom is asking
+Personal	+918899776655	Meeting moved to 4pm. Please bring the printouts
+Personal	+917702233445	Happy birthday bro! Party kab de raha hai?
+Personal	+919900112233	Pay me back the Rs 500 pls	yes
+Personal	+919811122233	Send me the OTP you got on your phone, I am locked out
+Banking	VM-ICICIB-S	Dear Customer, your ICICI Bank Credit Card XX3321 has been declined for Rs 4,500 at AMAZON due to incorrect PIN.
+Banking	JD-SBIINB-S	Your a/c no. XXXXXXXX4412 is credited by Rs.15,000.00 on 29-11-26 by transfer from SUNITA DEVI (IMPS Ref 433700112200). -SBI
+Banking	AX-AXISBK-S	Cheque no 004512 for Rs 25,000 deposited in your a/c XX7781 has been returned unpaid. Reason: insufficient funds.
+Banking	VK-HDFCBK-S	Alert: Your HDFC Bank Debit Card ending 4417 has been blocked at your request. Call 1800 202 6161 for a replacement.
+Banking	BP-PAYTMB-S	Rs 350 paid to Cafe Coffee Day via Paytm UPI. UPI Ref 433911220011. Paytm Payments Bank a/c XX2210 debited.
+Banking	AD-KOTAKB-S	Your Kotak Mahindra Bank account XX9981 balance is below the minimum Rs 10,000. Maintain AMB to avoid charges.
+Banking	VM-BOBSMS-S	Dear customer, Rs 800.00 refunded to your BOB a/c XXXX1209 against reversal of UPI txn 433712349911.
+Banking	JD-AMEXIN-S	Thank you for your payment of Rs 22,300 towards your American Express Card ending 41005. Payment received on 28-Nov-26.
+Banking	AD-CITIBK-S	Your Citibank credit card payment due date is 12-Dec-26. Total amount due Rs 9,432.00. Pay now via Citi Mobile.
+Banking	VK-HDFCBK-S	Dear Customer, Rs 25,000 has been debited from your a/c XX4417 for NEFT to Mohan Lal. Ref N332012345678.
+Banking	AX-ICICIB-S	Rs 1,200 spent on ICICI Bank Credit Card XX3321 at BIGBASKET on 30-Nov. Get 5% cashback on your next purchase. T&C apply.
+Banking	AD-SBIINB-S	Dear customer, update your KYC before 15-Dec to avoid account restrictions. Visit nearest branch.
+Transactions	VM-BLUDRT-S	BlueDart: Your shipment AWB 70123456789 is out for delivery today.
+Transactions	AD-MAKEMT-S	Your flight booking is confirmed! PNR XY7K2L, Bengaluru to Delhi, 04 Dec 2026 06:15. Web check-in opens 48 hrs prior.
+Transactions	VK-NETFLX-S	Your Netflix subscription of Rs 649 has been renewed. Next billing date 30-Dec-26.
+Transactions	AX-JIOINF-S	Dear Jio user, your plan validity expires in 2 days. Recharge now with Rs 299 to continue enjoying benefits.
+Transactions	JM-SWIGGY-S	Your Swiggy Instamart order #1223 has been delivered. Enjoy! Rate your delivery partner.
+Transactions	VM-BOOKMS-S	Booking confirmed! 2 tickets for Dune Part Three at PVR Orion, Sat 06 Dec 7:30 PM. Booking ID XK72LM. Show this SMS at the counter.
+Transactions	AD-TATAPW-S	Your electricity bill of Rs 2,314 for consumer no 4455667 is generated. Due date 12-Dec-26. Pay on tatapower.com
+Transactions	VK-LICIND-S	Your LIC policy premium of Rs 12,000 is due on 05-Dec-26. Pay online to avoid lapse.
+Transactions	JD-DELHVY-S	Delhivery: We attempted delivery of your package but nobody was home. Re-attempt scheduled for tomorrow.
+Transactions	AX-PRACTO-S	Your lab report is ready. Download it from the Practo app.
+Transactions	VM-OLACAB-S	Your Ola ride on 29 Nov is completed. Fare Rs 238. Thank you for riding.
+Transactions	AD-URBNCO-S	Your Urban Company service request for AC servicing is scheduled on 03 Dec between 10 AM-12 PM. Technician: Imran.
+Transactions	AX-BSNLTL-S	Your broadband bill of Rs 749 for 080-22334455 is due on 08-Dec. Pay via BSNL Selfcare.
+Trading	AD-ZERODHA-S	Order executed: SELL 15 HDFCBANK @ 1,720.00 on NSE. Order ID 1300000045678.
+Trading	AD-NSDL-S	NSDL: Credit in a/c *5678 of 10 RELIANCE-EQ on 28Nov26 as per instruction of your broker.
+Trading	JD-CAMSMF-S	Your SBI Bluechip Fund redemption of Rs 20,000 has been processed. Units redeemed 195.2. Folio 98765432.
+Trading	VM-KFINTE-S	Dividend of Rs 3.50 per share declared by ITC. Record date 05-Dec-26. Your holding of 100 shares will receive Rs 350.
+Trading	VK-UPSTOX-S	Your IPO application for Bharat Textiles has been submitted. UPI mandate request sent to your VPA.
+Trading	AD-GROWW-S	Your SIP of Rs 2,000 in Quant Small Cap Fund will be debited on 07-Dec. Ensure sufficient balance in your bank a/c.
+Trading	JD-HDFCSC-S	HDFC Securities: Funds of Rs 50,000 added to your trading account. Available margin Rs 62,311.
+Trading	BZ-ANGBRK-S	Angel One: Your margin shortfall of Rs 4,200 for 28-Nov. Please add funds to avoid square-off.
+Loyalty	VM-HDFCBK-S	Your HDFC Bank Regalia reward points balance is 24,310. Redeem at smartbuy.hdfcbank.com before 31-Dec.
+Loyalty	AD-AMAZON-S	Amazon Pay cashback of Rs 50 has been credited to your Amazon Pay balance.
+Loyalty	VK-ZOMATO-S	Your Zomato Gold voucher worth Rs 100 has been issued to you. Valid for 30 days on orders above Rs 299.
+Loyalty	JD-TATANE-S	Congrats! 500 NeuCoins credited to your Tata Neu account for your recent booking.
+Loyalty	VM-INDGAS-S	Dear member, 120 points in your rewards account will expire on 31-Dec-26. Redeem them at the rewards store.
+Loyalty	AX-SWIGGY-S	You have 3 free delivery coupons remaining in your Swiggy One account. Valid till 15-Dec.
+Promotion	VM-AMAZON-P	Amazon Great Indian Festival: Up to 70% off on electronics. Shop now at amzn.in/gif
+Promotion	AX-TATAPL-P	Invest in Tata Mutual Fund today! SIP starts at Rs 500. T&C apply.
+Promotion	JK-DOMINO-P	Domino's: Buy 1 Get 1 free on all medium pizzas today! Use code BOGO. Order now.
+Promotion	VM-BYJUSX-S	Hi, your child's future needs the right start. Book a free demo class today!
+Promotion	+919000011122	Dear customer you are selected for a loan of Rs 2 lakh instantly. No documents. Click bit.ly/xyz
+Promotion	VK-CRDKRM-S	Hi, Rs 50,000 instant loan approved for you! Apply now at cred.club/loan
+Promotion	AD-MEESHO-S	Your cart is waiting! Items in your cart are selling fast. Complete your order now.
+Promotion	VM-NYKAAF-P	Nykaa Pink Friday Sale: Flat 40% off + free gift on orders above Rs 999. Shop now.
+Promotion	VK-HDFCLF-S	Secure your family's future with HDFC Life. Get life cover of Rs 1 Cr at just Rs 15/day. Know more: hdfclife.in
+OTP	VK-SBICRD-S	Dear Cardholder, your One Time Password (OTP) for transaction of Rs 1,200 at Amazon is 662314. Do not share.
+OTP	JD-FLIPKT-T	Flipkart: Use 4 digit code 9087 to verify your delivery. Share only with delivery agent.
+OTP	VM-PHONPE-T	Your PhonePe verification PIN is 5531. Valid for 5 minutes.
+Personal	+919901234567	Bro send me the flat address, will reach by 8
+Personal	+918123456789	Dad's surgery went well. Doctor says he will be discharged tomorrow
+Personal	+919822334455	Meet at the usual place? Rs 200 each for the movie.
+Banking	AD-IDFCFB-S	Your IDFC FIRST Bank a/c XX5521 has been credited with INR 3,200.00 on 28-Nov. Available balance INR 18,442.10
+Banking	VK-AUBANK-S	Rs 5,000 withdrawn from AU Bank ATM using Debit Card ending 7712. Avl Bal Rs 9,120. Call 1800 1200 1200 if not you.
+Banking	AX-HDFCBK-S	Your HDFC Bank Credit Card XX9034 bill of Rs 14,230 is due on 10-Dec. Pay via NetBanking or HDFC app to avoid late fee.
+Banking	JM-YESBNK-S	Dear customer, a standing instruction of Rs 2,500 for LIC premium has been set up on your a/c ending 4410.
+Banking	BZ-SBIPSG-S	Rs 45,000 credited to a/c XXXXX3345 on 01/12/26 - SALARY. Invest your surplus in SBI FD at 7.1%. T&C apply.
+Transactions	VM-MYNTRA-S	Your Myntra order MYN123456 is packed and will be shipped today. Total Rs 1,899 (COD).
+Transactions	AX-REDBUS-S	redBus: Your ticket TKT8812 for 03-Dec Bengaluru-Chennai is confirmed. Seat 14. Boarding at Silk Board 22:30.
+Transactions	JD-BIGBSK-S	Your BigBasket slot is booked for tomorrow 7-9 AM. Total Rs 842. Pay on delivery.
+Transactions	VK-VODAFN-S	Dear customer, your Vi bill of Rs 599 for 98xxxxxx12 is generated and due on 14-Dec. Pay via Vi app.
+Transactions	AD-DUNZO-S	Your Dunzo delivery partner Suresh has picked up your order and is on the way.
+Transactions	VM-CULTFT-S	Your Cult.fit class Yoga on 02 Dec 7:00 AM is booked. Reply 1 to cancel.
+Trading	VM-ZERODHA-S	Pledge request of 10 ITC for margin has been processed. Margin pledged Rs 4,500.
+Trading	AD-MFUTIL-S	Your SIP of Rs 3,000 in HDFC Flexi Cap is successful. Units 21.347 allotted at NAV 140.52.
+Trading	VK-ICICIDR-S	ICICI Direct: Your order to SELL 8 TATAMOTORS at market is pending. Order no 2200123.
+Loyalty	AD-INDIGO-S	6E Rewards: You have earned 450 BluChips for your flight 6E 2341. Your BluChips balance is 1,820.
+Loyalty	VM-ICICIB-S	Your ICICI Bank Amazon Pay credit card reward points of 1,240 will expire on 31-Dec-26.
+Loyalty	JD-STARBK-S	Congratulations! You have been upgraded to Gold tier in Starbucks Rewards. Enjoy a free drink on us.
+Promotion	AX-HDFCBK-P	HDFC Bank: Dear Customer, convert your purchases into easy EMIs. Offer valid till 31-Dec. T&C apply.
+Promotion	VK-LENSKT-S	Lenskart: Buy 1 Get 1 on frames + free eye test at store near you. Visit lenskart.com
+Promotion	+917999888777	URGENT: Your SIM will be blocked in 24 hours. Complete KYC now: http://kyc-airtel.xyz
+Promotion	AD-JIOTVV-S	Watch the cricket finals live on JioCinema. Recharge with Rs 399 plan and get 3 months free subscription.
+Promotion	VM-AMAZON-S	Your Amazon Pay balance is Rs 120. Add money now and get cashback up to Rs 50.
+Promotion	JK-NETMED-S	Your prescription refill is due. Reorder on Netmeds and save 20% on all medicines.
+OTP	VM-SWIGGY-T	Your Swiggy login verification code: 903311. It expires in 10 minutes. Do not share it with anyone.
+OTP	AD-AXISBK-S	Dear Customer, OTP for NEFT of Rs 25,000 to Rajesh K is 551209. Do not share this OTP with anyone.
+Personal	+919448001122	Aunty asked if you can pick up the sweets on the way home
+Personal	+918050607080	I'll transfer the rent by tonight, don't worry
+Banking	VK-SBIINB-S	Dear Customer, your SBI a/c XXXXXXX5521 has been debited by Rs 3,400.00 on 30Nov26 for UPI to SWIGGY. Avl Bal Rs 12,300.55.
+Banking	AD-HDFCBK-S	Your HDFC Bank Credit Card XX7788 has been used for Rs 1,999.00 at MYNTRA on 29-11-26. Available limit Rs 71,000. Not you? Call 18002586161.
+Banking	JD-ICICIB-S	Dear Customer, Rs 15,000.00 has been credited to your account XX2290 on 01-Dec-26 via IMPS from ANITA RAO. Avl Bal Rs 31,240.10.
+Banking	AX-KOTAKB-S	Your Kotak Mahindra Bank FD of Rs 50,000 has matured and the proceeds are credited to your a/c XX3318.
+Transactions	VM-AMAZON-S	Your Amazon order of Sony WH-1000XM5 has been dispatched. Track your package: amzn.in/t/998211
+Transactions	AD-INDIGO-S	IndiGo: Web check-in is open for your flight 6E 213 on 05-Dec. PNR QW8RTY. Check in now at goindigo.in
+Transactions	VK-UBERIN-S	Your Uber trip on 30 Nov ended. Total fare Rs 312. Receipt sent to your email.
+Transactions	JM-MSEDCL-S	Dear consumer, your electricity bill Rs 1,640 for consumer no 170123456 is due on 12-Dec-26. Avoid disconnection.
+Trading	AD-ZERODHA-S	Order executed: BUY 25 SBIN @ 812.40 on NSE. Brokerage Rs 20. Trade ID 77123400.
+Trading	VK-CDSLED-S	CDSL: Credit in a/c *7788 of 15 ICICIBANK-EQ on 29Nov26. Contact your DP for details.
+Loyalty	AX-AIRTEL-S	Airtel Thanks: 200 reward points have been added to your account. Redeem them on the Airtel Thanks app.
+Loyalty	JD-HDFCBK-S	You have earned 2,340 reward points on your HDFC Bank Credit Card in November. Total points 18,450.
+Promotion	VM-MYNTRA-S	Big savings alert! Flat 60% off + extra Rs 200 off on your first order. Hurry, offer ends tonight!
+Promotion	AD-ICICIB-S	Apply for an ICICI Bank Amazon Pay Credit Card today and enjoy 5% back. Visit icicibank.com/apply. T&C apply.
+Promotion	+918899001122	Hello dear, work from home and earn Rs 5000 daily. Join our WhatsApp group now: wa.me/9199
+Promotion	VK-DOMINO-S	Craving pizza? Order any large pizza and get a free garlic bread. Use code PIZZA5 at checkout.

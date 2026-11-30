@@ -514,8 +514,10 @@ export function appendOutgoingReply(
   };
 }
 
+/** The tab follows the newest incoming message: the user's own replies never move a thread. */
 export function latestInboxTab(thread: ThreadSummary): InboxTab {
-  const { sms, senderKind, classification, transaction, otp } = thread.latestMessage;
+  const incoming = [...thread.messages].reverse().find(message => !message.sms.isOutgoing);
+  const { sms, senderKind, classification, transaction, otp } = incoming ?? thread.latestMessage;
   return inboxTab({ ...sms, senderKind, classification, financeParsed: transaction,
     isSavedContact: sms.isKnownContact, hasOtp: otp !== null });
 }

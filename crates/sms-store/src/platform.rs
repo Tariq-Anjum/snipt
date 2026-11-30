@@ -911,7 +911,7 @@ impl Store {
             .prepare_cached(
                 "SELECT MAX(m.ts_ms) FROM messages m JOIN threads t USING(thread_id)
              WHERE t.is_archived = 0 AND t.is_blocked = 0 AND m.otp_json IS NOT NULL
-               AND (?1 IS NULL OR m.sim_slot = ?1)",
+               AND m.is_outgoing = 0 AND (?1 IS NULL OR m.sim_slot = ?1)",
             )?
             .query_row([sim], |row| row.get(0))?;
         Ok((tabs, latest_otp_ts))

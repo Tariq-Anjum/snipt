@@ -4,7 +4,13 @@ const FAILED_RE = /\b(?:was not (?:debited|credited|charged)|no amount (?:was )?
 const REVERSAL_RE = /\b(?:reversed|refund(?:ed)?)\b/i;
 
 const ACCOUNT_RE =
-  /(?:\b(?:a\/c|ac|acct|account|card)\s*(?:no\.?\s*)?[:#-]?\s*(?:ending\s*(?:with\s*|in\s*)?|[x*.]+)?|\bending\s+(?:with\s+|in\s+)?|\b[xX]+|\*{2,})\s*([0-9]{3,24})\b/i;
+  /(?:\b(?:a\/c|ac|acct|account|card)\s*(?:no\.?\s*)?[:#-]?\s*(?:ending\s*(?:with\s*|in\s*)?|[x*.]+)?|\bending\s+(?:with\s+|in\s+)?|\b[xX]+|\*{2,})\s*([0-9]{3,24})\b/gi;
+// A bare mask ("XX1234", "ending 1234") needs account context: reference numbers, Aadhaar masks and
+// "2 x 500" must not become accounts.
+const REFERENCE_PREFIX_RE =
+  /\b(?:ref(?:erence)?|utr|txn|trans(?:action)?|aadhaar|aadhar|order|pnr|id|invoice|bill|no)\b\.?\s*[:#-]?\s*(?:[xX]+\s*)*$/i;
+const YEAR_RE = /^(?:19|20)[0-9]{2}$/;
+const ACCOUNT_NOUN_BEFORE_RE = /\b(?:a\/c|ac|acct|account|card|loan|wallet)\b[^.]{0,30}$/i;
 const BALANCE_RE =
   /(?:(?:avl|avbl|clr)\.?\s*bal|avail(?:able)?\s*bal(?:ance)?|bal(?:ance)?|(?:total\s+)?credit\s+(?:limit|lmt)|avl\.?\s*lmt|avl\.?\s*limit|avail(?:able)?\s*(?:credit\s*)?(?:limit|lmt))\s*(?:is|:)?\s*(?:rs\.?|inr|₹)\s*[:.,]?\s*(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)/i;
 const REF_RE =
@@ -179,5 +185,13 @@ export function extractTransaction(body: string): ExtractedTransaction | null {
 }
 
 export function extractAccountDigits(body: string): string | null {
-  return ACCOUNT_RE.exec(body)?.[1].slice(-4) ?? null;
+  for (const match of body.matchAll(ACCOUNT_RE)) {
+    const prefix = body.slice(Math.max(0, match.index - 32), match.index);
+    if (/^x/i.test(match[0]) &&
+        (/\s/.test(match[0]) || match[1].length > 6 || REFERENCE_PREFIX_RE.test(prefix))) continue;
+    // A bare "ending 2026" is a year ("offer ending 2026"), not a mask, unless an account noun precedes it.
+    if (/^ending/i.test(match[0]) && YEAR_RE.test(match[1]) && !ACCOUNT_NOUN_BEFORE_RE.test(prefix)) continue;
+    return match[1].slice(-4);
+  }
+  return null;
 }

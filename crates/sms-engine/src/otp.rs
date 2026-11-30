@@ -5,7 +5,7 @@ use sms_types::{ExtractedOtp, SenderKind};
 
 js_regex!(
     otp_after_kw,
-    r"\b(?:otp|one[- ]?time[- ]?(?:password|passcode|pin|code)|verification[- ]?code|security[- ]?code|auth(?:entication)?[- ]?code|login[- ]?code|passcode|mpin)\b[^0-9]{0,24}\b([0-9]{4,8})\b",
+    r"\b(?:otp|one[- ]?time[- ]?(?:password|passcode|pin|code)|verification[- ]?code|security[- ]?code|auth(?:entication)?[- ]?code|login[- ]?code|(?:login|verification|security)[- ]?pin|passcode|mpin)\b[^0-9]{0,24}\b([0-9]{4,8})\b",
     i
 );
 js_regex!(
@@ -15,10 +15,23 @@ js_regex!(
 );
 js_regex!(
     otp_for_action,
-    r"\botp\s+for\b.{1,80}?\bis\s+([0-9]{4,8})\b",
+    r"\botp\)?\s+for\b.{1,80}?\bis\s+([0-9]{4,8})\b",
     i
 );
 js_regex!(otp_prefixed, r"\bG-([0-9]{6})\b", i);
+// "Use 482913 to log in to your account": the code comes first and the purpose follows.
+js_regex!(
+    otp_use_code,
+    r"\b(?:use|enter)\s+(?:[0-9]+[- ]digit\s+)?(?:(?:otp|code|pin)\s+)?([0-9]{4,8})\s+(?:to|as|for)\b.{0,40}?\b(?:log ?in|sign ?in|verify|confirm|authenticate|register|activate|otp|code)\b",
+    i
+);
+// "Your Uber code is 3391": a bare "code" is only an OTP when the message warns against sharing it.
+js_regex!(otp_code_is, r"\bcode\s+(?:is|:)\s*([0-9]{4,8})\b", i);
+js_regex!(
+    share_warning,
+    r"\b(?:do\s+not|don'?t|never)\s+(?:share|disclose|tell)\b",
+    i
+);
 js_regex!(
     false_positive_prefix,
     r"(?:rs\.?|inr|₹|a\/c|acct|xx+|ending)\s*$",
@@ -43,12 +56,16 @@ fn utf16_prefix(body: &str, end: usize) -> &str {
 }
 
 pub fn extract_otp(body: &str, sender_kind: &SenderKind) -> Option<ExtractedOtp> {
-    let regexes = [
+    let mut regexes = vec![
         otp_prefixed(),
         otp_before_kw(),
         otp_for_action(),
         otp_after_kw(),
+        otp_use_code(),
     ];
+    if share_warning().is_match(body) {
+        regexes.push(otp_code_is());
+    }
     let mut lower: Option<String> = None;
 
     for re in regexes {

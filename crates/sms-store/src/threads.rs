@@ -370,7 +370,8 @@ fn latest_inbox_tab(
     let (sender, kind, body, known, has_otp, txn): (String, String, String, bool, bool, Option<String>) = conn
         .prepare_cached(
             "SELECT sender, sender_kind_json, body, is_known_contact, otp_json IS NOT NULL, txn_json
-             FROM messages WHERE thread_id = ?1 ORDER BY ts_ms DESC, ins_seq DESC LIMIT 1",
+             FROM messages WHERE thread_id = ?1
+             ORDER BY is_outgoing, ts_ms DESC, ins_seq DESC LIMIT 1",
         )?
         .query_row([thread_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
     let txn = txn.map(|json| serde_json::from_str(&json)).transpose()?;

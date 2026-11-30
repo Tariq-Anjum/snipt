@@ -20,6 +20,19 @@ js_regex!(
     r"(?:\b(?:a\/c|ac|acct|account|card)\s*(?:no\.?\s*)?[:#-]?\s*(?:ending\s*(?:with\s*|in\s*)?|[x*.]+)?|\bending\s+(?:with\s+|in\s+)?|\b[xX]+|\*{2,})\s*([0-9]{3,24})\b",
     i
 );
+// A bare mask ("XX1234", "ending 1234") needs account context: reference numbers, Aadhaar masks and
+// "2 x 500" must not become accounts.
+js_regex!(
+    reference_prefix_re,
+    r"\b(?:ref(?:erence)?|utr|txn|trans(?:action)?|aadhaar|aadhar|order|pnr|id|invoice|bill|no)\b\.?\s*[:#-]?\s*(?:[xX]+\s*)*$",
+    i
+);
+js_regex!(year_re, r"^(?:19|20)[0-9]{2}$");
+js_regex!(
+    account_noun_before_re,
+    r"\b(?:a\/c|ac|acct|account|card|loan|wallet)\b[^.]{0,30}$",
+    i
+);
 js_regex!(
     balance_re,
     r"(?:(?:avl|avbl|clr)\.?\s*bal|avail(?:able)?\s*bal(?:ance)?|bal(?:ance)?|(?:total\s+)?credit\s+(?:limit|lmt)|avl\.?\s*lmt|avl\.?\s*limit|avail(?:able)?\s*(?:credit\s*)?(?:limit|lmt))\s*(?:is|:)?\s*(?:rs\.?|inr|₹)\s*[:.,]?\s*(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)",
@@ -243,6 +256,30 @@ pub fn extract_transaction(body: &str) -> Option<ExtractedTransaction> {
 }
 
 pub fn extract_account_digits(body: &str) -> Option<&str> {
-    let raw = account_re().captures(body)?.get(1)?.as_str();
-    Some(&raw[raw.len().saturating_sub(4)..])
+    for caps in account_re().captures_iter(body) {
+        let whole = caps.get(0)?;
+        let digits = caps.get(1)?.as_str();
+        // Last 32 characters before the match, like the TypeScript slice.
+        let start = body[..whole.start()]
+            .char_indices()
+            .rev()
+            .nth(31)
+            .map_or(0, |(i, _)| i);
+        let prefix = &body[start..whole.start()];
+        let text = whole.as_str();
+        let bare_mask = text.starts_with(['x', 'X'])
+            && (text.contains(|c: char| js::is_js_whitespace(c))
+                || digits.len() > 6
+                || reference_prefix_re().is_match(prefix));
+        // A bare "ending 2026" is a year ("offer ending 2026"), not a mask, unless an account noun precedes it.
+        let bare_ending = text.len() >= 6
+            && text.as_bytes()[..6].eq_ignore_ascii_case(b"ending")
+            && year_re().is_match(digits)
+            && !account_noun_before_re().is_match(prefix);
+        if bare_mask || bare_ending {
+            continue;
+        }
+        return Some(&digits[digits.len().saturating_sub(4)..]);
+    }
+    None
 }
