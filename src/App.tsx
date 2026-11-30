@@ -24,6 +24,7 @@ import {
   setCycle,
   setReminderDone,
   threadsPage,
+  vaultThreadIds,
   weeklyScan as fetchWeeklyScan,
   DEFAULT_BUDGET_PERIOD,
   DEFAULT_CYCLE_CONFIG,
@@ -95,7 +96,6 @@ import { usePortfolio } from './hooks/usePortfolio';
 import type { InboxViewFilter } from './api/inboxTabs';
 import { otpTabExpires } from './api/inboxTiming';
 import { androidCommand, type Permission, type SwipeAction } from './api/messagingPreferences';
-import { hasVaultEntries } from './api/manualVault';
 import { useMessagingPreferences } from './hooks/useMessagingPreferences';
 import { useAndroidMessaging } from './hooks/useAndroidMessaging';
 import { useInboxSelection } from './hooks/useInboxSelection';
@@ -303,8 +303,9 @@ export default function App() {
   const [newMessageOpen, setNewMessageOpen] = useState(false);
   const [forwardText, setForwardText] = useState('');
   const [replyFocus, setReplyFocus] = useState(0);
-  const [vaultPending, setVaultPending] = useState<ThreadRow[]>([]);
-  const [vaultSaved, setVaultSaved] = useState(hasVaultEntries);
+  // Vault: the conversations waiting to be moved in are kept as ids only.
+  const [vaultPending, setVaultPending] = useState<number[]>([]);
+  const [vaultIds, setVaultIds] = useState<number[]>([]);
   const [latestNotification, setLatestNotification] = useState<NotificationPayload | null>(
     null
   );
@@ -389,9 +390,15 @@ export default function App() {
   const anySim = useInboxTabs('all', version, simFilter !== 'all');
   const otpExpires = otpTabExpires(counts?.newestOtpMs ?? 0);
   const otpVisible = otpExpires > Date.now();
-  const vaultVisible = vaultSaved || vaultPending.length > 0;
+  const vaultVisible = vaultIds.length > 0 || vaultPending.length > 0;
   const showStocks = stockTrades.length > 0 ||
     ((simFilter === 'all' ? counts : anySim.counts)?.tabs?.Trading ?? 0) > 0;
+  const clearVaultPending = useCallback(() => setVaultPending([]), []);
+  useEffect(() => {
+    let live = true;
+    vaultThreadIds().then((ids) => live && setVaultIds(ids)).catch(() => {});
+    return () => { live = false; };
+  }, [version]);
   const selection = useInboxSelection(`${activeTab}:${inboxFilter}:${simFilter}:${debouncedQuery}`);
   const inboxDelete = useInboxDelete(bump, setNotice);
   const pendingDeleteIds = useMemo(() => new Set(inboxDelete.pending.map((row) => row.threadId)), [inboxDelete.pending]);
@@ -492,7 +499,7 @@ export default function App() {
       setSelectedThread(null);
       inboxDelete.queue(rows);
     } else {
-      setVaultPending(rows);
+      setVaultPending(rows.map((row) => row.threadId));
       setSelectedThread(null);
       setInboxFilter('Vault');
     }
@@ -1105,7 +1112,7 @@ export default function App() {
           >
             {activeTab === 'inbox' && inboxFilter === 'Vault' && (
               <ManualVault key={preferences['vault.lock']} platform={platform} lock={preferences['vault.lock']} pending={vaultPending}
-                onSaved={() => { setVaultPending([]); setVaultSaved(hasVaultEntries()); }}
+                onChanged={bump} onLocked={clearVaultPending}
                 onSettings={() => openSettings('Vault & Backup')} onBack={() => changeInboxFilter('All')} />
             )}
             {activeTab === 'inbox' && (

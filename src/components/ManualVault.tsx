@@ -1,20 +1,28 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { LockKeyhole } from 'lucide-react';
 import { acquireVaultSecure } from '../api/telephony';
-import { copyConversation, lockNativeVault, readVault, unlockVault, writeVault, type VaultConversation } from '../api/manualVault';
-import type { Capabilities, ThreadRow } from '../api/types';
+import {
+  KEY_INVALIDATED, VaultError, lockNativeVault, openVault, removeFromVault, resetVault, saveToVault, unlockVault,
+  type VaultConversation,
+} from '../api/manualVault';
+import type { Capabilities } from '../api/types';
 
-export function ManualVault({ platform, lock, pending, onSaved, onSettings, onBack }: {
+export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSettings, onBack }: {
   platform: Capabilities['platform'];
   lock: 'pin' | 'biometric';
-  pending: ThreadRow[];
-  onSaved: () => void;
+  /** Conversations waiting to be moved in: ids only, so no message text outlives a lock. */
+  pending: number[];
+  /** The vault membership changed: the inbox lists and counts must be reloaded. */
+  onChanged: () => void;
+  /** The vault locked; the parent drops anything it was holding for a pending save. */
+  onLocked: () => void;
   onSettings: () => void;
   onBack: () => void;
 }) {
   const [entries, setEntries] = useState<VaultConversation[] | null>(null);
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [keyLost, setKeyLost] = useState(false);
   const [busy, setBusy] = useState(false);
   const [screenProtected, setScreenProtected] = useState(false);
   const generation = useRef(0);
@@ -22,8 +30,9 @@ export function ManualVault({ platform, lock, pending, onSaved, onSettings, onBa
     generation.current += 1;
     setEntries(null);
     setPin('');
+    onLocked();
     if (platform === 'android') void lockNativeVault(platform).catch(() => {});
-  }, [platform]);
+  }, [platform, onLocked]);
 
   useEffect(() => {
     if (platform !== 'android') return;
@@ -66,10 +75,11 @@ export function ManualVault({ platform, lock, pending, onSaved, onSettings, onBa
         await lockNativeVault(platform);
         return;
       }
-      const saved = await readVault(platform);
+      const saved = await openVault(platform);
       if (attempt === generation.current && !document.hidden) setEntries(saved);
     } catch (err) {
       lockVault();
+      if (err instanceof VaultError && err.code === KEY_INVALIDATED) setKeyLost(true);
       setError((err as Error).message);
     } finally {
       setPin('');
@@ -77,19 +87,30 @@ export function ManualVault({ platform, lock, pending, onSaved, onSettings, onBa
     }
   }
 
-  async function updateVault(remove?: number) {
+  async function update(work: () => Promise<VaultConversation[]>, done = () => {}) {
     if (!entries || busy) return;
     const attempt = generation.current;
     setBusy(true);
     setError('');
     try {
-      const added = remove === undefined ? await Promise.all(pending.map(copyConversation)) : [];
-      if (attempt !== generation.current) return;
-      const next = [...entries.filter((entry) =>
-        entry.id !== remove && !added.some((replacement) => replacement.id === entry.id)), ...added];
-      await writeVault(platform, next);
-      if (attempt === generation.current) setEntries(next);
-      onSaved();
+      const next = await work();
+      if (attempt === generation.current) { setEntries(next); done(); }
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reset() {
+    setBusy(true);
+    setError('');
+    try {
+      if (await resetVault(platform)) {
+        setKeyLost(false);
+        onChanged();
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -110,17 +131,27 @@ export function ManualVault({ platform, lock, pending, onSaved, onSettings, onBa
         ) : entries ? (
           <>
             {pending.length > 0 && <button type="button" className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-2 disabled:opacity-50"
-              disabled={busy} onClick={() => void updateVault()}>Save encrypted copies ({pending.length})</button>}
-            <p className="text-slate-600 dark:text-slate-300">The vault stores conversation text. Original messages stay in the inbox.</p>
+              disabled={busy} onClick={() => void update(() => saveToVault(platform, entries, pending), onLocked)}>
+              Move {pending.length} {pending.length === 1 ? 'conversation' : 'conversations'} to the vault
+            </button>}
+            <p className="text-slate-600 dark:text-slate-300">Saved conversations are hidden from the inbox, search, counts and widgets. Remove one from the vault to put it back.</p>
             {entries.length === 0 && <p>No saved conversations.</p>}
             {entries.map((entry) => (
               <details key={entry.id} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3">
                 <summary className="cursor-pointer font-semibold">{entry.title}</summary>
                 {entry.messages.map((message) => <p key={message.id} className="mt-2 whitespace-pre-wrap break-words">{message.outgoing ? 'You: ' : ''}{message.body}</p>)}
-                <button type="button" disabled={busy} onClick={() => void updateVault(entry.id)} className="mt-3 font-semibold text-red-700 dark:text-red-300">Remove from vault</button>
+                <button type="button" disabled={busy} onClick={() => void update(() => removeFromVault(platform, entries, entry.id))}
+                  className="mt-3 font-semibold text-red-700 dark:text-red-300">Remove from vault</button>
               </details>
             ))}
           </>
+        ) : keyLost ? (
+          <div className="space-y-2">
+            <p>The vault key is no longer valid, usually because the phone's screen lock or fingerprints changed. Your saved conversations are still on this phone, hidden from the inbox.</p>
+            <button type="button" disabled={busy} onClick={() => void reset()} className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-2 disabled:opacity-50">
+              Reset the vault and return the conversations to the inbox
+            </button>
+          </div>
         ) : screenProtected ? (
           <form onSubmit={unlock} className="flex flex-wrap gap-2 items-center">
             {lock === 'pin' && <input autoComplete="off" aria-label="Vault PIN" type="password" inputMode="numeric" pattern="[0-9]{6,32}"
