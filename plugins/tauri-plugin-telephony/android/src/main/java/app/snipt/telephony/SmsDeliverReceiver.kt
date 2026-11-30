@@ -9,20 +9,21 @@ import android.util.Log
 import org.json.JSONObject
 
 /**
- * SMS_DELIVER (default SMS app only; guarded by BROADCAST_SMS in the
- * manifest). Runs with no Activity/WebView: write the provider row (the
- * default app must), ingest into the Rust core over JNI with the provider id,
- * post the notification. Nothing about the message is logged.
+ * Ingests the system SMS broadcast with no Activity. The default SMS app
+ * receives SMS_DELIVER and writes the provider row. With RECEIVE_SMS,
+ * companion mode receives SMS_RECEIVED while the other app owns the row.
  */
 class SmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
+        val held = ProviderSync.roleHeld(context)
+        val expected = if (held) Telephony.Sms.Intents.SMS_DELIVER_ACTION else Telephony.Sms.Intents.SMS_RECEIVED_ACTION
+        if (intent.action != expected) return
         val pending = goAsync()
         BackgroundWork.begin()
         val ctx = context.applicationContext
         Thread {
             try {
-                handle(ctx, intent)
+                handle(ctx, intent, held)
             } catch (t: Throwable) {
                 Log.w(TAG, "deliver failed: ${t.javaClass.simpleName}")
             } finally {
@@ -32,7 +33,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         }.start()
     }
 
-    private fun handle(ctx: Context, intent: Intent) {
+    private fun handle(ctx: Context, intent: Intent, held: Boolean) {
         val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent)
         if (parts.isNullOrEmpty()) return
         val first = parts[0] ?: return
@@ -44,14 +45,15 @@ class SmsDeliverReceiver : BroadcastReceiver() {
             intent.getIntExtra("subscription", -1)
         )
         val slot = Subs.slotForSubId(ctx, subId)
-        val providerId = ProviderSync.writeInbox(ctx, address, body, received, first.timestampMillis, subId)
+        val providerId = if (held) ProviderSync.writeInbox(ctx, address, body, received, first.timestampMillis, subId) else -1L
         if (!NativeCore.ensure(ctx)) return
         val json = JSONObject().apply {
             if (providerId >= 0) put("providerId", providerId)
+            if (!held) put("source", "companionSms")
             put("message", JSONObject().apply {
                 put("sender", address)
                 put("body", body)
-                put("isKnownContact", false)
+                PhoneContacts.addName(ctx, address, this)
                 put("simSlot", slot)
                 put("timestampMs", received)
             })

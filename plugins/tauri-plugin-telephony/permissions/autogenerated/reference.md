@@ -13,6 +13,18 @@ Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECU
 - `allow-update-widgets`
 - `allow-import-inbox`
 - `allow-take-compose`
+- `allow-request-permissions`
+- `allow-list-contacts`
+- `allow-open-notification-listener-settings`
+- `allow-open-default-sms-app-settings`
+- `allow-open-app-notification-settings`
+- `allow-companion-reply`
+- `allow-set-notification-settings`
+- `allow-biometric-unlock`
+- `allow-vault-key`
+- `allow-vault-pin`
+- `allow-vault-crypt`
+- `allow-vault-lock`
 
 ## Permission Table
 
@@ -22,6 +34,58 @@ Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECU
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`telephony:allow-biometric-unlock`
+
+</td>
+<td>
+
+Enables the biometric_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-biometric-unlock`
+
+</td>
+<td>
+
+Denies the biometric_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-companion-reply`
+
+</td>
+<td>
+
+Enables the companion_reply command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-companion-reply`
+
+</td>
+<td>
+
+Denies the companion_reply command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>
@@ -104,6 +168,110 @@ Denies the import_inbox command without any pre-configured scope.
 <tr>
 <td>
 
+`telephony:allow-list-contacts`
+
+</td>
+<td>
+
+Enables the list_contacts command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-list-contacts`
+
+</td>
+<td>
+
+Denies the list_contacts command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-open-app-notification-settings`
+
+</td>
+<td>
+
+Enables the open_app_notification_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-open-app-notification-settings`
+
+</td>
+<td>
+
+Denies the open_app_notification_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-open-default-sms-app-settings`
+
+</td>
+<td>
+
+Enables the open_default_sms_app_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-open-default-sms-app-settings`
+
+</td>
+<td>
+
+Denies the open_default_sms_app_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-open-notification-listener-settings`
+
+</td>
+<td>
+
+Enables the open_notification_listener_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-open-notification-listener-settings`
+
+</td>
+<td>
+
+Denies the open_notification_listener_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `telephony:allow-request-default-sms-role`
 
 </td>
@@ -123,6 +291,58 @@ Enables the request_default_sms_role command without any pre-configured scope.
 <td>
 
 Denies the request_default_sms_role command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-request-permissions`
+
+</td>
+<td>
+
+Enables the request_permissions command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-request-permissions`
+
+</td>
+<td>
+
+Denies the request_permissions command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-set-notification-settings`
+
+</td>
+<td>
+
+Enables the set_notification_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-set-notification-settings`
+
+</td>
+<td>
+
+Denies the set_notification_settings command without any pre-configured scope.
 
 </td>
 </tr>
@@ -253,6 +473,110 @@ Enables the update_widgets command without any pre-configured scope.
 <td>
 
 Denies the update_widgets command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-vault-crypt`
+
+</td>
+<td>
+
+Enables the vault_crypt command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-vault-crypt`
+
+</td>
+<td>
+
+Denies the vault_crypt command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-vault-key`
+
+</td>
+<td>
+
+Enables the vault_key command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-vault-key`
+
+</td>
+<td>
+
+Denies the vault_key command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-vault-lock`
+
+</td>
+<td>
+
+Enables the vault_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-vault-lock`
+
+</td>
+<td>
+
+Denies the vault_lock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-vault-pin`
+
+</td>
+<td>
+
+Enables the vault_pin command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-vault-pin`
+
+</td>
+<td>
+
+Denies the vault_pin command without any pre-configured scope.
 
 </td>
 </tr>

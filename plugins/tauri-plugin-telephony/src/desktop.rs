@@ -20,6 +20,14 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 pub struct Telephony<R: Runtime>(PhantomData<fn() -> R>);
 
 impl<R: Runtime> Telephony<R> {
+    pub(crate) fn call<T: DeserializeOwned>(
+        &self,
+        _command: &str,
+        _payload: impl serde::Serialize,
+    ) -> crate::Result<T> {
+        Err(Error::Unsupported)
+    }
+
     pub fn status(&self) -> crate::Result<Status> {
         Ok(Status::default())
     }

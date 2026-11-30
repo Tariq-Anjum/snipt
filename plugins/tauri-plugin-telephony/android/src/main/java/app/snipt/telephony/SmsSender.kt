@@ -41,6 +41,7 @@ object SmsSender {
     const val EXTRA_PART = "part"
     const val EXTRA_PARTS = "parts"
     const val EXTRA_REPLY_NOTIF = "replyNotif"
+    const val EXTRA_REPLY_TAG = "replyTag"
     const val EXTRA_REPLY_TITLE = "replyTitle"
     const val EXTRA_REPLY_TEXT = "replyText"
 
@@ -52,7 +53,7 @@ object SmsSender {
      */
     val STATUS_LOCK = Any()
 
-    data class Reply(val notifId: Int, val title: String, val text: String)
+    data class Reply(val notifId: Int, val tag: String?, val title: String, val text: String)
 
     fun send(ctx: Context, id: Long, address: String, body: String, simSlot: Int, reply: Reply? = null): Boolean =
         sendOnSub(ctx, id, address, body, Subs.subIdForSlot(ctx, simSlot), reply)
@@ -129,6 +130,7 @@ object SmsSender {
             .putExtra(EXTRA_PARTS, parts)
         if (reply != null) {
             i.putExtra(EXTRA_REPLY_NOTIF, reply.notifId)
+                .putExtra(EXTRA_REPLY_TAG, reply.tag)
                 .putExtra(EXTRA_REPLY_TITLE, reply.title)
                 .putExtra(EXTRA_REPLY_TEXT, reply.text)
         }

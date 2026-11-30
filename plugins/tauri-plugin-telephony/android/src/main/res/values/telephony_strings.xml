@@ -26,4 +26,13 @@
     <string name="snipt_widget_of">of %1$s</string>
     <string name="snipt_widget_left">%1$s left</string>
     <string name="snipt_widget_over">%1$s over budget</string>
+    <string name="snipt_notification_listener">Snipt message companion</string>
+    <string name="snipt_channel_finance">Finance</string>
+    <string name="snipt_channel_budget">Budget</string>
+    <string name="snipt_channel_payment">Payment reminders</string>
+    <string name="snipt_finance_alert">New transaction recorded</string>
+    <string name="snipt_budget_near">Your monthly budget is near its limit</string>
+    <string name="snipt_budget_over">Your monthly budget is over its limit</string>
+    <string name="snipt_payment_alert">New payment reminder</string>
+    <string name="snipt_vault_unlock">Unlock Snipt Vault</string>
 </resources>

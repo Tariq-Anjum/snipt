@@ -23,6 +23,7 @@ use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::jbyteArray;
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jstring};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sms_store::{IncomingSms, OutgoingSms, PartKind, PartOutcome, SendStatus, SendUpdate};
 use zeroize::Zeroizing;
@@ -126,11 +127,89 @@ struct IngestIn {
     message: IncomingSms,
     #[serde(default)]
     provider_id: Option<i64>,
+    #[serde(default)]
+    source: Option<IncomingSource>,
+    #[serde(default)]
+    conversation_key: Option<String>,
     /// Provider READ flag of a replayed / imported row: a newly stored
     /// message is marked read at once instead of showing unread until the
     /// next reconcile.
     #[serde(default)]
     read: bool,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum IncomingSource {
+    Companion,
+    CompanionSms,
+}
+
+impl IncomingSource {
+    fn provider_kind(&self) -> &str {
+        match self {
+            Self::Companion => "companion",
+            Self::CompanionSms => "companion_sms",
+        }
+    }
+}
+
+const COMPANION_MATCH: &str = "SELECT id, thread_id FROM messages
+               WHERE sender_lc = ?1 AND body = ?2 AND ts_ms BETWEEN ?3 AND ?4
+                 AND is_outgoing = 0
+                 AND ((?6 IS NOT NULL AND ?7 IS NULL AND provider_id IS NOT NULL)
+                      OR (provider_kind IN ('companion', 'companion_sms')
+                          AND ((?6 = provider_kind AND ts_ms = ?5 AND (?7 IS NULL OR provider_id IS NULL))
+                               OR ((?6 IS NULL OR ?6 <> provider_kind) AND provider_id IS NULL))))
+                 AND NOT EXISTS (SELECT 1 FROM messages WHERE provider_id = ?7)
+               ORDER BY ABS(ts_ms - ?5), id LIMIT 1";
+
+/// Finds the nearest cross-source receipt, or the same companion notification replayed.
+fn companion_match(
+    conn: &rusqlite::Connection,
+    input: &IngestIn,
+    source: Option<&IncomingSource>,
+) -> CmdResult<Option<(i64, i64)>> {
+    let Some(timestamp) = input.message.timestamp_ms else {
+        return Ok(None);
+    };
+    let sender = sms_types::js::trim(&input.message.sender).to_lowercase();
+    let body = sms_types::js::trim(&input.message.body);
+    conn.query_row(
+        COMPANION_MATCH,
+        params![
+            sender,
+            body,
+            timestamp.saturating_sub(120_000),
+            timestamp.saturating_add(120_000),
+            timestamp,
+            source.map(IncomingSource::provider_kind),
+            input.provider_id
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(|_| CmdError("could not match companion message".into()))
+}
+
+fn bind_companion(
+    conn: &rusqlite::Connection,
+    id: i64,
+    thread_id: i64,
+    provider_id: Option<i64>,
+) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "UPDATE messages SET provider_id = COALESCE(?1, provider_id), protocol = 'SMS' WHERE id = ?2",
+        params![provider_id, id],
+    )?;
+    tx.execute(
+        "UPDATE threads SET is_rcs = EXISTS(
+            SELECT 1 FROM messages WHERE thread_id = ?1 AND protocol = 'RCS')
+         WHERE thread_id = ?1",
+        [thread_id],
+    )?;
+    tx.commit()
 }
 
 /// What the receiver needs to post a notification. `body` is redacted (the
@@ -148,38 +227,86 @@ struct IngestOut {
     address: String,
     body: String,
     has_otp: bool,
+    protocol: Option<sms_types::MessageProtocol>,
+    finance: bool,
+    payment: bool,
+    debit: bool,
+    reconciled: bool,
     category: sms_types::Category,
 }
 
 fn ingest_one(input: &IngestIn) -> CmdResult<IngestOut> {
-    let r = state()?.with_core(|c| {
-        let r = c.ingest_incoming(&input.message, input.provider_id)?;
-        if r.inserted && input.read {
-            c.mark_read(r.notification.message.sms.id)?;
-        }
-        Ok(r)
-    })?;
-    Ok(ingest_out(r))
+    ingest_receipt(input, false)?.ok_or_else(|| CmdError::invalid("deleted message"))
 }
 
-/// Batch path (first-run import, reconcile replay): provider rows that
-/// already exist, so a local tombstone wins (R5 #4). Items without a
-/// provider id fall back to the plain ingest.
 fn ingest_replayed(input: &IngestIn) -> CmdResult<Option<IngestOut>> {
-    let Some(pid) = input.provider_id else {
-        return ingest_one(input).map(Some);
-    };
-    let r = state()?.with_core(|c| {
-        let r = c.ingest_replayed(&input.message, pid)?;
-        if let Some(r) = &r
-            && r.inserted
-            && input.read
+    ingest_receipt(input, true)
+}
+
+fn replay_deleted(conn: &rusqlite::Connection, pid: i64) -> CmdResult<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM provider_tombstones WHERE provider_id = ?1)",
+        [pid],
+        |row| row.get(0),
+    )
+    .map_err(|_| CmdError("could not check provider history".into()))
+}
+
+fn ingest_receipt(input: &IngestIn, replay: bool) -> CmdResult<Option<IngestOut>> {
+    state()?.with_core(|c| {
+        let source = input.source.as_ref();
+        let replay = replay || source.is_some();
+        let conn = c.store().connection();
+        if let Some(pid) = input.provider_id
+            && replay
+            && replay_deleted(conn, pid)?
         {
-            c.mark_read(r.notification.message.sms.id)?;
+            return Ok(None);
         }
-        Ok(r)
-    })?;
-    Ok(r.map(ingest_out))
+        if (source.is_some() || input.provider_id.is_some())
+            && let Some((id, thread_id)) = companion_match(conn, input, source)?
+        {
+            let confirmed_sms =
+                input.provider_id.is_some() || source == Some(&IncomingSource::CompanionSms);
+            if confirmed_sms {
+                bind_companion(conn, id, thread_id, input.provider_id)
+                    .map_err(|_| CmdError("could not link companion message".into()))?;
+            }
+            if input.read {
+                c.mark_read(id)?;
+            }
+            let mut out = ingest_out(c.incoming_result(id, thread_id, false)?);
+            out.reconciled = confirmed_sms || input.read;
+            return Ok(Some(out));
+        }
+
+        let result = match input.provider_id {
+            Some(pid) if replay => c.ingest_replayed(&input.message, pid)?,
+            _ => Some(c.ingest_incoming(&input.message, input.provider_id)?),
+        };
+        let Some(result) = result else {
+            return Ok(None);
+        };
+        let out = ingest_out(result);
+        if out.inserted
+            && let Some(source) = source
+        {
+            tag_companion(c.store().connection(), out.msg_id, source)?;
+        }
+        if out.inserted && input.read {
+            c.mark_read(out.msg_id)?;
+        }
+        Ok(Some(out))
+    })
+}
+
+fn tag_companion(conn: &rusqlite::Connection, id: i64, source: &IncomingSource) -> CmdResult<()> {
+    conn.execute(
+        "UPDATE messages SET provider_kind = ?1 WHERE id = ?2",
+        params![source.provider_kind(), id],
+    )
+    .map_err(|_| CmdError("could not tag companion message".into()))?;
+    Ok(())
 }
 
 fn ingest_out(r: crate::core::IncomingResult) -> IngestOut {
@@ -193,8 +320,50 @@ fn ingest_out(r: crate::core::IncomingResult) -> IngestOut {
         address: n.message.sms.sender,
         body: n.message.sms.body,
         has_otp: n.message.otp.is_some(),
+        protocol: n.message.sms.protocol,
+        finance: n.message.transaction.is_some(),
+        payment: n
+            .message
+            .reminder
+            .as_ref()
+            .is_some_and(|r| r.kind == sms_types::ReminderKind::BillDue),
+        debit: n
+            .message
+            .transaction
+            .as_ref()
+            .is_some_and(|t| t.direction == sms_types::TxnDirection::Debit),
+        reconciled: false,
         category: r.thread.classification.category,
     }
+}
+
+fn emit_receipt(input: &IngestIn, out: &IngestOut) {
+    if out.reconciled {
+        emit("sms-changed", serde_json::json!({}));
+    }
+    if input.source == Some(IncomingSource::Companion) && input.conversation_key.is_some() {
+        emit_companion(input, out);
+    }
+    if out.inserted {
+        emit(
+            "sms-received",
+            serde_json::json!({ "threadId": out.thread_id }),
+        );
+    }
+}
+
+fn emit_companion(input: &IngestIn, out: &IngestOut) {
+    emit(
+        "companion-message",
+        serde_json::json!({
+            "source": "companion",
+            "protocol": out.protocol.unwrap_or(sms_types::MessageProtocol::Sms),
+            "address": out.address,
+            "threadId": out.thread_id,
+            "messageId": out.msg_id,
+            "conversationKey": input.conversation_key,
+        }),
+    );
 }
 
 /// `init(dbPath, dek)`: open (or join) the shared core; install the
@@ -248,12 +417,7 @@ pub extern "system" fn Java_app_snipt_telephony_NativeCore_ingest<'l>(
         let input: IngestIn = serde_json::from_str(&jstr(env, &json)?)
             .map_err(|_| CmdError::invalid("ingest json"))?;
         let out = ingest_one(&input)?;
-        if out.inserted {
-            emit(
-                "sms-received",
-                serde_json::json!({ "threadId": out.thread_id }),
-            );
-        }
+        emit_receipt(&input, &out);
         Ok(out)
     })
 }
@@ -283,14 +447,19 @@ pub extern "system" fn Java_app_snipt_telephony_NativeCore_ingestBatch<'l>(
             skipped: 0,
             failed: 0,
         };
+        let mut reconciled = false;
         for it in &items {
             match ingest_replayed(it) {
                 Ok(Some(o)) if o.inserted => out.inserted += 1,
+                Ok(Some(o)) if o.reconciled => {
+                    out.skipped += 1;
+                    reconciled = true;
+                }
                 Ok(_) => out.skipped += 1,
                 Err(_) => out.failed += 1,
             }
         }
-        if out.inserted > 0 {
+        if out.inserted > 0 || reconciled {
             emit("sms-changed", serde_json::json!({}));
         }
         Ok(out)
@@ -453,9 +622,7 @@ pub extern "system" fn Java_app_snipt_telephony_NativeCore_actionTarget<'l>(
 ) -> jstring {
     json_call(&mut env, |env| {
         let address = jstr(env, &address)?;
-        state()?
-            .with_core(|c| c.action_target(id, &address))?
-            .ok_or_else(|| CmdError::invalid("stale action"))
+        state()?.with_core(|c| c.action_target(id, &address))
     })
 }
 
@@ -795,4 +962,28 @@ pub extern "system" fn Java_app_snipt_telephony_NativeCore_mmsNotifyResp<'l>(
             std::ptr::null_mut()
         }
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_snipt_telephony_NativeCore_defaultRoleChanged<'l>(
+    _env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    held: jboolean,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        emit(
+            "default-role-changed",
+            serde_json::json!({"held": held != JNI_FALSE}),
+        );
+    }));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_snipt_telephony_NativeCore_budgetAlert<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jstring {
+    json_call(&mut env, |_| {
+        state()?.with_core(|c| Ok(c.budget_stats(true)?.overall_status))
+    })
 }

@@ -1,0 +1,314 @@
+package app.snipt.telephony
+
+import android.app.Activity
+import android.content.Context
+import android.hardware.biometrics.BiometricManager.Authenticators
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import app.tauri.plugin.JSObject
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+/** The saved-message vault has its own key, independent of the existing OTP vault. */
+class MessageVault(private val activity: Activity) {
+    private val prefs = activity.getSharedPreferences("snipt_message_vault", Context.MODE_PRIVATE)
+    private val random = SecureRandom()
+    private var unlocked: ByteArray? = null
+    private var unlockDeadline = 0L
+    private var promptInFlight = false
+    private var credentialResult: (() -> Unit)? = null
+    @Volatile private var foreground = true
+
+    @Synchronized
+    fun status(): JSObject {
+        val mode = prefs.getString("mode", null)
+        return JSObject().apply {
+            put("ok", currentKey() != null)
+            put("configured", mode != null)
+            if (mode != null) put("mode", mode)
+        }
+    }
+
+    fun pause() {
+        foreground = false
+        lock()
+    }
+
+    fun resume() {
+        foreground = true
+        credentialResult?.invoke()
+        credentialResult = null
+    }
+
+    @Synchronized
+    fun lock() {
+        unlocked?.fill(0)
+        unlocked = null
+        unlockDeadline = 0L
+    }
+
+    private fun currentKey(): ByteArray? {
+        if (!foreground || SystemClock.elapsedRealtime() > unlockDeadline) lock()
+        return unlocked
+    }
+
+    private fun install(key: ByteArray) {
+        lock()
+        unlocked = key.copyOf()
+        unlockDeadline = SystemClock.elapsedRealtime() + 5 * 60_000L
+    }
+
+    fun biometric(reason: String, configure: Boolean, done: (JSObject) -> Unit) {
+        if (promptInFlight) {
+            done(failure("An unlock prompt is already open"))
+            return
+        }
+        val prompt = BiometricPrompt.Builder(activity)
+            .setTitle(reason.trim().take(120).ifBlank { activity.getString(R.string.snipt_vault_unlock) })
+        if (Build.VERSION.SDK_INT >= 30) {
+            prompt.setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
+        } else {
+            @Suppress("DEPRECATION")
+            prompt.setDeviceCredentialAllowed(true)
+        }
+        promptInFlight = true
+        try {
+            prompt.build().authenticate(CancellationSignal(), activity.mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationError(code: Int, error: CharSequence) {
+                        promptInFlight = false
+                        done(failure(error.toString()))
+                    }
+
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        authenticated(configure, done)
+                    }
+                })
+        } catch (_: Exception) {
+            promptInFlight = false
+            done(failure("Device authentication is unavailable"))
+        }
+    }
+
+    private fun authenticated(configure: Boolean, done: (JSObject) -> Unit) {
+        val finish = {
+            promptInFlight = false
+            done(finishBiometric(configure))
+        }
+        if (foreground) {
+            finish()
+            return
+        }
+        // A separate device-credential screen can return its result before Snipt resumes.
+        credentialResult = finish
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (credentialResult === finish) {
+                credentialResult = null
+                promptInFlight = false
+                done(failure("Open Snipt to finish unlocking the vault"))
+            }
+        }, 10_000)
+    }
+
+    @Synchronized
+    private fun finishBiometric(configure: Boolean): JSObject = operation {
+        val mode = prefs.getString("mode", null)
+        if (mode == BIOMETRIC) {
+            val key = open(keystoreKey(BIOMETRIC), read("wrapped"))
+            try {
+                install(key)
+            } finally {
+                key.fill(0)
+            }
+        } else {
+            if (mode != null && (!configure || currentKey() == null)) return@operation failure("Unlock the current vault first")
+            val key = currentKey()?.copyOf() ?: randomBytes(32)
+            try {
+                save(BIOMETRIC, seal(keystoreKey(BIOMETRIC), key))
+                install(key)
+            } finally {
+                key.fill(0)
+            }
+        }
+        status()
+    }
+
+    @Synchronized
+    fun pin(pin: CharArray, configure: Boolean): JSObject = operation {
+        if (pin.size !in 6..32 || pin.any { it !in '0'..'9' }) {
+            return@operation failure("Use 6 to 32 digits for the vault PIN")
+        }
+        if (configure) setupPin(pin) else unlockPin(pin)
+    }
+
+    private fun setupPin(pin: CharArray): JSObject {
+        if (prefs.contains("mode") && currentKey() == null) return failure("Unlock the current vault first")
+        val key = currentKey()?.copyOf() ?: randomBytes(32)
+        val salt = randomBytes(16)
+        val derived = derive(pin, salt)
+        try {
+            val wrapped = seal(keystoreKey(PIN), verifier(derived) + seal(pinKey(derived), key))
+            save(PIN, wrapped, salt)
+            install(key)
+            return status()
+        } finally {
+            key.fill(0)
+            derived.fill(0)
+        }
+    }
+
+    private fun unlockPin(pin: CharArray): JSObject {
+        if (prefs.getString("mode", null) != PIN) return failure("A vault PIN is not configured")
+        val now = System.currentTimeMillis()
+        val nextWall = prefs.getLong("nextWall", 0)
+        val nextElapsed = prefs.getLong("nextElapsed", 0)
+        val sameBoot = prefs.getInt("boot", -1) == bootCount()
+        if ((sameBoot && SystemClock.elapsedRealtime() < nextElapsed) || (!sameBoot && now < nextWall)) {
+            return failure("Wait before trying your PIN again")
+        }
+        val attempts = (prefs.getInt("attempts", 0) + 1).coerceAtMost(20)
+        val delay = if (attempts < 3) 0L else (1_000L shl (attempts - 3)).coerceAtMost(300_000)
+        check(prefs.edit().putInt("attempts", attempts).putInt("boot", bootCount())
+            .putLong("nextWall", now + delay).putLong("nextElapsed", SystemClock.elapsedRealtime() + delay).commit())
+        val derived = derive(pin, read("salt"))
+        val wrapped = try {
+            open(keystoreKey(PIN), read("wrapped"))
+        } catch (e: Exception) {
+            derived.fill(0)
+            throw e
+        }
+        try {
+            if (!MessageDigest.isEqual(verifier(derived), wrapped.copyOfRange(0, 32))) {
+                return failure("Incorrect vault PIN")
+            }
+            val key = open(pinKey(derived), wrapped.copyOfRange(32, wrapped.size))
+            try {
+                check(prefs.edit().remove("attempts").remove("nextWall").remove("nextElapsed").commit())
+                install(key)
+                return status()
+            } finally {
+                key.fill(0)
+            }
+        } finally {
+            derived.fill(0)
+            wrapped.fill(0)
+        }
+    }
+
+    @Synchronized
+    fun crypt(decrypt: Boolean, value: String): JSObject = operation {
+        val key = currentKey() ?: return@operation failure("Unlock the vault first")
+        if (value.length > MAX_ENCODED) return@operation failure("Vault data is too large")
+        val cipherKey = SecretKeySpec(key, "AES")
+        val output = if (decrypt) {
+            val plaintext = open(cipherKey, decode(value))
+            try {
+                plaintext.toString(Charsets.UTF_8)
+            } finally {
+                plaintext.fill(0)
+            }
+        } else {
+            val plaintext = value.toByteArray(Charsets.UTF_8)
+            try {
+                if (plaintext.size > MAX_PLAINTEXT) return@operation failure("Vault data is too large")
+                encode(seal(cipherKey, plaintext))
+            } finally {
+                plaintext.fill(0)
+            }
+        }
+        JSObject().put("ok", true).put("value", output)
+    }
+
+    private fun save(mode: String, wrapped: ByteArray, salt: ByteArray? = null) {
+        check(prefs.edit().putString("mode", mode).putString("wrapped", encode(wrapped))
+            .putString("salt", salt?.let(::encode)).remove("attempts").remove("nextWall").remove("nextElapsed").commit())
+    }
+
+    private fun keystoreKey(mode: String): SecretKey {
+        val alias = "snipt_saved_message_wrap_v1_$mode"
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        check(prefs.getString("mode", null) != mode)
+        val parameters = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+        if (mode == BIOMETRIC) requireAuthentication(parameters)
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(parameters.build())
+            generateKey()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requireAuthentication(parameters: KeyGenParameterSpec.Builder) {
+        parameters.setUserAuthenticationRequired(true)
+        if (Build.VERSION.SDK_INT >= 30) {
+            parameters.setUserAuthenticationParameters(30, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL)
+        } else {
+            parameters.setUserAuthenticationValidityDurationSeconds(30)
+        }
+    }
+
+    private fun operation(block: () -> JSObject): JSObject = try {
+        if (!foreground || activity.isFinishing || activity.isDestroyed) failure("Open Snipt to unlock the vault")
+        else block()
+    } catch (_: Exception) {
+        failure("Vault data or authentication could not be verified")
+    }
+
+    private fun derive(pin: CharArray, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(pin, salt, 600_000, 512)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun pinKey(derived: ByteArray) = SecretKeySpec(derived, 0, 32, "AES")
+    private fun verifier(derived: ByteArray) = derived.copyOfRange(32, 64)
+
+    private fun seal(key: SecretKey, bytes: ByteArray): ByteArray =
+        Cipher.getInstance(TRANSFORM).run {
+            init(Cipher.ENCRYPT_MODE, key)
+            iv + doFinal(bytes)
+        }
+
+    private fun open(key: SecretKey, blob: ByteArray): ByteArray =
+        Cipher.getInstance(TRANSFORM).run {
+            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob, 0, 12))
+            doFinal(blob, 12, blob.size - 12)
+        }
+
+    private fun bootCount(): Int =
+        android.provider.Settings.Global.getInt(activity.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+    private fun randomBytes(size: Int) = ByteArray(size).also(random::nextBytes)
+    private fun read(key: String) = decode(checkNotNull(prefs.getString(key, null)))
+    private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    private fun decode(value: String) = Base64.decode(value, Base64.NO_WRAP)
+    private fun failure(reason: String) = JSObject().put("ok", false).put("error", reason)
+
+    companion object {
+        private const val MAX_PLAINTEXT = 2_000_000
+        private const val MAX_ENCODED = ((MAX_PLAINTEXT + 28 + 2) / 3) * 4
+        private const val BIOMETRIC = "biometric"
+        private const val PIN = "pin"
+        private const val TRANSFORM = "AES/GCM/NoPadding"
+    }
+}

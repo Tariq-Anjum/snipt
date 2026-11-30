@@ -27,6 +27,16 @@ pub struct Status {
     pub mms: bool,
     /// POST_NOTIFICATIONS granted (always true below API 33).
     pub notifications: bool,
+    #[serde(default)]
+    pub contacts_granted: bool,
+    #[serde(default)]
+    pub phone_granted: bool,
+    #[serde(default)]
+    pub sms_granted: bool,
+    #[serde(default)]
+    pub notifications_granted: bool,
+    #[serde(default)]
+    pub notification_listener_enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -205,4 +215,36 @@ impl std::fmt::Debug for SafOpenResult {
             .field("content", &format_args!("<{} bytes>", self.content.len()))
             .finish()
     }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Contact {
+    pub name: String,
+    pub numbers: Vec<String>,
+    pub starred: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Contacts {
+    pub contacts: Vec<Contact>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CompanionReplyResult {
+    pub sent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct VaultResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }

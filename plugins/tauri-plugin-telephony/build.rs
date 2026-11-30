@@ -11,6 +11,18 @@ const COMMANDS: &[&str] = &[
     "update_widgets",
     "import_inbox",
     "take_compose",
+    "request_permissions",
+    "list_contacts",
+    "open_notification_listener_settings",
+    "open_default_sms_app_settings",
+    "open_app_notification_settings",
+    "companion_reply",
+    "set_notification_settings",
+    "biometric_unlock",
+    "vault_key",
+    "vault_pin",
+    "vault_crypt",
+    "vault_lock",
 ];
 
 fn main() {

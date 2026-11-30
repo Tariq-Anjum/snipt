@@ -271,3 +271,48 @@ export interface OutgoingResult {
   thread: ThreadRow;
 }
 
+
+export type PhonePermission = 'sms' | 'contacts' | 'phone' | 'notifications';
+
+export interface TelephonyStatus {
+  defaultSmsRole: boolean;
+  canSend: boolean;
+  simSlots: number;
+  subscriptions: Array<{ subId: number; slot: number; carrier: string }>;
+  mms: boolean;
+  notifications: boolean;
+  contactsGranted: boolean;
+  phoneGranted: boolean;
+  smsGranted: boolean;
+  notificationsGranted: boolean;
+  notificationListenerEnabled: boolean;
+}
+
+export interface PhoneContact {
+  name: string;
+  numbers: string[];
+  starred: boolean;
+}
+
+export interface CompanionMessageEvent {
+  source: 'companion';
+  protocol: 'SMS' | 'RCS';
+  address: string;
+  threadId: number;
+  messageId: number;
+  conversationKey: string;
+}
+
+export type NativeNotificationSettings = Partial<Record<
+  'messaging.notifications' | 'messaging.rcs.companion' |
+  'finance.notifications' | 'budget.notifications' | 'reminders.payment',
+  boolean
+>>;
+
+export interface NativeVaultResult {
+  ok: boolean;
+  configured?: boolean;
+  mode?: 'biometric' | 'pin';
+  error?: string;
+  value?: string;
+}

@@ -66,7 +66,7 @@ class SmsStatusReceiver : BroadcastReceiver() {
         val notif = intent.getIntExtra(SmsSender.EXTRA_REPLY_NOTIF, -1)
         if (notif >= 0 && u.optString("previous") == "sending" && status != "sending") {
             Notifier.replied(
-                ctx, notif,
+                ctx, notif, intent.getStringExtra(SmsSender.EXTRA_REPLY_TAG),
                 intent.getStringExtra(SmsSender.EXTRA_REPLY_TITLE) ?: "",
                 intent.getStringExtra(SmsSender.EXTRA_REPLY_TEXT) ?: "",
                 if (status == "failed") Notifier.ReplyState.FAILED else Notifier.ReplyState.SENT

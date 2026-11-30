@@ -295,6 +295,30 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the biometric_unlock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-biometric-unlock",
+          "markdownDescription": "Enables the biometric_unlock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the biometric_unlock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-biometric-unlock",
+          "markdownDescription": "Denies the biometric_unlock command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the companion_reply command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-companion-reply",
+          "markdownDescription": "Enables the companion_reply command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the companion_reply command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-companion-reply",
+          "markdownDescription": "Denies the companion_reply command without any pre-configured scope."
+        },
+        {
           "description": "Enables the copy_sensitive command without any pre-configured scope.",
           "type": "string",
           "const": "allow-copy-sensitive",
@@ -331,6 +355,54 @@
           "markdownDescription": "Denies the import_inbox command without any pre-configured scope."
         },
         {
+          "description": "Enables the list_contacts command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-list-contacts",
+          "markdownDescription": "Enables the list_contacts command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_contacts command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-list-contacts",
+          "markdownDescription": "Denies the list_contacts command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_app_notification_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-app-notification-settings",
+          "markdownDescription": "Enables the open_app_notification_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_app_notification_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-app-notification-settings",
+          "markdownDescription": "Denies the open_app_notification_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_default_sms_app_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-default-sms-app-settings",
+          "markdownDescription": "Enables the open_default_sms_app_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_default_sms_app_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-default-sms-app-settings",
+          "markdownDescription": "Denies the open_default_sms_app_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_notification_listener_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-notification-listener-settings",
+          "markdownDescription": "Enables the open_notification_listener_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_notification_listener_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-notification-listener-settings",
+          "markdownDescription": "Denies the open_notification_listener_settings command without any pre-configured scope."
+        },
+        {
           "description": "Enables the request_default_sms_role command without any pre-configured scope.",
           "type": "string",
           "const": "allow-request-default-sms-role",
@@ -341,6 +413,30 @@
           "type": "string",
           "const": "deny-request-default-sms-role",
           "markdownDescription": "Denies the request_default_sms_role command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the request_permissions command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-request-permissions",
+          "markdownDescription": "Enables the request_permissions command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the request_permissions command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-request-permissions",
+          "markdownDescription": "Denies the request_permissions command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_notification_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-notification-settings",
+          "markdownDescription": "Enables the set_notification_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_notification_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-notification-settings",
+          "markdownDescription": "Denies the set_notification_settings command without any pre-configured scope."
         },
         {
           "description": "Enables the set_secure command without any pre-configured scope.",
@@ -403,10 +499,58 @@
           "markdownDescription": "Denies the update_widgets command without any pre-configured scope."
         },
         {
-          "description": "Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECURE, display boost, system-bar icon style, home-screen widget snapshot, first-run provider import and the SENDTO draft hand-off.\n#### This default permission set includes:\n\n- `allow-request-default-sms-role`\n- `allow-status`\n- `allow-copy-sensitive`\n- `allow-set-secure`\n- `allow-display-boost`\n- `allow-set-system-bars`\n- `allow-update-widgets`\n- `allow-import-inbox`\n- `allow-take-compose`",
+          "description": "Enables the vault_crypt command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-crypt",
+          "markdownDescription": "Enables the vault_crypt command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_crypt command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-crypt",
+          "markdownDescription": "Denies the vault_crypt command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vault_key command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-key",
+          "markdownDescription": "Enables the vault_key command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_key command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-key",
+          "markdownDescription": "Denies the vault_key command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vault_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-lock",
+          "markdownDescription": "Enables the vault_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_lock command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-lock",
+          "markdownDescription": "Denies the vault_lock command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vault_pin command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-pin",
+          "markdownDescription": "Enables the vault_pin command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_pin command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-pin",
+          "markdownDescription": "Denies the vault_pin command without any pre-configured scope."
+        },
+        {
+          "description": "Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECURE, display boost, system-bar icon style, home-screen widget snapshot, first-run provider import and the SENDTO draft hand-off.\n#### This default permission set includes:\n\n- `allow-request-default-sms-role`\n- `allow-status`\n- `allow-copy-sensitive`\n- `allow-set-secure`\n- `allow-display-boost`\n- `allow-set-system-bars`\n- `allow-update-widgets`\n- `allow-import-inbox`\n- `allow-take-compose`\n- `allow-request-permissions`\n- `allow-list-contacts`\n- `allow-open-notification-listener-settings`\n- `allow-open-default-sms-app-settings`\n- `allow-open-app-notification-settings`\n- `allow-companion-reply`\n- `allow-set-notification-settings`\n- `allow-biometric-unlock`\n- `allow-vault-key`\n- `allow-vault-pin`\n- `allow-vault-crypt`\n- `allow-vault-lock`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECURE, display boost, system-bar icon style, home-screen widget snapshot, first-run provider import and the SENDTO draft hand-off.\n#### This default permission set includes:\n\n- `allow-request-default-sms-role`\n- `allow-status`\n- `allow-copy-sensitive`\n- `allow-set-secure`\n- `allow-display-boost`\n- `allow-set-system-bars`\n- `allow-update-widgets`\n- `allow-import-inbox`\n- `allow-take-compose`"
+          "markdownDescription": "Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECURE, display boost, system-bar icon style, home-screen widget snapshot, first-run provider import and the SENDTO draft hand-off.\n#### This default permission set includes:\n\n- `allow-request-default-sms-role`\n- `allow-status`\n- `allow-copy-sensitive`\n- `allow-set-secure`\n- `allow-display-boost`\n- `allow-set-system-bars`\n- `allow-update-widgets`\n- `allow-import-inbox`\n- `allow-take-compose`\n- `allow-request-permissions`\n- `allow-list-contacts`\n- `allow-open-notification-listener-settings`\n- `allow-open-default-sms-app-settings`\n- `allow-open-app-notification-settings`\n- `allow-companion-reply`\n- `allow-set-notification-settings`\n- `allow-biometric-unlock`\n- `allow-vault-key`\n- `allow-vault-pin`\n- `allow-vault-crypt`\n- `allow-vault-lock`"
         }
       ]
     }

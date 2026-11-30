@@ -1,5 +1,8 @@
 import { call, isTauri } from './core';
-import type { Capabilities } from './types';
+import type {
+  Capabilities, CompanionMessageEvent, NativeNotificationSettings, NativeVaultResult, PhoneContact,
+  PhonePermission, TelephonyStatus,
+} from './types';
 
 // Android shell (tauri-plugin-telephony). Every helper is a no-op / null off
 // Android, so callers do not branch on platform themselves.
@@ -134,9 +137,14 @@ export async function takeComposeDraft(
  * Native events: `sms-received`, `sms-changed`, `send-status` (store changed
  * by a receiver/notification action) and `compose` (a draft is waiting).
  */
-export function onNativeEvents(
-  handlers: Partial<Record<'sms-received' | 'sms-changed' | 'send-status' | 'compose', () => void>>
-): () => void {
+export function onNativeEvents(handlers: {
+  'sms-received'?: () => void;
+  'sms-changed'?: () => void;
+  'send-status'?: () => void;
+  compose?: () => void;
+  'default-role-changed'?: (payload: { held: boolean }) => void;
+  'companion-message'?: (payload: CompanionMessageEvent) => void;
+}): () => void {
   if (!isTauri()) return () => {};
   const offs: Array<() => void> = [];
   let closed = false;
@@ -144,7 +152,8 @@ export function onNativeEvents(
     .then(({ listen }) =>
       Promise.all(
         Object.entries(handlers).map(([name, fn]) =>
-          listen(name, () => fn?.()).then((u) => (closed ? u() : offs.push(u)))
+          listen(name, ({ payload }) => (fn as (event: unknown) => void)?.(payload))
+            .then((u) => (closed ? u() : offs.push(u)))
         )
       )
     )
@@ -197,3 +206,61 @@ export async function updateWidgets(
     return false;
   }
 }
+
+export function telephonyStatus(platform: Capabilities['platform']): Promise<TelephonyStatus | null> {
+  return onAndroid(platform) ? call('plugin:telephony|status') : Promise.resolve(null);
+}
+
+export function requestPermissions(platform: Capabilities['platform'], set: PhonePermission[]): Promise<TelephonyStatus | null> {
+  return onAndroid(platform) ? call('plugin:telephony|request_permissions', { set }) : Promise.resolve(null);
+}
+
+export function listContacts(platform: Capabilities['platform']): Promise<{ contacts: PhoneContact[] }> {
+  return onAndroid(platform) ? call('plugin:telephony|list_contacts') : Promise.resolve({ contacts: [] });
+}
+
+export function companionReply(
+  platform: Capabilities['platform'],
+  args: { conversationKey: string; address: string; body: string },
+): Promise<{ sent: boolean; reason?: string }> {
+  return onAndroid(platform) ? call('plugin:telephony|companion_reply', args) :
+    Promise.resolve({ sent: false, reason: 'Companion replies require Android' });
+}
+
+export async function openDefaultSmsAppSettings(platform: Capabilities['platform']): Promise<void> {
+  if (onAndroid(platform)) await call('plugin:telephony|open_default_sms_app_settings');
+}
+
+export async function openNotificationListenerSettings(platform: Capabilities['platform']): Promise<void> {
+  if (onAndroid(platform)) await call('plugin:telephony|open_notification_listener_settings');
+}
+
+export async function openAppNotificationSettings(platform: Capabilities['platform'], packageName: string): Promise<void> {
+  if (onAndroid(platform)) await call('plugin:telephony|open_app_notification_settings', { package: packageName });
+}
+
+export async function setNotificationSettings(
+  platform: Capabilities['platform'],
+  settings: NativeNotificationSettings,
+): Promise<void> {
+  if (onAndroid(platform)) await call('plugin:telephony|set_notification_settings', { settings });
+}
+
+function vaultCommand(
+  platform: Capabilities['platform'],
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<NativeVaultResult> {
+  return onAndroid(platform) ? call(`plugin:telephony|${command}`, args) :
+    Promise.resolve({ ok: false, error: 'Device vault requires Android' });
+}
+
+export const biometricUnlock = (p: Capabilities['platform'], reason: string, configure = false) =>
+  vaultCommand(p, 'biometric_unlock', { reason, configure });
+/** Checks the availability of the native key; key bytes stay in Android. */
+export const vaultKey = (p: Capabilities['platform']) => vaultCommand(p, 'vault_key');
+export const vaultPin = (p: Capabilities['platform'], pin: string, configure = false) =>
+  vaultCommand(p, 'vault_pin', { pin, configure });
+export const vaultCrypt = (p: Capabilities['platform'], value: string, decrypt = false) =>
+  vaultCommand(p, 'vault_crypt', { value, decrypt });
+export const vaultLock = (p: Capabilities['platform']) => vaultCommand(p, 'vault_lock');
