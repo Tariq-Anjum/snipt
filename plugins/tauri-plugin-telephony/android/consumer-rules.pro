@@ -7,5 +7,6 @@
 -keepclassmembers class app.snipt.telephony.** {
     @app.tauri.annotation.Command *;
     @app.tauri.annotation.ActivityCallback *;
+    @app.tauri.annotation.PermissionCallback *;
 }
 -keep @app.tauri.annotation.InvokeArg class app.snipt.telephony.** { *; }

@@ -43,6 +43,7 @@ object Notifier {
     const val EXTRA_ADDRESS = "address"
     const val EXTRA_THREAD_ID = "threadId"
     const val EXTRA_NOTIF_ID = "notifId"
+    const val EXTRA_NOTIF_TAG = "notifTag"
     const val EXTRA_SIM_SLOT = "simSlot"
     const val EXTRA_TITLE = "title"
 
@@ -73,8 +74,11 @@ object Notifier {
      */
     fun incoming(ctx: Context, out: JSONObject, simSlot: Int) {
         if (!out.optBoolean("notify") || !canPost(ctx)) return
+        notices(ctx, out)
+        if (!NotificationPrefs.enabled(ctx, NotificationPrefs.MESSAGING)) return
         channels(ctx)
         val msgId = out.getLong("msgId")
+        val tag = msgId.toString()
         val threadId = out.getLong("threadId")
         val hasOtp = out.optBoolean("hasOtp")
         val notifId = (threadId and 0x7FFFFFFF).toInt()
@@ -89,6 +93,7 @@ object Notifier {
                 .putExtra(EXTRA_ADDRESS, address)
                 .putExtra(EXTRA_THREAD_ID, threadId)
                 .putExtra(EXTRA_NOTIF_ID, notifId)
+                .putExtra(EXTRA_NOTIF_TAG, tag)
                 .putExtra(EXTRA_SIM_SLOT, simSlot)
                 .putExtra(EXTRA_TITLE, title)
                 .setData(actionUri(action, msgId, threadId))
@@ -130,7 +135,7 @@ object Notifier {
         b.addAction(0, ctx.getString(R.string.snipt_action_mark_read), action(ACTION_MARK_READ, 2))
         b.addAction(0, ctx.getString(R.string.snipt_action_delete), action(ACTION_DELETE, 3))
         try {
-            NotificationManagerCompat.from(ctx).notify(notifId, b.build())
+            NotificationManagerCompat.from(ctx).notify(tag, notifId, b.build())
         } catch (e: SecurityException) {
             // permission revoked between the check and the post
         }
@@ -143,8 +148,8 @@ object Notifier {
      * request, then "Reply sent" / "Reply not sent" from the sent callback
      * (never "sent" before it), which times out.
      */
-    fun replied(ctx: Context, notifId: Int, title: String, reply: String, state: ReplyState) {
-        if (!canPost(ctx)) return
+    fun replied(ctx: Context, notifId: Int, tag: String?, title: String, reply: String, state: ReplyState) {
+        if (!canPost(ctx) || !NotificationPrefs.enabled(ctx, NotificationPrefs.MESSAGING)) return
         channels(ctx)
         val text = when (state) {
             ReplyState.SENDING -> R.string.snipt_reply_sending
@@ -165,9 +170,44 @@ object Notifier {
             b.setAutoCancel(true).setTimeoutAfter(4_000)
         }
         try {
-            NotificationManagerCompat.from(ctx).notify(notifId, b.build())
+            NotificationManagerCompat.from(ctx).notify(tag, notifId, b.build())
         } catch (e: SecurityException) {
             // permission revoked
+        }
+    }
+
+    private fun notices(ctx: Context, out: JSONObject) {
+        if (out.optBoolean("finance") && NotificationPrefs.enabled(ctx, NotificationPrefs.FINANCE)) {
+            notice(ctx, "finance", R.string.snipt_channel_finance, R.string.snipt_finance_alert, "finance")
+        }
+        if (out.optBoolean("payment") && NotificationPrefs.enabled(ctx, NotificationPrefs.PAYMENT)) {
+            notice(ctx, "payment", R.string.snipt_channel_payment, R.string.snipt_payment_alert, "inbox")
+        }
+        if (out.optBoolean("debit") && NotificationPrefs.enabled(ctx, NotificationPrefs.BUDGET)) {
+            val title = when (NativeCore.budgetAlert()?.trim('"')) {
+                "Near limit" -> R.string.snipt_budget_near
+                "Over budget" -> R.string.snipt_budget_over
+                else -> return
+            }
+            notice(ctx, "budget", R.string.snipt_channel_budget, title, "finance")
+        }
+    }
+
+    private fun notice(ctx: Context, key: String, channelTitle: Int, title: Int, tab: String) {
+        val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val channel = "snipt_$key"
+        manager.createNotificationChannel(NotificationChannel(channel, ctx.getString(channelTitle), NotificationManager.IMPORTANCE_DEFAULT))
+        val notification = NotificationCompat.Builder(ctx, channel)
+            .setSmallIcon(R.drawable.ic_snipt_stat)
+            .setContentTitle(ctx.getString(title))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+        launchIntent(ctx, tab)?.let(notification::setContentIntent)
+        try {
+            manager.notify(channel, 0, notification.build())
+        } catch (_: SecurityException) {
+            // Permission can change while the notification is being built.
         }
     }
 
@@ -180,16 +220,17 @@ object Notifier {
             .appendPath(threadId.toString())
             .build()
 
-    /** A stale action (source deleted / not ours): drop its notification. */
-    fun stale(ctx: Context, notifId: Int) = cancel(ctx, notifId)
-
-    fun cancel(ctx: Context, notifId: Int) {
-        NotificationManagerCompat.from(ctx).cancel(notifId)
+    fun cancel(ctx: Context, notifId: Int, tag: String?) {
+        NotificationManagerCompat.from(ctx).cancel(tag, notifId)
     }
 
-    private fun launchIntent(ctx: Context): PendingIntent? {
+    private fun launchIntent(ctx: Context, tab: String? = null): PendingIntent? {
         val i = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return null
         i.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        if (tab != null) {
+            i.putExtra(SniptWidgets.EXTRA_TAB, tab)
+            i.data = android.net.Uri.parse("snipt-notification://open/$tab")
+        }
         return PendingIntent.getActivity(ctx, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 }

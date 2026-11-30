@@ -19,9 +19,8 @@ import org.json.JSONObject
  * action is inert (its notification is dropped). The provider id comes from
  * the core, not from the intent.
  *
- * Mark read / Delete change the Telephony provider first and the core only
- * when the provider write is verified; on failure the notification stays
- * (the action can be retried) and a toast says so.
+ * Mark read / Delete verify provider writes when Snipt holds the SMS role.
+ * In companion mode they change Snipt’s copy. A failed action is retryable.
  */
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -52,11 +51,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val address = intent.getStringExtra(Notifier.EXTRA_ADDRESS) ?: ""
         val threadId = intent.getLongExtra(Notifier.EXTRA_THREAD_ID, -1)
         val notifId = intent.getIntExtra(Notifier.EXTRA_NOTIF_ID, 0)
+        val tag = intent.getStringExtra(Notifier.EXTRA_NOTIF_TAG)
         val slot = intent.getIntExtra(Notifier.EXTRA_SIM_SLOT, 0)
-        val target = NativeCore.actionTarget(msgId, address)?.let { JSONObject(it) }
+        val result = NativeCore.actionTarget(msgId, address)
+        if (result == null) {
+            toast(ctx, R.string.snipt_action_failed)
+            return
+        }
+        val target = if (result == "null") null else JSONObject(result)
         if (target == null || target.optLong("threadId", -2) != threadId) {
             Log.i(TAG, "stale notification action ignored")
-            Notifier.stale(ctx, notifId)
+            Notifier.cancel(ctx, notifId, tag)
             toast(ctx, R.string.snipt_action_stale)
             return
         }
@@ -67,15 +72,15 @@ class NotificationActionReceiver : BroadcastReceiver() {
         when (intent.action) {
             Notifier.ACTION_MARK_READ -> {
                 if (markRead(ctx, msgId, row)) {
-                    Notifier.cancel(ctx, notifId)
+                    Notifier.cancel(ctx, notifId, tag)
                 } else {
                     toast(ctx, R.string.snipt_action_failed)
                 }
             }
             Notifier.ACTION_DELETE -> {
-                val ok = row.id < 0 || ProviderSync.delete(ctx, listOf(row.id), row.mms).all { it.second }
+                val ok = row.id < 0 || ProviderSync.delete(ctx, listOf(row.id), row.mms, localWhenNotDefault = true).all { it.second }
                 if (ok && NativeCore.deleteMessage(msgId)) {
-                    Notifier.cancel(ctx, notifId)
+                    Notifier.cancel(ctx, notifId, tag)
                 } else {
                     toast(ctx, R.string.snipt_action_failed)
                 }
@@ -101,26 +106,26 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 )
                 if (q == null) {
                     Log.w(TAG, "reply rejected")
-                    Notifier.replied(ctx, notifId, title, text, Notifier.ReplyState.FAILED)
+                    Notifier.replied(ctx, notifId, tag, title, text, Notifier.ReplyState.FAILED)
                     return
                 }
                 val o = JSONObject(q)
                 // "Sending..." now; the sent callback reports the outcome.
-                Notifier.replied(ctx, notifId, title, text, Notifier.ReplyState.SENDING)
+                Notifier.replied(ctx, notifId, tag, title, text, Notifier.ReplyState.SENDING)
                 val handedOff = SmsSender.send(
                     ctx, o.getLong("id"), o.getString("address"), text, slot,
-                    SmsSender.Reply(notifId, title, text)
+                    SmsSender.Reply(notifId, tag, title, text)
                 )
-                if (!handedOff) Notifier.replied(ctx, notifId, title, text, Notifier.ReplyState.FAILED)
+                if (!handedOff) Notifier.replied(ctx, notifId, tag, title, text, Notifier.ReplyState.FAILED)
                 // Replying reads the conversation (best-effort; failure keeps it unread).
                 markRead(ctx, msgId, row)
             }
         }
     }
 
-    /** Provider first; the core only after the provider write is verified. */
+    /** Verify the provider write when Snipt holds the role, then update the core. */
     private fun markRead(ctx: Context, msgId: Long, row: Row): Boolean {
-        val ok = row.id < 0 || ProviderSync.markRead(ctx, listOf(row.id), row.mms).all { it.second }
+        val ok = row.id < 0 || ProviderSync.markRead(ctx, listOf(row.id), row.mms, localWhenNotDefault = true).all { it.second }
         if (!ok) return false
         // The local write must succeed too (false = the message is gone or
         // the core failed): the action stays retryable instead of "done".

@@ -96,3 +96,131 @@ pub(crate) async fn take_compose<R: Runtime>(app: AppHandle<R>) -> Result<Compos
 pub(crate) async fn import_inbox<R: Runtime>(app: AppHandle<R>) -> Result<ImportResult> {
     blocking(app, |a| a.telephony().import_inbox()).await
 }
+
+#[command]
+pub(crate) async fn request_permissions<R: Runtime>(
+    app: AppHandle<R>,
+    set: Vec<String>,
+) -> Result<Status> {
+    blocking(app, move |app| {
+        app.telephony()
+            .call("requestPermissions", serde_json::json!({"set": set}))
+    })
+    .await
+}
+
+#[command]
+pub(crate) async fn list_contacts<R: Runtime>(app: AppHandle<R>) -> Result<Contacts> {
+    blocking(app, move |app| app.telephony().call("listContacts", ())).await
+}
+
+#[command]
+pub(crate) async fn open_notification_listener_settings<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<Done> {
+    blocking(app, move |app| {
+        app.telephony().call("openNotificationListenerSettings", ())
+    })
+    .await
+}
+
+#[command]
+pub(crate) async fn open_default_sms_app_settings<R: Runtime>(app: AppHandle<R>) -> Result<Done> {
+    blocking(app, move |app| {
+        app.telephony().call("openDefaultSmsAppSettings", ())
+    })
+    .await
+}
+
+#[command]
+pub(crate) async fn open_app_notification_settings<R: Runtime>(
+    app: AppHandle<R>,
+    package: String,
+) -> Result<Done> {
+    blocking(app, move |app| {
+        app.telephony().call(
+            "openAppNotificationSettings",
+            serde_json::json!({"packageName": package}),
+        )
+    })
+    .await
+}
+
+#[command]
+pub(crate) async fn companion_reply<R: Runtime>(
+    app: AppHandle<R>,
+    conversation_key: String,
+    address: String,
+    body: String,
+) -> Result<CompanionReplyResult> {
+    blocking(app, move |app| app.telephony().call("companionReply", serde_json::json!({"conversationKey": conversation_key, "address": address, "body": body}))).await
+}
+
+#[command]
+pub(crate) async fn set_notification_settings<R: Runtime>(
+    app: AppHandle<R>,
+    settings: std::collections::BTreeMap<String, bool>,
+) -> Result<Done> {
+    blocking(app, move |app| {
+        app.telephony().call(
+            "setNotificationSettings",
+            serde_json::json!({"settings": settings}),
+        )
+    })
+    .await
+}
+
+#[command]
+pub(crate) async fn biometric_unlock<R: Runtime>(
+    app: AppHandle<R>,
+    reason: String,
+    configure: Option<bool>,
+) -> Result<VaultResult> {
+    blocking(app, move |app| {
+        app.telephony().call(
+            "biometricUnlock",
+            serde_json::json!({"reason": reason, "configure": configure.unwrap_or(false)}),
+        )
+    })
+    .await
+}
+
+#[command]
+pub(crate) async fn vault_key<R: Runtime>(app: AppHandle<R>) -> Result<VaultResult> {
+    blocking(app, move |app| app.telephony().call("vaultKey", ())).await
+}
+
+#[command]
+pub(crate) async fn vault_pin<R: Runtime>(
+    app: AppHandle<R>,
+    pin: String,
+    configure: Option<bool>,
+) -> Result<VaultResult> {
+    blocking(app, move |app| {
+        app.telephony().call(
+            "vaultPin",
+            serde_json::json!({"pin": pin, "configure": configure.unwrap_or(false)}),
+        )
+    })
+    .await
+}
+
+#[command]
+pub(crate) async fn vault_crypt<R: Runtime>(
+    app: AppHandle<R>,
+    decrypt: bool,
+    value: String,
+) -> Result<VaultResult> {
+    blocking(app, move |app| {
+        app.telephony().call(
+            "vaultCrypt",
+            serde_json::json!({"decrypt": decrypt, "value": value}),
+        )
+    })
+    .await
+}
+
+#[command]
+pub(crate) async fn vault_lock<R: Runtime>(app: AppHandle<R>) -> Result<Done> {
+    blocking(app, move |app| app.telephony().call("vaultLock", ())).await
+}

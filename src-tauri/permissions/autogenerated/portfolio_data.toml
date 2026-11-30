@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-portfolio-data"
+description = "Enables the portfolio_data command without any pre-configured scope."
+commands.allow = ["portfolio_data"]
+
+[[permission]]
+identifier = "deny-portfolio-data"
+description = "Denies the portfolio_data command without any pre-configured scope."
+commands.deny = ["portfolio_data"]

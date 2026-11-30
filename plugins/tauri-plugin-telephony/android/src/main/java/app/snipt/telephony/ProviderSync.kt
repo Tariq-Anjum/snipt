@@ -101,9 +101,9 @@ object ProviderSync {
     /**
      * Marks rows read and verifies each by reading it back: (id, ok). A row
      * that no longer exists counts as ok (nothing left to keep in sync).
-     * Without the SMS role every row fails (the provider ignores the write).
+     * Without the role, local actions can opt into changing Snipt’s copy only.
      */
-    fun markRead(ctx: Context, ids: List<Long>, mms: Boolean = false): List<Pair<Long, Boolean>> {
+    fun markRead(ctx: Context, ids: List<Long>, mms: Boolean = false, localWhenNotDefault: Boolean = false): List<Pair<Long, Boolean>> {
         val role = roleHeld(ctx)
         val v = ContentValues().apply {
             // Same column names in both tables (Telephony.BaseMmsColumns READ/SEEN).
@@ -111,7 +111,7 @@ object ProviderSync {
             put(Telephony.Sms.SEEN, 1)
         }
         return ids.filter { it >= 0 }.map { id ->
-            if (!role) return@map id to false
+            if (!role) return@map id to localWhenNotDefault
             try {
                 ctx.contentResolver.update(ContentUris.withAppendedId(base(mms), id), v, null, null)
             } catch (e: Exception) {
@@ -123,10 +123,10 @@ object ProviderSync {
     }
 
     /** Deletes rows and verifies each is gone: (id, ok). */
-    fun delete(ctx: Context, ids: List<Long>, mms: Boolean = false): List<Pair<Long, Boolean>> {
+    fun delete(ctx: Context, ids: List<Long>, mms: Boolean = false, localWhenNotDefault: Boolean = false): List<Pair<Long, Boolean>> {
         val role = roleHeld(ctx)
         return ids.filter { it >= 0 }.map { id ->
-            if (!role) return@map id to false
+            if (!role) return@map id to localWhenNotDefault
             try {
                 ctx.contentResolver.delete(ContentUris.withAppendedId(base(mms), id), null, null)
             } catch (e: Exception) {
@@ -257,7 +257,7 @@ object ProviderSync {
                         put("message", JSONObject().apply {
                             put("sender", address)
                             put("body", c.getString(2) ?: "")
-                            put("isKnownContact", false)
+                            PhoneContacts.addName(ctx, address, this)
                             put("simSlot", Subs.slotForSubId(ctx, sub))
                             put("timestampMs", c.getLong(3))
                         })

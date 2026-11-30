@@ -23,7 +23,7 @@ pub fn init<R: Runtime, C: DeserializeOwned>(
 pub struct Telephony<R: Runtime>(PluginHandle<R>);
 
 impl<R: Runtime> Telephony<R> {
-    fn call<T: DeserializeOwned>(
+    pub(crate) fn call<T: DeserializeOwned>(
         &self,
         cmd: &str,
         payload: impl serde::Serialize,

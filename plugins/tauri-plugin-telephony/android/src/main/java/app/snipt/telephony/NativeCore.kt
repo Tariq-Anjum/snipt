@@ -83,6 +83,8 @@ object NativeCore {
     @JvmStatic external fun providerMissing(json: String): String?
     @JvmStatic external fun reconcile(json: String): String?
     @JvmStatic external fun emit(event: String)
+    @JvmStatic external fun defaultRoleChanged(held: Boolean)
+    @JvmStatic external fun budgetAlert(): String?
 
     // ---- MMS receive (S15); PDUs are passed as byte arrays, JSON out ----
     /** WAP push data -> {action: download|duplicate, pendingId, location, subId}. */

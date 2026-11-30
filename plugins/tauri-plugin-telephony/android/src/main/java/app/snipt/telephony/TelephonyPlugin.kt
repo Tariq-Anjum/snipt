@@ -9,6 +9,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
 import android.os.Build
 import android.os.PowerManager
 import android.view.MotionEvent
@@ -24,11 +26,14 @@ import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import org.json.JSONObject
 
 @InvokeArg
 class SendArgs {
@@ -83,12 +88,57 @@ class SafSaveArgs {
     var content: String = ""
 }
 
+@InvokeArg
+class PermissionArgs {
+    var set: Array<String> = emptyArray()
+}
+
+@InvokeArg
+class CompanionReplyArgs {
+    var conversationKey: String = ""
+    var address: String = ""
+    var body: String = ""
+}
+
+@InvokeArg
+class AppNotificationArgs {
+    var packageName: String = ""
+}
+
+@InvokeArg
+class NotificationSettingsArgs {
+    var settings: Map<String, Boolean> = emptyMap()
+}
+
+@InvokeArg
+class BiometricArgs {
+    var reason: String = ""
+    var configure: Boolean = false
+}
+
+@InvokeArg
+class VaultPinArgs {
+    var pin: String = ""
+    var configure: Boolean = false
+}
+
+@InvokeArg
+class VaultCryptArgs {
+    var decrypt: Boolean = false
+    var value: String = ""
+}
+
 /**
  * Activity-bound part of the telephony shell (commands from Rust). The
  * background paths (receivers, notification actions) do not depend on this
  * class or the WebView.
  */
-@TauriPlugin
+@TauriPlugin(permissions = [
+    Permission(alias = "sms", strings = [Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.SEND_SMS]),
+    Permission(alias = "contacts", strings = [Manifest.permission.READ_CONTACTS]),
+    Permission(alias = "phone", strings = [Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_PHONE_NUMBERS]),
+    Permission(alias = "notifications", strings = [Manifest.permission.POST_NOTIFICATIONS])
+])
 class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
     data class Compose(val address: String, val body: String)
 
@@ -100,6 +150,8 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         const val MAX_BACKUP_BYTES = 64 * 1024 * 1024
     }
 
+    private val vault = MessageVault(activity)
+    private var lastRole: Boolean? = null
     private var secureVault = false
     private var secureGlobal = false
     private var backCallback: OnBackPressedCallback? = null
@@ -120,12 +172,8 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         // then provider sync. The first onResume of a cold start runs before
         // the plugin is loaded, and the role may have been granted outside
         // the app (Settings / adb), so import or reconcile here too.
-        Thread {
-            if (NativeCore.ensure(ctx) && roleHeld()) {
-                if (!ProviderSync.isImported(ctx)) ProviderSync.importInbox(ctx) else ProviderSync.reconcile(ctx)
-                MmsDownloader.maintenance(ctx)
-            }
-        }.start()
+        refreshRole()
+        syncInbox()
 
         // Predictive back: disabled unless the web layer has something to close.
         (activity as? ComponentActivity)?.let { a ->
@@ -170,18 +218,39 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
 
     override fun onResume(activity: AppCompatActivity) {
         pushInsets()
+        vault.resume()
+        refreshRole()
+        syncInbox()
+    }
+
+    override fun onPause(activity: AppCompatActivity) {
+        vault.pause()
+    }
+
+    private fun syncInbox() {
         val ctx = activity.applicationContext
-        if (roleHeld()) Thread {
-            ProviderSync.reconcile(ctx)
-            // S15: retry pending MMS downloads, placeholders for expired ones.
-            MmsDownloader.maintenance(ctx)
+        val held = roleHeld()
+        Thread {
+            if (!NativeCore.ensure(ctx)) return@Thread
+            if (held || granted(Manifest.permission.READ_SMS)) {
+                if (!ProviderSync.isImported(ctx)) ProviderSync.importInbox(ctx) else ProviderSync.reconcile(ctx)
+            }
+            if (held) MmsDownloader.maintenance(ctx)
         }.start()
     }
 
-    private fun roleHeld(): Boolean {
-        val rm = activity.getSystemService(RoleManager::class.java) ?: return false
-        return rm.isRoleAvailable(RoleManager.ROLE_SMS) && rm.isRoleHeld(RoleManager.ROLE_SMS)
+    private fun refreshRole() {
+        val held = roleHeld()
+        val ctx = activity.applicationContext
+        NotificationPrefs.updateRole(ctx, held)
+        if (lastRole == held) return
+        if (NativeCore.ensure(ctx)) {
+            lastRole = held
+            NativeCore.defaultRoleChanged(held)
+        }
     }
+
+    private fun roleHeld(): Boolean = ProviderSync.roleHeld(activity)
 
     private fun granted(p: String) =
         activity.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -191,7 +260,10 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
             activity.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
 
     @Command
-    fun status(invoke: Invoke) {
+    fun status(invoke: Invoke) = invoke.resolve(statusSnapshot())
+
+    private fun statusSnapshot(): JSObject {
+        val held = roleHeld()
         val subs = Subs.active(activity)
         val arr = JSArray()
         for (s in subs) {
@@ -201,16 +273,136 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
                 put("carrier", s.carrier)
             })
         }
-        invoke.resolve(JSObject().apply {
-            put("defaultSmsRole", roleHeld())
+        return JSObject().apply {
+            put("defaultSmsRole", held)
             put("canSend", hasTelephony() && granted(Manifest.permission.SEND_SMS))
             put("simSlots", subs.size.coerceIn(0, 2))
             put("subscriptions", arr)
             // S15: MMS receive works while Snipt is the default SMS app
             // (download needs RECEIVE_MMS; the ack needs SEND_SMS).
-            put("mms", roleHeld() && granted(Manifest.permission.RECEIVE_MMS) && hasTelephony())
+            put("mms", held && granted(Manifest.permission.RECEIVE_MMS) && hasTelephony())
             put("notifications", Notifier.canPost(activity))
-        })
+            put("notificationsGranted", Notifier.canPost(activity))
+            put("contactsGranted", granted(Manifest.permission.READ_CONTACTS))
+            put("phoneGranted", granted(Manifest.permission.READ_PHONE_STATE) &&
+                granted(Manifest.permission.READ_PHONE_NUMBERS))
+            put("smsGranted", granted(Manifest.permission.READ_SMS) &&
+                granted(Manifest.permission.RECEIVE_SMS) && granted(Manifest.permission.SEND_SMS))
+            put("notificationListenerEnabled", activity.packageName in
+                NotificationManagerCompat.getEnabledListenerPackages(activity))
+        }
+    }
+
+    @Command
+    override fun requestPermissions(invoke: Invoke) {
+        val aliases = invoke.parseArgs(PermissionArgs::class.java).set
+        if (aliases.any { it !in setOf("sms", "contacts", "phone", "notifications") }) {
+            invoke.reject("Unknown permission group")
+            return
+        }
+        val supported = aliases.distinct().filter { it != "notifications" || Build.VERSION.SDK_INT >= 33 }
+        if (supported.isEmpty()) {
+            status(invoke)
+            return
+        }
+        activity.runOnUiThread { requestPermissionForAliases(supported.toTypedArray(), invoke, "permissionsResult") }
+    }
+
+    @PermissionCallback
+    private fun permissionsResult(invoke: Invoke) {
+        if ("sms" in invoke.parseArgs(PermissionArgs::class.java).set && granted(Manifest.permission.READ_SMS)) {
+            syncInbox()
+        }
+        status(invoke)
+    }
+
+    @Command
+    fun listContacts(invoke: Invoke) {
+        if (!granted(Manifest.permission.READ_CONTACTS)) {
+            invoke.reject("Contacts access not granted")
+            return
+        }
+        Thread {
+            try {
+                invoke.resolve(JSObject().put("contacts", PhoneContacts.list(activity)))
+            } catch (_: Exception) {
+                invoke.reject("Could not read contacts")
+            }
+        }.start()
+    }
+
+    @Command
+    fun companionReply(invoke: Invoke) {
+        val a = invoke.parseArgs(CompanionReplyArgs::class.java)
+        val r = SniptNotificationListenerService.reply(activity, a.conversationKey, a.address, a.body)
+        invoke.resolve(JSObject(r.toString()))
+    }
+
+    @Command
+    fun openNotificationListenerSettings(invoke: Invoke) =
+        openSettings(invoke, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+
+    @Command
+    fun openDefaultSmsAppSettings(invoke: Invoke) =
+        openSettings(invoke, Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+
+    @Command
+    fun openAppNotificationSettings(invoke: Invoke) {
+        val pkg = invoke.parseArgs(AppNotificationArgs::class.java).packageName
+        openSettings(invoke, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
+    }
+
+    private fun openSettings(invoke: Invoke, intent: Intent) {
+        activity.runOnUiThread {
+            try {
+                activity.startActivity(intent)
+                invoke.resolve(JSObject().put("ok", true))
+            } catch (_: Exception) {
+                invoke.reject("Android settings are unavailable")
+            }
+        }
+    }
+
+    @Command
+    fun setNotificationSettings(invoke: Invoke) {
+        val args = invoke.parseArgs(NotificationSettingsArgs::class.java)
+        NotificationPrefs.set(activity, JSONObject(args.settings))
+        invoke.resolve(JSObject().put("ok", true))
+    }
+
+    @Command
+    fun biometricUnlock(invoke: Invoke) {
+        val args = invoke.parseArgs(BiometricArgs::class.java)
+        activity.runOnUiThread { vault.biometric(args.reason, args.configure) { invoke.resolve(it) } }
+    }
+
+    @Command
+    fun vaultKey(invoke: Invoke) = invoke.resolve(vault.status())
+
+    @Command
+    fun vaultPin(invoke: Invoke) {
+        val args = invoke.parseArgs(VaultPinArgs::class.java)
+        val pin = args.pin.toCharArray()
+        args.pin = ""
+        Thread {
+            try {
+                invoke.resolve(vault.pin(pin, args.configure))
+            } finally {
+                pin.fill('\u0000')
+            }
+        }.start()
+    }
+
+    @Command
+    fun vaultCrypt(invoke: Invoke) {
+        val args = invoke.parseArgs(VaultCryptArgs::class.java)
+        Thread { invoke.resolve(vault.crypt(args.decrypt, args.value)) }.start()
+    }
+
+    @Command
+    fun vaultLock(invoke: Invoke) {
+        vault.lock()
+        invoke.resolve(JSObject().put("ok", true))
     }
 
     @Command
@@ -221,6 +413,7 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         if (rm.isRoleHeld(RoleManager.ROLE_SMS)) {
+            refreshRole()
             afterRole()
             invoke.resolve(JSObject().put("held", true))
             return
@@ -231,6 +424,7 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
     @ActivityCallback
     private fun roleResult(invoke: Invoke, result: ActivityResult) {
         val held = roleHeld()
+        refreshRole()
         if (held) afterRole()
         invoke.resolve(JSObject().put("held", held))
     }
@@ -290,14 +484,14 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
     fun providerMarkRead(invoke: Invoke) {
         val a = invoke.parseArgs(ProviderIdsArgs::class.java)
         val ctx = activity.applicationContext
-        Thread { invoke.resolve(results(ProviderSync.markRead(ctx, a.providerIds.toList(), a.mms))) }.start()
+        Thread { invoke.resolve(results(ProviderSync.markRead(ctx, a.providerIds.toList(), a.mms, localWhenNotDefault = true))) }.start()
     }
 
     @Command
     fun providerDelete(invoke: Invoke) {
         val a = invoke.parseArgs(ProviderIdsArgs::class.java)
         val ctx = activity.applicationContext
-        Thread { invoke.resolve(results(ProviderSync.delete(ctx, a.providerIds.toList(), a.mms))) }.start()
+        Thread { invoke.resolve(results(ProviderSync.delete(ctx, a.providerIds.toList(), a.mms, localWhenNotDefault = true))) }.start()
     }
 
     /** Resolves only after the clip is set (the ownership-checked wipe is armed). */
