@@ -69,7 +69,7 @@ export function BottomNav({ activeTab, onSelectTab, showStocks, unreadCount = 0 
   unreadCount?: number;
 }) {
   return (
-    <nav aria-label="Primary navigation" className="z-30 shrink-0 min-h-14 safe-bottom bg-white dark:bg-slate-900 glass-chrome glass-dock border-t border-slate-200 dark:border-slate-800 flex justify-center">
+    <nav aria-label="Primary navigation" className="app-bottom-nav z-30 shrink-0 min-h-14 safe-bottom bg-white dark:bg-slate-900 glass-chrome glass-dock border-t border-slate-200 dark:border-slate-800 flex justify-center">
       {NAV_ITEMS.filter(({ id }) => id !== 'stocks' || showStocks).map(({ id, label, icon: Icon }) => (
         <button key={id} type="button" onClick={() => onSelectTab(id)} aria-current={activeTab === id ? 'page' : undefined}
           className={`min-h-14 flex-1 max-w-32 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${activeTab === id ? 'snipt-accent-text' : 'text-slate-600 dark:text-slate-400'}`}>

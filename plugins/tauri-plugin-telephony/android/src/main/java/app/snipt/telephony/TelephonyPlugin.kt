@@ -211,8 +211,20 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
             val i = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val d = v.resources.displayMetrics.density
+            // Edge-to-edge (targetSdk 35+) stops adjustResize from shrinking the window, so the
+            // keyboard would cover the composer: shrink the WebView by the IME height ourselves.
+            // The keyboard covers the navigation bar, so the bottom inset is 0 while it is open.
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            (v.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.let { lp ->
+                if (lp.bottomMargin != ime) {
+                    lp.bottomMargin = ime
+                    v.layoutParams = lp
+                }
+            }
+            val bottom = if (ime > 0) 0 else i.bottom
             insetsJs = "(function(s){s.setProperty('--inset-top','${i.top / d}px');" +
-                "s.setProperty('--inset-bottom','${i.bottom / d}px');" +
+                "s.setProperty('--inset-bottom','${bottom / d}px');" +
+                "document.documentElement.classList.toggle('kb-open',${ime > 0});" +
                 "s.setProperty('--inset-left','${i.left / d}px');" +
                 "s.setProperty('--inset-right','${i.right / d}px');})(document.documentElement.style)"
             pushInsets()

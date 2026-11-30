@@ -383,6 +383,11 @@ html.dark.amoled body {
   padding-bottom: max(env(safe-area-inset-bottom), var(--inset-bottom, 0px));
 }
 
+/* Keyboard open (Android pushes the class): give the typing area the space of the bottom menu. */
+.kb-open .app-bottom-nav {
+  display: none;
+}
+
 /* Smooth GPU-composited scroll momentum */
 .smooth-scroll-layer {
   -webkit-overflow-scrolling: touch;
