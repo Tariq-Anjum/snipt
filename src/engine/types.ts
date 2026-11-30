@@ -199,4 +199,21 @@ export interface FinanceSummary {
     paymentMethod: PaymentMethod;
   }>;
   transactions: FinanceTransactionItem[];
+  /** While the Vault is locked: its transactions as one aggregate (they are not in `transactions`). */
+  vaultLocked?: LockedVaultFinance;
+}
+
+export interface PeriodTotals {
+  debit: number;
+  credit: number;
+}
+
+/** Locked-Vault aggregate: item count and amounts per period (own-money movements excluded). */
+export interface LockedVaultFinance {
+  items: number;
+  today: PeriodTotals;
+  week: PeriodTotals;
+  month: PeriodTotals;
+  year: PeriodTotals;
+  all: PeriodTotals;
 }

@@ -288,8 +288,9 @@ class MessageVault(private val activity: Activity) {
         if (backoffRemaining() > 0) return failure("Wait before trying your PIN again")
         val attempts = (prefs.getInt("attempts", 0) + 1).coerceAtMost(20)
         val delay = if (attempts < 3) 0L else (1_000L shl (attempts - 3)).coerceAtMost(MAX_BACKOFF_MS)
-        check(prefs.edit().putInt("attempts", attempts).putLong("delay", delay)
-            .putInt("boot", bootCount()).putLong("baseElapsed", SystemClock.elapsedRealtime()).commit())
+        check(prefs.edit().putInt("attempts", attempts).putLong("remaining", delay)
+            .putLong("lastElapsed", SystemClock.elapsedRealtime()).putLong("lastWall", System.currentTimeMillis())
+            .putInt("boot", bootCount()).commit())
         val derived = derive(pin, read("salt"))
         val wrapped = try {
             open(keystoreKey(PIN), read("wrapped"))
@@ -345,26 +346,26 @@ class MessageVault(private val activity: Activity) {
     }
 
     private fun clearBackoff(edit: android.content.SharedPreferences.Editor) =
-        edit.remove("attempts").remove("delay").remove("baseElapsed").remove("boot")
-            .remove("nextWall").remove("nextElapsed")
+        edit.remove("attempts").remove("remaining").remove("lastElapsed").remove("lastWall").remove("boot")
+            .remove("delay").remove("baseElapsed").remove("nextWall").remove("nextElapsed")
 
     /**
-     * Milliseconds left of the wrong-PIN wait. It runs on the monotonic clock ([SystemClock.elapsedRealtime])
-     * of the current boot, so changing the wall clock does nothing. After a reboot (boot count changed, or
-     * uptime is below the stored value when the boot count is unavailable) the old uptime means nothing:
-     * the whole stored wait, at most [MAX_BACKOFF_MS], starts again from now and is re-based so it can run
-     * out. A reboot therefore never shortens the wait and never makes it longer than five minutes.
+     * Milliseconds left of the wrong-PIN wait ([PinBackoff]). Only the remaining wait is stored, with the uptime
+     * and wall clock of the last look. Elapsed time counts only on the same boot with a consistent clock; after a
+     * reboot (boot count changed, uptime lower than stored, or - without a boot count - a wall clock that moved
+     * by more than the uptime) the remaining wait starts again from now. A reboot or clock change therefore never
+     * shortens the wait and never makes it longer than five minutes.
      */
     private fun backoffRemaining(): Long {
-        val delay = prefs.getLong("delay", 0)
-        if (delay <= 0) return 0
-        val now = SystemClock.elapsedRealtime()
-        val base = prefs.getLong("baseElapsed", -1)
-        val boot = bootCount()
-        val sameBoot = base in 0..now && (boot < 0 || prefs.getInt("boot", -1) == boot)
-        if (sameBoot) return (base + delay - now).coerceIn(0, delay)
-        check(prefs.edit().putInt("boot", boot).putLong("baseElapsed", now).commit())
-        return delay
+        val stored = prefs.getLong("remaining", 0)
+        if (stored <= 0) return 0
+        val next = PinBackoff.observe(
+            PinBackoff.State(stored, prefs.getLong("lastElapsed", -1), prefs.getLong("lastWall", 0), prefs.getInt("boot", -1)),
+            SystemClock.elapsedRealtime(), System.currentTimeMillis(), bootCount(),
+        )
+        check(prefs.edit().putLong("remaining", next.remaining).putLong("lastElapsed", next.elapsed)
+            .putLong("lastWall", next.wall).putInt("boot", next.boot).commit())
+        return next.remaining
     }
 
     private fun keystoreKey(mode: String): SecretKey {

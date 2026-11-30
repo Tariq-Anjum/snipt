@@ -11,7 +11,10 @@ test('moving a thread to the vault hides it everywhere and moving it back restor
   const target = before.threads[0];
   const countsBefore = (await dispatch('inbox_counts', { sim: null })) as InboxCounts;
 
-  await dispatch('set_threads_vaulted', { threadIds: [target.threadId, 987654321], vaulted: true });
+  assert.deepEqual(
+    await dispatch('set_threads_vaulted', { threadIds: [target.threadId, 987654321], vaulted: true }),
+    { cleanupFailed: false },
+  );
   assert.deepEqual(await dispatch('vault_thread_ids', {}), [target.threadId], 'unknown ids are ignored');
   assert.ok(!(await page()).threads.some((row) => row.threadId === target.threadId));
   assert.ok(!(await page({ tab: 'All' })).threads.some((row) => row.threadId === target.threadId));

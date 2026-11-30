@@ -262,4 +262,29 @@ describe('Personal Finance goals & analytics engine', () => {
     assert.equal(overview.netBalance, 49430);
     assert.equal(overview.series.length, 6);
   });
+
+  it('counts a locked Vault aggregate in Today, Week and the scope totals', () => {
+    const vaultLocked = {
+      items: 3,
+      today: { debit: 100, credit: 0 },
+      week: { debit: 300, credit: 0 },
+      month: { debit: 400, credit: 25 },
+      year: { debit: 900, credit: 25 },
+      all: { debit: 1500, credit: 75 },
+    };
+    const nowMs = Date.UTC(2026, 9, 25, 14, 0, 0);
+    const summary: FinanceSummary = {
+      totalDebits: 0, totalCredits: 0, netCashflow: 0, upiDebitTotal: 0, creditCardDebitTotal: 0,
+      savingsDebitTotal: 0, cardOrBankDebitTotal: 0, transactionCount: 0, accountBalances: [], topMerchants: [],
+      transactions: [], vaultLocked,
+    };
+    const month = computeAnalyticsOverview(summary, [], 'month', nowMs);
+    assert.equal(month.todaySpend, 100);
+    assert.equal(month.weekSpend, 300);
+    assert.equal(month.totalSpend, 400);
+    assert.equal(month.totalIncome, 25);
+    assert.equal(month.series[5].spend, 400, 'the current month bar includes it');
+    assert.equal(computeAnalyticsOverview(summary, [], 'year', nowMs).totalSpend, 900);
+    assert.equal(computeAnalyticsOverview(summary, [], 'lifetime', nowMs).totalSpend, 1500);
+  });
 });

@@ -125,13 +125,25 @@ export async function openVault(platform: VaultPlatform) {
   return entries;
 }
 
-/** Save: the encrypted copy first, then the move, so a failed move never leaves a hidden thread without a copy. */
-export async function saveToVault(platform: VaultPlatform, entries: VaultConversation[], threadIds: number[]) {
+export const CLEANUP_WARNING =
+  'Moved to the Vault, but old notifications or the home-screen widget may still show these messages. Clear them from the notification shade and remove or re-add the widget.';
+
+/**
+ * Save: the encrypted copy first, then the move, so a failed move never leaves a hidden thread without a copy.
+ * `onWarning` hears about a move whose old notifications or widget previews could not be cleared.
+ */
+export async function saveToVault(
+  platform: VaultPlatform,
+  entries: VaultConversation[],
+  threadIds: number[],
+  onWarning: (message: string) => void = () => {},
+) {
   const rows = (await Promise.all(threadIds.map(getThread))).filter((row): row is ThreadRow => row !== null);
   const added = await Promise.all(rows.map(copyConversation));
   const next = [...entries.filter((entry) => !added.some((replacement) => replacement.id === entry.id)), ...added];
   await writeVault(platform, next);
-  await setThreadsVaulted(added.map((entry) => entry.id), true);
+  const moved = await setThreadsVaulted(added.map((entry) => entry.id), true);
+  if (moved.cleanupFailed) onWarning(CLEANUP_WARNING);
   return next;
 }
 

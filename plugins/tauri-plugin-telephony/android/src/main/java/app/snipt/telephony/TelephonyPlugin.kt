@@ -554,9 +554,15 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         val a = invoke.parseArgs(ThreadIdsArgs::class.java)
         val ctx = activity.applicationContext
         Thread {
-            Notifier.cancelThreads(ctx, a.threadIds.toList())
-            if (a.vaulted) SniptWidgets.clearPreviews(ctx)
-            invoke.resolve(JSObject().put("ok", true))
+            // `ok` false = something old may still show: the caller retries and then warns the user.
+            val ok = try {
+                val notifications = Notifier.cancelThreads(ctx, a.threadIds.toList())
+                val widgets = !a.vaulted || SniptWidgets.clearPreviews(ctx)
+                notifications && widgets
+            } catch (e: RuntimeException) {
+                false
+            }
+            invoke.resolve(JSObject().put("ok", ok))
         }.start()
     }
 

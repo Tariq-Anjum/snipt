@@ -135,7 +135,7 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
         ) : entries ? (
           <>
             {pending.length > 0 && <button type="button" className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-2 disabled:opacity-50"
-              disabled={busy} onClick={() => void update(() => saveToVault(platform, entries, pending), onLocked)}>
+              disabled={busy} onClick={() => void update(() => saveToVault(platform, entries, pending, setError), onLocked)}>
               Move {pending.length} {pending.length === 1 ? 'conversation' : 'conversations'} to the vault
             </button>}
             <p className="text-slate-600 dark:text-slate-300">Saved conversations are hidden from the inbox, search, counts and widgets. Remove one from the vault to put it back.</p>

@@ -179,9 +179,24 @@ export function FinanceView({
           threadId: item.threadId,
           isManual: false,
           kind: item.txn.kind,
-          locked: item.sender === 'Vault' && !item.body,
         };
       });
+    // A locked Vault is one row: how many items and what they add up to, nothing about any single transaction.
+    const vault = summary.vaultLocked;
+    if (vault) {
+      smsRows.push({
+        id: 'vault-locked',
+        direction: 'Debit',
+        amount: vault.all.debit,
+        merchant: `Vault — ${vault.items} ${vault.items === 1 ? 'item' : 'items'}, ${formatInr(vault.all.debit)}`,
+        category: 'Vault',
+        subcategory: '',
+        timestampMs: 0,
+        accountLabel: '',
+        isManual: false,
+        locked: true,
+      });
+    }
 
     const manualRows: InspectableTransaction[] = manualTransactions.map((m) => {
       const ov = txnOverrides[m.id];
@@ -657,11 +672,13 @@ export function FinanceView({
                               )}
                             </p>
                             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {item.kind ? `${TXN_KIND_LABEL[item.kind]} · ` : item.locked ? 'Locked in Vault · ' : ''}{item.category} · {item.accountLabel}{item.locked ? '' : ` · ${formatFullDateTime(item.timestampMs)}`}
+                              {item.locked
+                                ? 'Locked in Vault · Unlock to see them'
+                                : <>{item.kind ? `${TXN_KIND_LABEL[item.kind]} · ` : ''}{item.category} · {item.accountLabel} · {formatFullDateTime(item.timestampMs)}</>}
                             </p>
                           </div>
                           <div className="text-right shrink-0">
-                            <p
+                            {!item.locked && <p
                               className={`font-mono text-sm font-semibold tabular-nums ${
                                 item.kind
                                   ? 'text-slate-600 dark:text-slate-300'
@@ -672,7 +689,7 @@ export function FinanceView({
                             >
                               {item.direction === 'Debit' ? '-' : '+'}
                               {formatMoney(item.amount, item.currency)}
-                            </p>
+                            </p>}
                             <p className="text-[11px] text-slate-400">{item.subcategory}</p>
                           </div>
                         </button>

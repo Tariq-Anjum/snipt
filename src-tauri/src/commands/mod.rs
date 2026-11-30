@@ -157,23 +157,55 @@ pub async fn archive(state: State<'_, AppState>, thread_id: i64, archived: bool)
     state.run(move |c| c.archive(thread_id, archived)).await
 }
 
+/// Outcome of a vault move. The move itself is saved; `cleanup_failed` says the old notifications or widget
+/// previews of the moved conversations could not be cleared (tried twice), so the UI warns the user.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultMoveOutcome {
+    pub cleanup_failed: bool,
+}
+
+/// True when `attempt` succeeds on the first try or on one retry.
+async fn succeeds_with_one_retry<F, Fut>(mut attempt: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    attempt().await || attempt().await
+}
+
 #[tauri::command]
 pub async fn set_threads_vaulted<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
     thread_ids: Vec<i64>,
     vaulted: bool,
-) -> CmdResult<()> {
+) -> CmdResult<VaultMoveOutcome> {
     let moved = thread_ids.clone();
     state
         .run(move |c| c.set_threads_vaulted(&thread_ids, vaulted))
         .await?;
     // Notifications already posted for a conversation that just went into the vault, and the widget preview that
-    // may show it, go before this call returns.
+    // may show it, go before this call returns. A native failure (or a missing reply) is retried once, then
+    // reported to the UI instead of being ignored.
+    let mut cleanup_failed = false;
     if vaulted && cfg!(target_os = "android") {
-        native(&app, move |a| a.telephony().cancel_notifications(ThreadIds { thread_ids: moved, vaulted: true })).await;
+        cleanup_failed = !succeeds_with_one_retry(|| {
+            let ids = moved.clone();
+            let app = &app;
+            async move {
+                matches!(
+                    native(app, move |a| a
+                        .telephony()
+                        .cancel_notifications(ThreadIds { thread_ids: ids, vaulted: true }))
+                    .await,
+                    Some(Ok(done)) if done.ok
+                )
+            }
+        })
+        .await;
     }
-    Ok(())
+    Ok(VaultMoveOutcome { cleanup_failed })
 }
 
 #[tauri::command]
@@ -718,4 +750,28 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         power_state,
     ]);
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::succeeds_with_one_retry;
+    use std::cell::Cell;
+
+    fn tries(results: &[bool]) -> (bool, usize) {
+        let calls = Cell::new(0usize);
+        let ok = tauri::async_runtime::block_on(succeeds_with_one_retry(|| {
+            let n = calls.get();
+            calls.set(n + 1);
+            let result = results[n.min(results.len() - 1)];
+            async move { result }
+        }));
+        (ok, calls.get())
+    }
+
+    #[test]
+    fn native_cleanup_is_retried_once_and_a_second_failure_is_reported() {
+        assert_eq!(tries(&[true]), (true, 1));
+        assert_eq!(tries(&[false, true]), (true, 2));
+        assert_eq!(tries(&[false, false, true]), (false, 2));
+    }
 }

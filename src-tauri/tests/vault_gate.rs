@@ -83,22 +83,26 @@ fn an_expired_session_is_closed() {
 }
 
 #[test]
-fn finance_keeps_amounts_but_hides_vaulted_text_while_locked() {
+fn finance_returns_vaulted_transactions_only_as_one_aggregate_while_locked() {
     let (mut c, b, _) = setup();
     let hidden = c.finance_summary(false).unwrap();
-    let row = hidden
-        .transactions
-        .iter()
-        .find(|t| t.thread_id == b)
-        .expect("the vaulted debit is still counted");
-    assert_eq!(row.txn.amount, 4321.0);
-    assert!(row.body.is_empty());
-    assert_eq!(row.sender, "Vault");
-    // The row cannot be opened either.
-    assert!(locked(c.get_thread(row.thread_id).unwrap_err()));
+    assert!(
+        hidden.transactions.iter().all(|t| t.thread_id != b),
+        "no individual vaulted row is returned"
+    );
+    let vault = hidden.vault_locked.expect("the aggregate stands in for the rows");
+    assert_eq!(vault.items, 1);
+    for period in [vault.today, vault.week, vault.month, vault.all] {
+        assert_eq!(period.debit, 4321.0, "Today / Week / Month still include it");
+        assert_eq!(period.credit, 0.0);
+    }
+    assert!(hidden.total_debits >= 4321.0, "the summary totals still include it");
+    // The conversation cannot be opened either.
+    assert!(locked(c.get_thread(b).unwrap_err()));
 
     c.set_vault_session(60_000);
     let shown = c.finance_summary(false).unwrap();
+    assert!(shown.vault_locked.is_none());
     let row = shown
         .transactions
         .iter()
@@ -109,6 +113,28 @@ fn finance_keeps_amounts_but_hides_vaulted_text_while_locked() {
         shown.total_debits, hidden.total_debits,
         "totals do not change"
     );
+}
+
+#[test]
+fn locked_vault_aggregate_buckets_amounts_by_period() {
+    let mut c = phone();
+    let old = now() - 40 * 86_400_000;
+    let r = c
+        .ingest_incoming(
+            &sms(
+                "AX-ICICIB",
+                "Rs 250.00 debited from A/c XX5678 on 01-10-26 to VPA cafe@upi. Ref 555555555555. -ICICI Bank",
+                Some(old),
+            ),
+            Some(1),
+        )
+        .unwrap();
+    let t = r.thread.thread_id;
+    c.set_threads_vaulted(&[t], true).unwrap();
+    let vault = c.finance_summary(false).unwrap().vault_locked.unwrap();
+    assert_eq!(vault.items, 1);
+    assert_eq!((vault.today.debit, vault.week.debit, vault.month.debit), (0.0, 0.0, 0.0));
+    assert_eq!(vault.all.debit, 250.0);
 }
 
 #[test]
@@ -310,15 +336,12 @@ fn portfolio_trades_from_a_vaulted_message_lose_the_raw_text_while_locked() {
 }
 
 #[test]
-fn locked_finance_rows_show_the_amount_only() {
+fn locked_finance_has_no_vaulted_row_and_no_merchant_or_account() {
     let (mut c, b, _) = setup();
     let hidden = c.finance_summary(false).unwrap();
-    let row = hidden.transactions.iter().find(|t| t.thread_id == b).unwrap();
-    assert_eq!(row.txn.amount, 4321.0);
-    assert!(row.txn.merchant_or_vpa.is_none());
-    assert!(row.txn.account_last4.is_none());
-    assert!(row.txn.reference_id.is_none());
-    assert!(row.txn.available_balance.is_none());
+    assert!(hidden.transactions.iter().all(|t| t.thread_id != b), "no vaulted row at all");
+    assert!(hidden.transactions.iter().all(|t| t.txn.amount != 4321.0));
+    assert_eq!(hidden.vault_locked.unwrap().all.debit, 4321.0, "only the aggregate carries the amount");
     assert!(hidden.top_merchants.is_empty(), "the vaulted merchant is not listed");
     assert!(hidden.account_balances.is_empty());
     c.set_vault_session(60_000);

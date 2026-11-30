@@ -285,6 +285,14 @@ export function computeAnalyticsOverview(
     }
   }
 
+  // A locked Vault comes as one aggregate instead of rows: its amounts still count in every figure below
+  // (the lifetime view, which has no per-month split of it, only adds them to the totals).
+  const vault = summary.vaultLocked;
+  if (vault) {
+    todaySpend += vault.today.debit;
+    weekSpend += vault.week.debit;
+  }
+
   const scoped = unified.filter((item) => {
     const d = new Date(item.timestampMs);
     if (scope === 'month') {
@@ -296,12 +304,13 @@ export function computeAnalyticsOverview(
     return true;
   });
 
+  const vaultScope = vault && (scope === 'month' ? vault.month : scope === 'year' ? vault.year : vault.all);
   const totalIncome = scoped
     .filter((i) => i.direction === 'Credit')
-    .reduce((s, i) => s + i.amount, 0);
+    .reduce((s, i) => s + i.amount, 0) + (vaultScope?.credit ?? 0);
   const totalSpend = scoped
     .filter((i) => i.direction === 'Debit')
-    .reduce((s, i) => s + i.amount, 0);
+    .reduce((s, i) => s + i.amount, 0) + (vaultScope?.debit ?? 0);
   const creditCardSpend = scoped
     .filter((i) => i.direction === 'Debit' && i.paymentMethod === 'Credit Card')
     .reduce((s, i) => s + i.amount, 0);
@@ -338,6 +347,14 @@ export function computeAnalyticsOverview(
         }
       }
       points.push({ label: MONTH_LABELS[m].slice(0, 1), monthIndex: m, income: inc, spend: spd });
+    }
+  }
+
+  if (vault && scope !== 'lifetime') {
+    const current = points.find((p) => p.monthIndex === currentMonth);
+    if (current) {
+      current.income += vault.month.credit;
+      current.spend += vault.month.debit;
     }
   }
 

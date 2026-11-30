@@ -47,13 +47,16 @@ object SniptWidgets {
 
     /**
      * Drops the message previews at once (synchronous write) when a conversation moves into the vault; the next
-     * snapshot from the UI, which leaves vaulted conversations out, fills them again.
+     * snapshot from the UI, which leaves vaulted conversations out, fills them again. False when the write
+     * failed: the stored snapshot still has the previews, so the widgets are drawn blank from memory anyway and
+     * the caller reports the failure.
      */
-    fun clearPreviews(ctx: Context) {
-        val snap = load(ctx) ?: return
+    fun clearPreviews(ctx: Context): Boolean {
+        val snap = load(ctx) ?: return true
         snap.remove("latest")
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, snap.toString()).commit()
-        refreshAll(ctx)
+        val written = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, snap.toString()).commit()
+        refreshAll(ctx, snap)
+        return written
     }
 
     /** Called by the SMS receiver after a successful ingest (no UI running). */
@@ -78,10 +81,10 @@ object SniptWidgets {
         null
     }
 
-    fun refreshAll(ctx: Context) {
+    fun refreshAll(ctx: Context, snap: JSONObject? = load(ctx)) {
         val mgr = AppWidgetManager.getInstance(ctx)
         val sms = mgr.getAppWidgetIds(ComponentName(ctx, SmsWidgetProvider::class.java))
-        if (sms.isNotEmpty()) renderSms(ctx, mgr, sms)
+        if (sms.isNotEmpty()) renderSms(ctx, mgr, sms, snap)
         val budget = mgr.getAppWidgetIds(ComponentName(ctx, BudgetWidgetProvider::class.java))
         if (budget.isNotEmpty()) renderBudget(ctx, mgr, budget)
     }
@@ -106,8 +109,7 @@ object SniptWidgets {
     private val BODY_IDS = intArrayOf(R.id.snipt_w_body0, R.id.snipt_w_body1, R.id.snipt_w_body2)
     private val TIME_IDS = intArrayOf(R.id.snipt_w_time0, R.id.snipt_w_time1, R.id.snipt_w_time2)
 
-    fun renderSms(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
-        val snap = load(ctx)
+    fun renderSms(ctx: Context, mgr: AppWidgetManager, ids: IntArray, snap: JSONObject? = load(ctx)) {
         val rv = RemoteViews(ctx.packageName, R.layout.snipt_widget_sms)
         val unread = snap?.optInt("unread") ?: 0
         rv.setTextViewText(R.id.snipt_w_unread, if (unread > 99) "99+" else unread.toString())

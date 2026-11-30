@@ -267,7 +267,7 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
       const added = a.vaulted ? [...ids].filter((id) => known.has(id)) : [];
       state = { ...state, vaultThreadIds: [...rest, ...added] };
       touch();
-      return null;
+      return { cleanupFailed: false };
     }
     case 'vault_thread_ids':
       return [...(state.vaultThreadIds ?? [])].sort((x, y) => x - y);

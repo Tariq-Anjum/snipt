@@ -294,16 +294,41 @@ object Notifier {
         if (group != null) updateSummary(ctx, manager, group, notifId)
     }
 
-    /** Removes every notification of these conversations: the messages, the group summary and any reply state. */
+    /**
+     * Removes every notification of these conversations: the messages, the group summary and any reply state.
+     * False when the notification service is missing or refused, so the caller can report it.
+     */
     @Synchronized
-    fun cancelThreads(ctx: Context, threadIds: List<Long>) {
-        val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+    fun cancelThreads(ctx: Context, threadIds: List<Long>): Boolean {
+        val manager = ctx.getSystemService(NotificationManager::class.java) ?: return false
         val ids = threadIds.map { (it and 0x7FFFFFFF).toInt() }.toSet()
         val groups = threadIds.map(::group).toSet()
-        for (n in manager.activeNotifications) {
-            // Message notifications are tagged with the message id; the summary carries the group name.
-            if (n.notification.group in groups || (n.id in ids && n.tag?.toLongOrNull() != null)) manager.cancel(n.tag, n.id)
+        return try {
+            for (n in manager.activeNotifications) {
+                // Message notifications are tagged with the message id; the summary carries the group name.
+                if (n.notification.group in groups || (n.id in ids && n.tag?.toLongOrNull() != null)) manager.cancel(n.tag, n.id)
+            }
+            true
+        } catch (e: RuntimeException) {
+            false
         }
+    }
+
+    /**
+     * Removes the notifications of these messages of one conversation (tags are message ids) and any reply state
+     * on them; notifications of newer messages stay. The group summary is refreshed, or dropped when fewer than
+     * two messages remain.
+     */
+    @Synchronized
+    fun cancelMessages(ctx: Context, threadId: Long, msgIds: Set<Long>) {
+        val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val group = group(threadId)
+        val id = (threadId and 0x7FFFFFFF).toInt()
+        for (n in manager.activeNotifications) {
+            val msg = n.tag?.toLongOrNull()
+            if (msg != null && msg in msgIds && n.id == id && n.notification.group == group) manager.cancel(n.tag, n.id)
+        }
+        updateSummary(ctx, manager, group, id)
     }
 
     private fun launchIntent(ctx: Context, tab: String? = null): PendingIntent? {

@@ -32,8 +32,11 @@ export function searchThreads(
   return call('search', { filter, sim: simArg(sim), query, limit, tab, offset });
 }
 
-/** Moves conversations into the vault (hidden from every list) or back to the inbox. */
-export function setThreadsVaulted(threadIds: number[], vaulted: boolean): Promise<void> {
+/**
+ * Moves conversations into the vault (hidden from every list) or back to the inbox. `cleanupFailed`: the move is
+ * saved but their old notifications or widget previews could not be cleared.
+ */
+export function setThreadsVaulted(threadIds: number[], vaulted: boolean): Promise<{ cleanupFailed: boolean }> {
   return call('set_threads_vaulted', { threadIds, vaulted });
 }
 

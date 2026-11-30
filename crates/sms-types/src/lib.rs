@@ -434,6 +434,29 @@ pub struct FinanceSummary {
     pub account_balances: Vec<AccountBalance>,
     pub top_merchants: Vec<TopMerchant>,
     pub transactions: Vec<FinanceTransactionItem>,
+    /// Only while the Vault is locked: the vaulted transactions, which are then left out of `transactions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_locked: Option<LockedVaultFinance>,
+}
+
+/// Debit and credit amounts of own-money-excluded transactions (no card payments or transfers) in one period.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct PeriodTotals {
+    pub debit: f64,
+    pub credit: f64,
+}
+
+/// What a locked Vault contributes to finance: one aggregate, no rows. `items` counts every vaulted
+/// transaction; the periods (local calendar today / month / year, the last seven days, all time) carry the amounts
+/// the Today / Week / Month totals need, so they stay correct without revealing any single transaction.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct LockedVaultFinance {
+    pub items: i64,
+    pub today: PeriodTotals,
+    pub week: PeriodTotals,
+    pub month: PeriodTotals,
+    pub year: PeriodTotals,
+    pub all: PeriodTotals,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

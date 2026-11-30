@@ -44,7 +44,6 @@ const KEY_PERIOD: &str = "budget_period";
 /// Longest a native vault session can stay open without being renewed (matches the Kotlin key timeout).
 const VAULT_SESSION_MAX_MS: u64 = 5 * 60_000;
 /// Shown in place of a vaulted sender in lists that may not reveal it.
-const VAULT_LABEL: &str = "Vault";
 
 pub struct Core {
     store: Store,
@@ -1260,8 +1259,9 @@ impl Core {
         let cfg = self.cycle_config()?;
         let now = now_ms();
         let floor = self.reset_floor(&self.budget_period()?, now);
-        // Amounts stay in every total. While the vault is locked its rows keep only the amount and kind: no
-        // text, sender, merchant, account digits, reference or balance, and the row cannot open its thread.
+        // Amounts stay in every total. While the vault is locked its transactions are not returned one by one:
+        // they leave `transactions` and come back as one aggregate (`vault_locked`), so no text, sender,
+        // merchant, account digits, reference, balance, date or single amount of theirs is visible.
         let vaulted: std::collections::HashSet<i64> = if self.vault_session_open() {
             Default::default()
         } else {
@@ -1270,17 +1270,12 @@ impl Core {
         let mut summary = self
             .store
             .finance_summary_hiding(&cfg, now, only_active_cycle, floor, &vaulted)?;
-        for t in summary
-            .transactions
-            .iter_mut()
-            .filter(|t| vaulted.contains(&t.thread_id))
-        {
-            t.body.clear();
-            t.sender = VAULT_LABEL.into();
-            t.txn.merchant_or_vpa = None;
-            t.txn.account_last4 = None;
-            t.txn.reference_id = None;
-            t.txn.available_balance = None;
+        if !vaulted.is_empty() {
+            let (hidden, shown) = std::mem::take(&mut summary.transactions)
+                .into_iter()
+                .partition(|t| vaulted.contains(&t.thread_id));
+            summary.transactions = shown;
+            summary.vault_locked = Some(locked_vault_finance(&hidden, now, self.store.tz_offset_min));
         }
         Ok(summary)
     }
@@ -1492,4 +1487,49 @@ impl Core {
 /// `import_seed` exists only in debug builds or with `--features dev-seed`.
 pub const fn seed_allowed() -> bool {
     cfg!(debug_assertions) || cfg!(feature = "dev-seed")
+}
+
+/// The aggregate of the vaulted transactions while the vault is locked. Card payments and own-account transfers
+/// count as items but not in the amounts, like everywhere else in finance. Periods follow the local calendar
+/// (`tz_offset_min`), except the week, which is the last seven days.
+fn locked_vault_finance(
+    hidden: &[sms_types::FinanceTransactionItem],
+    now_ms: i64,
+    tz_offset_min: i32,
+) -> sms_types::LockedVaultFinance {
+    use sms_types::time::{DAY_MS, days_from_civil, local_date};
+    use sms_types::{LockedVaultFinance, PeriodTotals, TxnDirection};
+    let (year, month, day) = local_date(now_ms, tz_offset_min);
+    let local_midnight = |days: i64| days * DAY_MS - i64::from(tz_offset_min) * 60_000;
+    let starts = [
+        local_midnight(days_from_civil(year, month, day)),
+        now_ms - 7 * DAY_MS,
+        local_midnight(days_from_civil(year, month, 1)),
+        local_midnight(days_from_civil(year, 1, 1)),
+        i64::MIN,
+    ];
+    let mut out = LockedVaultFinance {
+        items: hidden.len() as i64,
+        ..Default::default()
+    };
+    for t in hidden.iter().filter(|t| t.txn.kind.is_none()) {
+        let totals: [&mut PeriodTotals; 5] = [
+            &mut out.today,
+            &mut out.week,
+            &mut out.month,
+            &mut out.year,
+            &mut out.all,
+        ];
+        for (period, start) in totals.into_iter().zip(starts) {
+            if t.timestamp_ms < start {
+                continue;
+            }
+            match t.txn.direction {
+                TxnDirection::Debit => period.debit += t.txn.amount,
+                TxnDirection::Credit => period.credit += t.txn.amount,
+                TxnDirection::Unknown => {}
+            }
+        }
+    }
+    out
 }

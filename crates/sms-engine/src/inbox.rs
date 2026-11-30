@@ -399,6 +399,7 @@ pub fn compute_finance_summary_since(
         account_balances,
         top_merchants,
         transactions,
+        vault_locked: None,
     }
 }
 
