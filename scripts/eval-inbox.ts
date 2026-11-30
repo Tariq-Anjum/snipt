@@ -1,0 +1,48 @@
+import { readFileSync } from 'node:fs';
+import { defaultEngine } from '../src/engine';
+import { INBOX_TABS, inboxTab, type InboxTab } from '../src/engine/inboxTab';
+import type { RawSms } from '../src/engine/types';
+
+export function labelledInbox() {
+  const lines = readFileSync(new URL('../fixtures/inbox-sms.tsv', import.meta.url), 'utf8')
+    .split('\n').filter(line => line && !line.startsWith('#'));
+  if (lines.length < 150 || new Set(lines).size !== lines.length) throw new Error('Invalid inbox fixture set');
+  return lines.map((line, index) => {
+    const [tab, sender, body, saved] = line.split('\t');
+    if (!INBOX_TABS.includes(tab as InboxTab) || !sender || !body) throw new Error(`Invalid row ${index + 1}`);
+    const sms: RawSms = {
+      id: index + 1, threadId: index + 1, timestampMs: 1796000000000,
+      sender, body, isKnownContact: saved === 'yes', isOutgoing: false, simSlot: 0,
+    };
+    return { tab: tab as InboxTab, sms };
+  });
+}
+
+if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file://').href) {
+  const rows = labelledInbox().map(({ sms, tab }) => {
+    const parsed = defaultEngine.analyzeMessage(sms);
+    const { senderKind, classification, transaction, otp } = parsed;
+    const predicted = inboxTab({ ...sms, senderKind, classification, financeParsed: transaction,
+      isSavedContact: sms.isKnownContact, hasOtp: otp !== null });
+    const legacy = otp ? 'OTP'
+      : classification.category === 'Personal' ? 'Personal'
+      : classification.category === 'Transactions' ? transaction ? 'Banking' : 'Transactions'
+      : classification.category === 'Priority' ? 'Transactions' : 'Promotion';
+    return { tab, predicted, legacy, sms };
+  });
+  const field = process.argv.includes('--legacy') ? 'legacy' : 'predicted';
+  const percent = (n: number, d: number) => d ? `${(100 * n / d).toFixed(1)}%` : 'n/a';
+  console.log(`${rows.length} labelled messages (${field})`);
+  console.log('Tab\tSupport\tPrecision\tRecall');
+  for (const tab of INBOX_TABS) {
+    const actual = rows.filter(row => row.tab === tab).length;
+    const predicted = rows.filter(row => row[field] === tab).length;
+    const correct = rows.filter(row => row.tab === tab && row[field] === tab).length;
+    console.log(`${tab}\t${actual}\t${percent(correct, predicted)}\t${percent(correct, actual)}`);
+  }
+  if (process.argv.includes('--misses')) {
+    for (const { sms, tab, ...row } of rows) {
+      if (row[field] !== tab) console.log(`${tab} → ${row[field]}: ${sms.body}`);
+    }
+  }
+}

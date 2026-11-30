@@ -1,3 +1,4 @@
+import type { PortfolioData } from './portfolioData';
 import type {
   BudgetLimits,
   PaymentCycleConfig,
@@ -45,7 +46,8 @@ export const CLOUD_BACKUP_PROVIDERS: readonly CloudProviderOption[] = [
 ] as const;
 
 export interface MySmsBackupPayload {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
+  portfolio?: PortfolioData;
   app: 'mySMS';
   createdAtMs: number;
   provider: CloudBackupProvider;
@@ -220,7 +222,8 @@ export async function restoreEncryptedBackup(
       new TextDecoder().decode(plainBuf)
     ) as MySmsBackupPayload;
 
-    if (!decoded || decoded.app !== 'mySMS' || !Array.isArray(decoded.messages)) {
+    if (!decoded || decoded.app !== 'mySMS' || !Array.isArray(decoded.messages) ||
+        (decoded.schemaVersion != null && decoded.schemaVersion !== 1 && decoded.schemaVersion !== 2)) {
       throw new Error('Decrypted payload is not a valid mySMS archive.');
     }
 

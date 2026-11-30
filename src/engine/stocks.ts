@@ -122,13 +122,13 @@ export function parseStockSms(
   if (!text) return null;
 
   const upperSender = sender.toUpperCase();
-  const brokerHint = /ZERODHA|KITE/i.test(text + upperSender)
+  const brokerHint = /ZERODHA|ZERDHA|ZRODHA|KITE/i.test(text + upperSender)
     ? 'Zerodha'
     : /GROWW/i.test(text + upperSender)
       ? 'Groww'
       : /UPSTOX/i.test(text + upperSender)
         ? 'Upstox'
-        : /ANGEL/i.test(text + upperSender)
+        : /ANGEL|ANGBRK|ANGONE/i.test(text + upperSender)
           ? 'Angel One'
           : /CDSL/i.test(text + upperSender)
             ? 'CDSL'
@@ -140,7 +140,7 @@ export function parseStockSms(
                   ? 'BSE Alert'
                   : 'Broker SMS';
 
-  const exchange: StockExchange = /\bBSE\b/i.test(text) ? 'BSE' : 'NSE';
+  const exchange: StockExchange = /\bBSE(?:CM)?\b/i.test(text) ? 'BSE' : 'NSE';
 
   // 1. Dividend credit SMS
   const divMatch = text.match(
@@ -172,7 +172,10 @@ export function parseStockSms(
   // 2. Equity BUY / SELL / Demat credit / debit SMS
   const isBuy = /\b(bought|buy|purchased|demat.*credited|credited\s+with\s+\d+\s+shares?)\b/i.test(text);
   const isSell = /\b(sold|sell|demat.*debited|debited\s+with\s+\d+\s+shares?)\b/i.test(text);
-  if (!isBuy && !isSell) return null;
+  const execution = /\b([A-Z][A-Z0-9&-]{1,14})\s+(BOUGHT|SOLD)\s+(\d+(?:\.\d+)?)\s*@\s*([\d,]+(?:\.\d{1,2})?)\b/i.exec(text);
+  const scrip = /\bScrip\s*:\s*([A-Z0-9&-]{2,15})\s*,\s*(Buy|Sell)[- ]Qty\s*:\s*(\d+(?:\.\d+)?)\s*,\s*Price\s*:\s*([\d,]+(?:\.\d{1,2})?)\b/i.exec(text);
+  const fill = execution ?? scrip;
+  if (!isBuy && !isSell && !fill) return null;
 
   // Match pattern: "<qty> (qty|shares|units) of <SYMBOL>" or "<SYMBOL> <qty> qty"
   const qtySymA = text.match(
@@ -184,7 +187,11 @@ export function parseStockSms(
 
   let symbol = '';
   let quantity = 0;
-  if (qtySymA) {
+  if (fill) {
+    symbol = fill[1].toUpperCase();
+    if (execution && symbol.length > 2) symbol = symbol.replace(/EQ$/, '');
+    quantity = parseNum(fill[3]);
+  } else if (qtySymA) {
     quantity = parseNum(qtySymA[1]);
     symbol = qtySymA[2].toUpperCase();
   } else if (qtySymB) {
@@ -197,7 +204,9 @@ export function parseStockSms(
   const priceMatch = text.match(
     /(?:@\s*|at\s+(?:avg\.?\s*)?(?:price\s*)?|price\s*(?:of\s*)?)(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i
   );
-  const price = priceMatch ? parseNum(priceMatch[1]) : (DEFAULT_LTP_MAP[symbol] ?? 0);
+  // An alert without an execution price cannot establish a cost basis.
+  const price = fill ? parseNum(fill[4]) : priceMatch ? parseNum(priceMatch[1]) : 0;
+  const sold = fill ? /^(?:sold|sell)$/i.test(fill[2]) : isSell && !isBuy;
   if (price <= 0) return null;
 
   return {
@@ -205,7 +214,7 @@ export function parseStockSms(
     symbol,
     companyName: KNOWN_COMPANIES[symbol] ?? symbol,
     exchange,
-    side: isSell && !isBuy ? 'SELL' : 'BUY',
+    side: sold ? 'SELL' : 'BUY',
     quantity,
     price,
     fees: 0,

@@ -421,3 +421,53 @@ pub struct FinanceSummary {
     pub top_merchants: Vec<TopMerchant>,
     pub transactions: Vec<FinanceTransactionItem>,
 }
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum InboxTab {
+    All,
+    #[serde(rename = "OTP")]
+    Otp,
+    Personal,
+    Banking,
+    Transactions,
+    Trading,
+    Loyalty,
+    Promotion,
+    Vault,
+}
+
+impl InboxTab {
+    pub const ALL: [Self; 9] = [
+        Self::All,
+        Self::Otp,
+        Self::Personal,
+        Self::Banking,
+        Self::Transactions,
+        Self::Trading,
+        Self::Loyalty,
+        Self::Promotion,
+        Self::Vault,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Otp => "OTP",
+            Self::Personal => "Personal",
+            Self::Banking => "Banking",
+            Self::Transactions => "Transactions",
+            Self::Trading => "Trading",
+            Self::Loyalty => "Loyalty",
+            Self::Promotion => "Promotion",
+            Self::Vault => "Vault",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tab| tab.as_str() == value)
+    }
+}
+
+pub mod payment_methods;
+pub mod portfolio_data;
+pub mod stocks;

@@ -1,7 +1,6 @@
 //! One-time re-analysis of stored messages after an engine rule change
 //! (migration step). Recomputes classification, transaction and reminder for
-//! every message and rewrites only rows whose result changed; OTP data and
-//! user state (read, starred, archived, blocked) are untouched.
+//! every message and rewrites only rows whose result changed; user state (read, starred, archived, blocked) are untouched.
 
 use std::collections::BTreeSet;
 
@@ -25,28 +24,46 @@ fn opt_json<T: serde::Serialize>(v: &Option<T>) -> Result<Option<String>, StoreE
 /// Returns the number of messages whose analysis changed.
 pub(crate) fn reanalyze_all(tx: &Transaction<'_>) -> Result<usize, StoreError> {
     let engine = SmsEngine::new();
-    let rows: Vec<(RawSms, Option<String>, Option<String>, String)> = {
+    let rows: Vec<(
+        RawSms,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+    )> = {
         let mut stmt = tx.prepare(&format!(
-            "SELECT {RAW_COLS}, txn_json, reminder_json, category FROM messages"
+            "SELECT {RAW_COLS}, txn_json, reminder_json, category, otp_json FROM messages"
         ))?;
         stmt.query_map([], |r| {
-            Ok((raw_from_row(r)?, r.get(14)?, r.get(15)?, r.get(16)?))
+            Ok((
+                raw_from_row(r)?,
+                r.get(14)?,
+                r.get(15)?,
+                r.get(16)?,
+                r.get(17)?,
+            ))
         })?
         .collect::<rusqlite::Result<_>>()?
     };
     let mut touched = BTreeSet::new();
     let mut changed = 0usize;
-    for (sms, old_txn, old_rem, old_cat) in rows {
+    for (sms, old_txn, old_rem, old_cat, old_otp) in rows {
+        touched.insert(sms.thread_id);
         let a = engine.analyze(&sms);
         let new_txn = opt_json(&a.transaction)?;
         let new_rem = opt_json(&a.reminder)?;
+        let new_otp = opt_json(&a.otp)?;
         let c = &a.classification;
-        if new_txn == old_txn && new_rem == old_rem && c.category.as_str() == old_cat {
+        if new_txn == old_txn
+            && new_rem == old_rem
+            && c.category.as_str() == old_cat
+            && new_otp == old_otp
+        {
             continue;
         }
         tx.prepare_cached(
             "UPDATE messages SET category = ?2, confidence = ?3, reason = ?4, scores_json = ?5,
-                txn_json = ?6, reminder_json = ?7, search_extra = ?8
+                txn_json = ?6, reminder_json = ?7, search_extra = ?8, otp_json = ?9
              WHERE id = ?1",
         )?
         .execute(params![
@@ -58,6 +75,7 @@ pub(crate) fn reanalyze_all(tx: &Transaction<'_>) -> Result<usize, StoreError> {
             new_txn,
             new_rem,
             search_extra(&a),
+            new_otp,
         ])?;
         tx.prepare_cached("DELETE FROM transactions WHERE msg_id = ?1")?
             .execute([sms.id])?;
@@ -80,7 +98,6 @@ pub(crate) fn reanalyze_all(tx: &Transaction<'_>) -> Result<usize, StoreError> {
                 categorize_merchant_expense(t.merchant_or_vpa.as_deref(), &sms.body).as_str(),
             ])?;
         }
-        touched.insert(sms.thread_id);
         changed += 1;
     }
     for t in &touched {

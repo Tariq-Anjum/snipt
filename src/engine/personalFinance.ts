@@ -41,6 +41,8 @@ export interface ManualTransaction {
   category: ManualCategoryId;
   note: string;
   timestampMs: number;
+  dateIso?: string;
+  paymentMethod?: string;
 }
 
 export interface TransactionOverride {

@@ -2,6 +2,7 @@ import { call } from './core';
 import type {
   InboxCounts,
   InboxFilter,
+  InboxTab,
   SimFilter,
   ThreadCursor,
   ThreadPage,
@@ -14,18 +15,20 @@ export function threadsPage(
   filter: InboxFilter,
   sim: SimFilter,
   after: ThreadCursor | null,
-  limit = 50
+  limit = 50,
+  tab?: InboxTab
 ): Promise<ThreadPage> {
-  return call('threads_page', { filter, sim: simArg(sim), after, limit });
+  return call('threads_page', { filter, sim: simArg(sim), after, limit, tab });
 }
 
 export function searchThreads(
   filter: InboxFilter,
   sim: SimFilter,
   query: string,
-  limit = 100
+  limit = 100,
+  tab?: InboxTab
 ): Promise<ThreadRow[]> {
-  return call('search', { filter, sim: simArg(sim), query, limit });
+  return call('search', { filter, sim: simArg(sim), query, limit, tab });
 }
 
 export function getThread(threadId: number): Promise<ThreadRow | null> {

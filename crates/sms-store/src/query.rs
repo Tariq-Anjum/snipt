@@ -25,7 +25,8 @@ pub struct MessageCursor {
 pub(crate) const RAW_COLS: &str =
     "id, thread_id, sender, contact_name, body, ts_ms, is_known_contact,
     is_outgoing, sim_slot, is_read, is_starred, protocol, rcs_status, rcs_card_json";
-const PARSED_COLS: &str = "category, confidence, scores_json, reason, sender_kind_json, otp_json,
+pub(crate) const PARSED_COLS: &str =
+    "category, confidence, scores_json, reason, sender_kind_json, otp_json,
     txn_json, reminder_json";
 
 fn de_enum<T: serde::de::DeserializeOwned>(s: Option<String>) -> Option<T> {
@@ -60,7 +61,7 @@ pub(crate) fn raw_from_row(r: &Row<'_>) -> rusqlite::Result<RawSms> {
     })
 }
 
-fn parsed_from_row(r: &Row<'_>) -> rusqlite::Result<ParsedSms> {
+pub(crate) fn parsed_from_row(r: &Row<'_>) -> rusqlite::Result<ParsedSms> {
     let sms = raw_from_row(r)?;
     let classification = classification_from(
         &r.get::<_, String>(14)?,

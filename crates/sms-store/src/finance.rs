@@ -94,6 +94,7 @@ struct Row {
     ts: i64,
     sim_slot: u8,
     body: String,
+    sender: String,
     txn: ExtractedTransaction,
 }
 
@@ -117,7 +118,7 @@ impl Store {
         since_ms: Option<i64>,
     ) -> Result<FinanceSummary> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT t.thread_id, t.display_name, t.is_blocked, m.id, m.ts_ms, m.sim_slot, m.body, m.txn_json
+            "SELECT t.thread_id, t.display_name, t.is_blocked, m.id, m.ts_ms, m.sim_slot, m.body, m.txn_json, m.sender
              FROM transactions x
              JOIN messages m ON m.id = x.msg_id
              JOIN threads t ON t.thread_id = m.thread_id
@@ -135,18 +136,20 @@ impl Store {
                     r.get(5)?,
                     r.get(6)?,
                     txn_json,
+                    r.get(8)?,
                 ))
             })?
             .map(|row| {
-                let (thread_id, display_name, is_blocked, sms_id, ts, sim_slot, body, txn_json): (
-                    i64,
-                    String,
-                    bool,
-                    i64,
-                    i64,
-                    u8,
-                    String,
-                    String,
+                let (
+                    thread_id,
+                    display_name,
+                    is_blocked,
+                    sms_id,
+                    ts,
+                    sim_slot,
+                    body,
+                    txn_json,
+                    sender,
                 ) = row?;
                 Ok(Row {
                     thread_id,
@@ -156,6 +159,7 @@ impl Store {
                     ts,
                     sim_slot,
                     body,
+                    sender,
                     txn: serde_json::from_str(&txn_json)?,
                 })
             })
@@ -184,6 +188,7 @@ impl Store {
                     timestamp_ms: r.ts,
                     sim_slot: r.sim_slot,
                     body: &r.body,
+                    sender: &r.sender,
                     txn: &r.txn,
                 });
         }

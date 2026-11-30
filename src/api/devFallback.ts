@@ -1,8 +1,11 @@
+import { paymentMethods } from '../engine/paymentMethods';
+import { devPortfolio, restoreDevPortfolio, setDevPaymentOverride, updateDevPortfolio } from './devPortfolio';
+import { computeStockPortfolio } from '../engine/stocks';
 // DEV-ONLY adapter: implements the Tauri command surface in memory on top of the
 // TypeScript engine so the UI can be checked in a plain browser (`npm run dev`).
 // It is imported dynamically behind `import.meta.env.DEV` and is absent from
 // production bundles.
-import { defaultEngine } from '../engine';
+import { defaultEngine, INBOX_TABS, type InboxTab } from '../engine';
 import {
   computeBudgetStats,
   DEFAULT_BUDGET_LIMITS,
@@ -20,6 +23,7 @@ import {
   collectReminders,
   computeFinanceSummary,
   filterThreads,
+  latestInboxTab,
   ingestIncomingSms,
   purgeExpiredOtpMessages,
   type StoreState,
@@ -118,6 +122,7 @@ function toRow(t: ThreadSummary): ThreadRow {
     messageCount: t.messages.length,
     preview: preview(t.latestMessage),
     previewIsOutgoing: t.latestMessage.sms.isOutgoing,
+    inboxTab: latestInboxTab(t),
     latestHasOtp: t.latestMessage.otp !== null,
     latestTransaction: t.latestMessage.transaction,
     latestReminder: t.latestMessage.reminder,
@@ -129,11 +134,27 @@ function rowFor(threadId: number): ThreadRow | null {
   return t ? toRow(t) : null;
 }
 
-function counts(): InboxCounts {
-  const ts = threads();
+function counts(slot: 'all' | 0 | 1): InboxCounts {
+  const ts = threads().filter(t => slot === 'all' || slot === t.simSlot);
   const live = ts.filter((t) => !t.isArchived);
   const cat = (c: string) => live.filter((t) => t.classification.category === c).length;
+  const tabs = Object.fromEntries(INBOX_TABS.map(tab => [tab, 0])) as Record<InboxTab, number>;
+  let latestOtpTs: number | null = null;
+  for (const thread of threads()) {
+    if (thread.isBlocked || thread.isArchived) continue;
+    if (slot === 'all' || slot === thread.simSlot) {
+      tabs.All += 1;
+      tabs[latestInboxTab(thread)] += 1;
+    }
+    for (const p of thread.messages) {
+      if (p.otp && (slot === 'all' || slot === p.sms.simSlot)) {
+        latestOtpTs = Math.max(latestOtpTs ?? p.sms.timestampMs, p.sms.timestampMs);
+      }
+    }
+  }
   return {
+    tabs,
+    latestOtpTs,
     totalMessages: state.messages.length,
     unread: live
       .filter((t) => t.classification.category !== 'Spam')
@@ -165,7 +186,7 @@ const sim = (v: unknown): 'all' | 0 | 1 => (v === 0 || v === 1 ? v : 'all');
 export async function dispatch(cmd: string, a: Args): Promise<unknown> {
   switch (cmd) {
     case 'threads_page': {
-      const list = ordered(filterThreads(threads(), a.filter as InboxFilter, sim(a.sim), ''));
+      const list = ordered(filterThreads(threads(), a.tab ? { tab: a.tab } : a.filter as InboxFilter, sim(a.sim), ''));
       const after = a.after as ThreadCursor | null;
       const start = after
         ? list.findIndex(
@@ -210,7 +231,7 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
       };
     }
     case 'search':
-      return ordered(filterThreads(threads(), a.filter, sim(a.sim), a.query))
+      return ordered(filterThreads(threads(), a.tab ? { tab: a.tab } : a.filter, sim(a.sim), a.query))
         .slice(0, a.limit ?? 100)
         .map(toRow);
     case 'mark_read':
@@ -287,13 +308,29 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
     case 'get_thread':
       return rowFor(a.threadId);
     case 'inbox_counts':
-      return counts();
+      return counts(sim(a.sim));
     case 'reminders':
       return collectReminders(threads(), state.completedReminderSmsIds);
     case 'set_reminder_done': {
       const rest = state.completedReminderSmsIds.filter((id) => id !== a.smsId);
       state = { ...state, completedReminderSmsIds: a.done ? [...rest, a.smsId] : rest };
       return null;
+    }
+    case 'payment_methods':
+      return paymentMethods(threads().filter(t => !t.isBlocked).flatMap(t => t.messages),
+        devPortfolio([]).paymentMethodOverrides);
+    case 'set_payment_method_override':
+      setDevPaymentOverride(a.id, a.value);
+      return null;
+    case 'portfolio_data':
+      return devPortfolio(state.messages);
+    case 'update_portfolio_data':
+      updateDevPortfolio(a.change);
+      return null;
+    case 'stock_portfolio': {
+      const { stockTrades, stockLtp } = devPortfolio(state.messages);
+      return computeStockPortfolio(stockTrades,
+        Object.fromEntries(Object.entries(stockLtp).map(([symbol, quote]) => [symbol, quote.price])));
     }
     case 'get_settings':
       return { cycleConfig: cycle, budgetLimits: limits, budgetPeriod: period };
@@ -420,7 +457,8 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
       const now = Date.now();
       const { envelope, serialized } = await createEncryptedBackup(
         {
-          schemaVersion: 1,
+          schemaVersion: 2,
+          portfolio: devPortfolio(state.messages),
           app: 'mySMS',
           createdAtMs: now,
           provider: 'device_picker',
@@ -443,6 +481,7 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
     }
     case 'backup_restore': {
       const p = await restoreEncryptedBackup(a.content, a.passphrase);
+      if (p.portfolio) restoreDevPortfolio(p.portfolio);
       state = {
         messages: p.messages,
         archivedThreadIds: p.archivedThreadIds ?? [],

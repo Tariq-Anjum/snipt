@@ -10,7 +10,12 @@ js_regex!(
 );
 js_regex!(
     otp_before_kw,
-    r"\b([0-9]{4,8})\b\s+(?:is|as)\s+(?:your|the)\s+(?:[a-z0-9]+\s+){0,4}(?:otp|one[- ]?time|verification|security|login|secret|passcode|code)\b",
+    r"\b([0-9]{4,8})\b\s+(?:is|as)\s+(?:(?:your|the)\s+)?(?:[a-z0-9]+\s+){0,4}(?:otp|one[- ]?time|verification|security|login|secret|passcode|code)\b",
+    i
+);
+js_regex!(
+    otp_for_action,
+    r"\botp\s+for\b.{1,80}?\bis\s+([0-9]{4,8})\b",
     i
 );
 js_regex!(otp_prefixed, r"\bG-([0-9]{6})\b", i);
@@ -38,7 +43,12 @@ fn utf16_prefix(body: &str, end: usize) -> &str {
 }
 
 pub fn extract_otp(body: &str, sender_kind: &SenderKind) -> Option<ExtractedOtp> {
-    let regexes = [otp_prefixed(), otp_before_kw(), otp_after_kw()];
+    let regexes = [
+        otp_prefixed(),
+        otp_before_kw(),
+        otp_for_action(),
+        otp_after_kw(),
+    ];
     let mut lower: Option<String> = None;
 
     for re in regexes {

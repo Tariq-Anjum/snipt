@@ -29,12 +29,13 @@ use crate::picker;
 pub async fn threads_page(
     state: State<'_, AppState>,
     filter: String,
+    tab: Option<sms_types::InboxTab>,
     sim: Option<u8>,
     after: Option<ThreadCursor>,
     limit: Option<usize>,
 ) -> CmdResult<ThreadPage> {
     state
-        .run(move |c| c.threads_page(&filter, sim, after, limit))
+        .run(move |c| c.threads_page_with_tab(&filter, tab, sim, after, limit))
         .await
 }
 
@@ -54,12 +55,13 @@ pub async fn messages_page(
 pub async fn search(
     state: State<'_, AppState>,
     filter: String,
+    tab: Option<sms_types::InboxTab>,
     sim: Option<u8>,
     query: String,
     limit: Option<usize>,
 ) -> CmdResult<Vec<ThreadRow>> {
     state
-        .run(move |c| c.search(&filter, sim, &query, limit))
+        .run(move |c| c.search_with_tab(&filter, tab, sim, &query, limit))
         .await
 }
 
@@ -323,6 +325,46 @@ pub async fn queue_outgoing<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn portfolio_data(
+    state: State<'_, AppState>,
+) -> CmdResult<sms_types::portfolio_data::PortfolioData> {
+    state.run(|c| c.portfolio_data()).await
+}
+
+#[tauri::command]
+pub async fn update_portfolio_data(
+    state: State<'_, AppState>,
+    change: sms_types::portfolio_data::PortfolioChange,
+) -> CmdResult<()> {
+    state.run(move |c| c.update_portfolio_data(&change)).await
+}
+
+#[tauri::command]
+pub async fn stock_portfolio(
+    state: State<'_, AppState>,
+) -> CmdResult<sms_engine::stocks::PortfolioSummary> {
+    state.run(|c| c.stock_portfolio()).await
+}
+
+#[tauri::command]
+pub async fn payment_methods(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<sms_types::payment_methods::PaymentMethodDetails>> {
+    state.run(|c| c.payment_methods()).await
+}
+
+#[tauri::command]
+pub async fn set_payment_method_override(
+    state: State<'_, AppState>,
+    id: String,
+    value: Option<sms_types::payment_methods::PaymentMethodOverride>,
+) -> CmdResult<()> {
+    state
+        .run(move |c| c.set_payment_method_override(&id, value))
+        .await
+}
+
+#[tauri::command]
 pub async fn finance_summary(
     state: State<'_, AppState>,
     only_active_cycle: bool,
@@ -560,6 +602,11 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         get_settings,
         queue_outgoing,
         finance_summary,
+        payment_methods,
+        set_payment_method_override,
+        portfolio_data,
+        update_portfolio_data,
+        stock_portfolio,
         budget_stats,
         set_cycle,
         set_budget,
@@ -598,6 +645,11 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         get_settings,
         queue_outgoing,
         finance_summary,
+        payment_methods,
+        set_payment_method_override,
+        portfolio_data,
+        update_portfolio_data,
+        stock_portfolio,
         budget_stats,
         set_cycle,
         set_budget,

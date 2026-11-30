@@ -4,14 +4,16 @@ const OTP_AFTER_KW =
   /\b(?:otp|one[- ]?time[- ]?(?:password|passcode|pin|code)|verification[- ]?code|security[- ]?code|auth(?:entication)?[- ]?code|login[- ]?code|passcode|mpin)\b[^0-9]{0,24}\b([0-9]{4,8})\b/i;
 
 const OTP_BEFORE_KW =
-  /\b([0-9]{4,8})\b\s+(?:is|as)\s+(?:your|the)\s+(?:[a-z0-9]+\s+){0,4}(?:otp|one[- ]?time|verification|security|login|secret|passcode|code)\b/i;
+  /\b([0-9]{4,8})\b\s+(?:is|as)\s+(?:(?:your|the)\s+)?(?:[a-z0-9]+\s+){0,4}(?:otp|one[- ]?time|verification|security|login|secret|passcode|code)\b/i;
+
+const OTP_FOR_ACTION = /\botp\s+for\b.{1,80}?\bis\s+([0-9]{4,8})\b/i;
 
 const OTP_PREFIXED = /\bG-([0-9]{6})\b/i;
 
 const FALSE_POSITIVE_PREFIX = /(?:rs\.?|inr|₹|a\/c|acct|xx+|ending)\s*$/i;
 
 export function extractOtp(body: string, senderKind: SenderKind): ExtractedOtp | null {
-  const regexes = [OTP_PREFIXED, OTP_BEFORE_KW, OTP_AFTER_KW];
+  const regexes = [OTP_PREFIXED, OTP_BEFORE_KW, OTP_FOR_ACTION, OTP_AFTER_KW];
 
   for (const re of regexes) {
     const match = re.exec(body);

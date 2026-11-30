@@ -6,15 +6,19 @@
 
 pub mod jsre;
 
+pub mod accounts;
 pub mod budget;
 pub mod cleanup;
 pub mod dlt;
 pub mod engine;
 pub mod finance;
 pub mod inbox;
+pub mod inbox_tab;
 pub mod ml;
 pub mod otp;
+pub mod payment_methods;
 pub mod reminder;
+pub mod stocks;
 pub mod thread;
 pub mod translate;
 mod translate_tables;

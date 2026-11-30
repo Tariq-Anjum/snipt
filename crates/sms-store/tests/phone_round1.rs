@@ -46,6 +46,13 @@ fn v5_reanalyses_rows_stored_by_older_rules() {
             r#"UPDATE messages SET txn_json = '{"amount":95221.0,"currency":"INR","direction":"Debit","paymentMethod":"Credit Card","accountLast4":"1111","merchantOrVpa":null,"referenceId":null,"availableBalance":null,"isUpi":false}' WHERE id = 1;
                UPDATE transactions SET amount = 95221.0 WHERE msg_id = 1;
                ALTER TABLE mms_parts DROP COLUMN display_ok;
+               DROP INDEX idx_threads_inbox_tab;
+               ALTER TABLE threads DROP COLUMN inbox_tab;
+               DROP TABLE stock_trades;
+               DROP TABLE stock_ltp;
+               DROP TABLE manual_transactions;
+               DROP TABLE txn_overrides;
+               DROP TABLE savings_goals;
                PRAGMA user_version = 6;"#,
         )
         .unwrap();

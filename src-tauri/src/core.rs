@@ -322,6 +322,13 @@ pub fn platform_capabilities() -> Capabilities {
     }
 }
 
+fn inbox_filter(filter: &str, tab: Option<sms_types::InboxTab>) -> CmdResult<InboxFilter> {
+    match tab {
+        Some(tab) => Ok(InboxFilter::Tab(tab)),
+        None => parse_filter(filter),
+    }
+}
+
 fn parse_filter(s: &str) -> CmdResult<InboxFilter> {
     InboxFilter::parse(s).ok_or_else(|| CmdError::invalid("unknown filter"))
 }
@@ -547,10 +554,21 @@ impl Core {
         after: Option<ThreadCursor>,
         limit: Option<usize>,
     ) -> CmdResult<ThreadPage> {
+        self.threads_page_with_tab(filter, None, sim, after, limit)
+    }
+
+    pub fn threads_page_with_tab(
+        &self,
+        filter: &str,
+        tab: Option<sms_types::InboxTab>,
+        sim: Option<u8>,
+        after: Option<ThreadCursor>,
+        limit: Option<usize>,
+    ) -> CmdResult<ThreadPage> {
         check_sim(sim)?;
         Ok(self
             .store
-            .threads_page(parse_filter(filter)?, sim, after, page_limit(limit))?)
+            .threads_page(inbox_filter(filter, tab)?, sim, after, page_limit(limit))?)
     }
 
     pub fn messages_page(
@@ -613,13 +631,24 @@ impl Core {
         query: &str,
         limit: Option<usize>,
     ) -> CmdResult<Vec<ThreadRow>> {
+        self.search_with_tab(filter, None, sim, query, limit)
+    }
+
+    pub fn search_with_tab(
+        &self,
+        filter: &str,
+        tab: Option<sms_types::InboxTab>,
+        sim: Option<u8>,
+        query: &str,
+        limit: Option<usize>,
+    ) -> CmdResult<Vec<ThreadRow>> {
         check_sim(sim)?;
         if query.chars().count() > MAX_QUERY_CHARS {
             return Err(CmdError::invalid("query too long"));
         }
         Ok(self
             .store
-            .search(parse_filter(filter)?, sim, query, page_limit(limit))?)
+            .search(inbox_filter(filter, tab)?, sim, query, page_limit(limit))?)
     }
 
     pub fn mark_read(&mut self, sms_id: i64) -> CmdResult<bool> {
@@ -949,6 +978,44 @@ impl Core {
 
     // ---- finance -------------------------------------------------------
 
+    pub fn portfolio_data(&self) -> CmdResult<sms_types::portfolio_data::PortfolioData> {
+        Ok(self.store.portfolio_data()?)
+    }
+
+    pub fn update_portfolio_data(
+        &mut self,
+        change: &sms_types::portfolio_data::PortfolioChange,
+    ) -> CmdResult<()> {
+        Ok(self.store.update_portfolio_data(change, now_ms())?)
+    }
+
+    pub fn stock_portfolio(&self) -> CmdResult<sms_engine::stocks::PortfolioSummary> {
+        let data = self.store.portfolio_data()?;
+        let prices = data
+            .stock_ltp
+            .into_iter()
+            .map(|(symbol, ltp)| (symbol, ltp.price))
+            .collect();
+        Ok(sms_engine::stocks::compute_stock_portfolio(
+            &data.stock_trades,
+            &prices,
+        ))
+    }
+
+    pub fn payment_methods(
+        &self,
+    ) -> CmdResult<Vec<sms_types::payment_methods::PaymentMethodDetails>> {
+        Ok(self.store.payment_methods()?)
+    }
+
+    pub fn set_payment_method_override(
+        &mut self,
+        id: &str,
+        value: Option<sms_types::payment_methods::PaymentMethodOverride>,
+    ) -> CmdResult<()> {
+        Ok(self.store.set_payment_method_override(id, value)?)
+    }
+
     pub fn finance_summary(&self, only_active_cycle: bool) -> CmdResult<FinanceSummary> {
         let cfg = self.cycle_config()?;
         let now = now_ms();
@@ -1048,6 +1115,9 @@ impl Core {
     pub fn backup_create(&self, passphrase: &str) -> CmdResult<BackupFile> {
         let now = now_ms();
         let conn = self.store.connection();
+        let snapshot = conn
+            .unchecked_transaction()
+            .map_err(sms_store::StoreError::from)?;
         let ids = |sql: &str| -> CmdResult<Vec<i64>> {
             let mut st = conn.prepare(sql).map_err(sms_store::StoreError::from)?;
             let v = st
@@ -1058,7 +1128,7 @@ impl Core {
             Ok(v)
         };
         let payload = sms_crypto::MySmsBackupPayload {
-            schema_version: 1,
+            schema_version: 2,
             app: "mySMS".into(),
             created_at_ms: now,
             provider: sms_crypto::CloudBackupProvider::default(),
@@ -1070,7 +1140,9 @@ impl Core {
             budget_limits: self.budget_limits()?,
             scan_schedule_day: String::new(),
             auto_translate_to_english: false,
+            portfolio: Some(self.store.portfolio_data()?),
         };
+        snapshot.commit().map_err(sms_store::StoreError::from)?;
         let message_count = payload.messages.len();
         let (_, content) = sms_crypto::create_encrypted_backup(
             &payload,
@@ -1101,13 +1173,16 @@ impl Core {
         }
         // One atomic merge: validated first, id collisions remapped, nothing
         // written if anything is invalid.
-        let o = self.store.restore_merge(&sms_store::RestoreInput {
-            messages: &p.messages,
-            archived_thread_ids: &p.archived_thread_ids,
-            blocked_senders: &p.blocked_senders,
-            completed_reminder_ids: &p.completed_reminder_sms_ids,
-            settings: &settings,
-        })?;
+        let o = self.store.restore_merge_with_portfolio(
+            &sms_store::RestoreInput {
+                messages: &p.messages,
+                archived_thread_ids: &p.archived_thread_ids,
+                blocked_senders: &p.blocked_senders,
+                completed_reminder_ids: &p.completed_reminder_sms_ids,
+                settings: &settings,
+            },
+            p.portfolio.as_ref(),
+        )?;
         Ok(RestoreReport {
             ingest: o.ingest,
             archived_threads: o.archived_threads,

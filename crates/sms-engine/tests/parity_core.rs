@@ -233,3 +233,49 @@ fn assert_thread_row(t: &ThreadSummary, w: &Value, ctx: &str) {
         "{ctx}"
     );
 }
+
+#[test]
+fn labelled_inbox_tabs_match_typescript() {
+    use sms_engine::inbox_tab::{InboxTabInput, inbox_tab};
+    let engine = SmsEngine::new();
+    for row in load("inbox_tabs.json").as_array().unwrap() {
+        let sms: RawSms = serde_json::from_value(row["sms"].clone()).unwrap();
+        let a = engine.analyze(&sms);
+        let tab = inbox_tab(InboxTabInput {
+            sender: &sms.sender,
+            sender_kind: &a.sender_kind,
+            body: &sms.body,
+            classification: &a.classification,
+            finance_parsed: a.transaction.as_ref(),
+            is_saved_contact: sms.is_known_contact,
+            has_otp: a.otp.is_some(),
+        });
+        assert_eq!(tab.as_str(), row["tab"].as_str().unwrap(), "{}", sms.body);
+        let mut expected = row["analysis"].clone();
+        expected["reminder"] = serde_json::to_value(&a.reminder).unwrap();
+        assert_json_close(&a, &expected, &sms.body);
+    }
+}
+
+#[test]
+fn stock_parser_and_fifo_match_typescript() {
+    use sms_engine::stocks::{compute_stock_portfolio, parse_stock_sms};
+    let fixture = load("stocks.json");
+    let trades =
+        serde_json::from_value::<Vec<stocks::StockTrade>>(fixture["trades"].clone()).unwrap();
+    let prices = serde_json::from_value(fixture["prices"].clone()).unwrap();
+    assert_json_close(
+        &compute_stock_portfolio(&trades, &prices),
+        &fixture["portfolio"],
+        "portfolio",
+    );
+    let now = fixture["nowMs"].as_i64().unwrap();
+    for row in fixture["smsCases"].as_array().unwrap() {
+        let body = row["body"].as_str().unwrap();
+        assert_json_close(
+            &parse_stock_sms(body, "AX-ANGBRK-T", now, row["id"].as_i64()),
+            &row["expected"],
+            body,
+        );
+    }
+}

@@ -71,6 +71,8 @@ pub struct MySmsBackupPayload {
     pub scan_schedule_day: String,
     #[serde(default)]
     pub auto_translate_to_english: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portfolio: Option<sms_types::portfolio_data::PortfolioData>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -211,7 +213,8 @@ pub fn restore_encrypted_backup(
     let payload: MySmsBackupPayload =
         serde_json::from_value(decoded).map_err(|_| BackupError::NotAnArchive)?;
     // Restore boundary: reject timestamps a JS Date cannot represent.
-    if !is_valid_timestamp_ms(payload.created_at_ms)
+    if !matches!(payload.schema_version, 1 | 2)
+        || !is_valid_timestamp_ms(payload.created_at_ms)
         || !payload
             .messages
             .iter()

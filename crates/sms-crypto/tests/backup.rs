@@ -32,6 +32,7 @@ fn payload(now: i64) -> MySmsBackupPayload {
         },
         scan_schedule_day: "Every Sunday · 9:00 AM".into(),
         auto_translate_to_english: true,
+        portfolio: None,
     }
 }
 

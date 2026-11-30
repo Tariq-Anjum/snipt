@@ -166,7 +166,7 @@ pub(crate) fn repair_for_v4(tx: &Transaction<'_>, kind: IdKind) -> Result<usize>
                 ] {
                     tx.execute(sql, rusqlite::params![old, new])?;
                 }
-                crate::threads::recompute_thread(tx, new)?;
+                // v9 rebuilds every thread after renumbering.
             }
         }
     }

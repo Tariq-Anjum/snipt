@@ -16,20 +16,25 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql(schema::SCHEMA_V2),
     Step::Sql(schema::SCHEMA_V3),
     Step::SqlThen(schema::SCHEMA_V4, schema::repair_v4),
-    // v5: finance rules fixed (balance/limit amounts, due notices, biller
-    // receipts, card-on-UPI, merchants); re-analyse stored messages once.
-    Step::SqlThen("SELECT 1;", repair_v5),
-    // v6: own-account transfers (InfoBIL*INFT*) are not spending; re-analyse.
-    Step::SqlThen("SELECT 1;", repair_v5),
-    // v7: MMS identity/in-flight/display eligibility (R5 #5-#7) and the
-    // service-notice classification rules: re-analyse once more.
-    Step::SqlThen(schema::SCHEMA_V7, repair_v5),
-    // v8: loyalty currencies (Power Cash, SuperCoins, ...) are not money.
-    Step::SqlThen("SELECT 1;", repair_v5),
+    // v5–v8 were successive parser repairs. v9 supersedes them in the same transaction.
+    Step::Sql("SELECT 1;"),
+    Step::Sql("SELECT 1;"),
+    Step::Sql(schema::SCHEMA_V7),
+    Step::Sql("SELECT 1;"),
+    Step::SqlThen(
+        "ALTER TABLE threads ADD COLUMN inbox_tab TEXT NOT NULL DEFAULT 'Promotion';
+         CREATE INDEX idx_threads_inbox_tab ON threads(inbox_tab, sim_slot, latest_ts DESC);",
+        repair_v9,
+    ),
+    Step::SqlThen(schema::SCHEMA_V10, repair_v10),
 ];
 
-fn repair_v5(tx: &Transaction<'_>) -> Result<(), StoreError> {
+fn repair_v9(tx: &Transaction<'_>) -> Result<(), StoreError> {
     crate::reanalyze::reanalyze_all(tx).map(|_| ())
+}
+
+fn repair_v10(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    crate::portfolio::backfill_stocks(tx)
 }
 
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;

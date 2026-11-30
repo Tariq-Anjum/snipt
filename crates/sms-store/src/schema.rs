@@ -245,3 +245,55 @@ CREATE UNIQUE INDEX idx_mms_pending_identity
 ALTER TABLE mms_parts ADD COLUMN display_ok INTEGER NOT NULL DEFAULT 0;
 UPDATE mms_parts SET display_ok = 1 WHERE thumb IS NOT NULL;
 "#;
+
+pub const SCHEMA_V10: &str = r#"
+CREATE TABLE stock_trades (
+    id TEXT PRIMARY KEY NOT NULL,
+    symbol TEXT NOT NULL,
+    company_name TEXT,
+    exchange TEXT NOT NULL,
+    side TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    price_per_share REAL NOT NULL,
+    gross_value REAL GENERATED ALWAYS AS (CASE side WHEN 'DIVIDEND' THEN price_per_share ELSE quantity * price_per_share END) VIRTUAL,
+    charges REAL NOT NULL,
+    broker TEXT,
+    timestamp_ms INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    source_sms_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+    raw_sms TEXT,
+    note TEXT
+);
+CREATE INDEX stock_trades_sms ON stock_trades(source_sms_id);
+CREATE TABLE stock_ltp (
+    symbol TEXT PRIMARY KEY NOT NULL,
+    price REAL NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE TABLE manual_transactions (
+    id TEXT PRIMARY KEY NOT NULL,
+    direction TEXT NOT NULL,
+    amount REAL NOT NULL,
+    category TEXT NOT NULL,
+    note TEXT NOT NULL,
+    date_iso TEXT,
+    timestamp_ms INTEGER NOT NULL,
+    payment_method TEXT
+);
+CREATE TABLE txn_overrides (
+    id TEXT PRIMARY KEY NOT NULL,
+    category TEXT,
+    subcategory TEXT,
+    note TEXT,
+    flagged INTEGER
+);
+CREATE TABLE savings_goals (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    nickname TEXT NOT NULL,
+    target_amount REAL NOT NULL,
+    saved_amount REAL NOT NULL,
+    start_date TEXT NOT NULL,
+    target_date TEXT NOT NULL
+);
+"#;

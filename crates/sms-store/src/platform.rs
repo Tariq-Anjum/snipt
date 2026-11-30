@@ -77,7 +77,7 @@ pub struct FilterCounts {
     pub archived: i64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxCounts {
     /// Every stored message (all threads, archived and spam included).
@@ -86,6 +86,8 @@ pub struct InboxCounts {
     /// prototype's inbox badge).
     pub unread: i64,
     pub filters: FilterCounts,
+    pub tabs: std::collections::BTreeMap<sms_types::InboxTab, i64>,
+    pub latest_otp_ts: Option<i64>,
     pub capacity: i64,
 }
 
@@ -277,7 +279,7 @@ impl Store {
         let (filters, unread) =
             self.conn
                 .prepare_cached(&sql)?
-                .query_row(rusqlite::params_from_iter(args), |r| {
+                .query_row(rusqlite::params_from_iter(&args), |r| {
                     Ok((
                         FilterCounts {
                             all: r.get(0)?,
@@ -293,10 +295,13 @@ impl Store {
                         r.get(9)?,
                     ))
                 })?;
+        let (tabs, latest_otp_ts) = self.inbox_tab_counts(sim)?;
         Ok(InboxCounts {
             total_messages: self.message_count()?,
             unread,
             filters,
+            tabs,
+            latest_otp_ts,
             capacity: HISTORY_CAPACITY,
         })
     }
@@ -872,4 +877,43 @@ pub struct Reconciled {
     pub marked_read: usize,
     /// Provider inbox ids to replay (ingest with their provider id).
     pub missing: Vec<i64>,
+}
+
+impl Store {
+    fn inbox_tab_counts(
+        &self,
+        sim: Option<u8>,
+    ) -> Result<(
+        std::collections::BTreeMap<sms_types::InboxTab, i64>,
+        Option<i64>,
+    )> {
+        use sms_types::InboxTab;
+        let mut tabs = InboxTab::ALL
+            .into_iter()
+            .map(|tab| (tab, 0))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT inbox_tab, COUNT(*) FROM threads
+             WHERE is_archived = 0 AND is_blocked = 0 AND (?1 IS NULL OR sim_slot = ?1)
+             GROUP BY inbox_tab",
+        )?;
+        let groups = stmt.query_map([sim], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for group in groups {
+            let (label, count) = group?;
+            let tab = InboxTab::parse(&label).ok_or(StoreError::Invalid("inbox tab"))?;
+            tabs.insert(tab, count);
+        }
+        tabs.insert(InboxTab::All, tabs.values().sum());
+        let latest_otp_ts = self
+            .conn
+            .prepare_cached(
+                "SELECT MAX(m.ts_ms) FROM messages m JOIN threads t USING(thread_id)
+             WHERE t.is_archived = 0 AND t.is_blocked = 0 AND m.otp_json IS NOT NULL
+               AND (?1 IS NULL OR m.sim_slot = ?1)",
+            )?
+            .query_row([sim], |row| row.get(0))?;
+        Ok((tabs, latest_otp_ts))
+    }
 }

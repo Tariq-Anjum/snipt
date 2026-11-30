@@ -8,10 +8,11 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use sms_types::{
     AccountBalance, Category, ExtractedOtp, ExtractedReminder, ExtractedTransaction,
-    FinanceSummary, FinanceTransactionItem, PaymentCycleConfig, PaymentMethod, RawSms,
+    FinanceSummary, FinanceTransactionItem, InboxTab, PaymentCycleConfig, PaymentMethod, RawSms,
     ThreadSummary, TopMerchant, TxnDirection, js,
 };
 
+use crate::accounts::{account_bank, canonical_account_digits};
 use crate::budget::{categorize_merchant_expense, is_timestamp_in_method_cycle};
 use crate::engine::SmsEngine;
 
@@ -22,6 +23,7 @@ pub enum InboxFilter {
     Rcs,
     Starred,
     Archived,
+    Tab(InboxTab),
 }
 
 impl InboxFilter {
@@ -63,6 +65,7 @@ pub fn thread_passes_filter(
         InboxFilter::Rcs => is_rcs,
         InboxFilter::All => category != Category::Spam,
         InboxFilter::Category(c) => category == c,
+        InboxFilter::Tab(_) => true,
     };
     folder_ok && sim.is_none_or(|s| s == sim_slot)
 }
@@ -87,6 +90,26 @@ pub fn filter_threads<'a>(
                 sim,
             ) {
                 return false;
+            }
+            if let InboxFilter::Tab(tab) = filter {
+                use crate::inbox_tab::{InboxTabInput, inbox_tab};
+                let p = &t.latest_message;
+                if t.is_blocked
+                    || tab == InboxTab::Vault
+                    || (tab != InboxTab::All
+                        && tab
+                            != inbox_tab(InboxTabInput {
+                                sender: &p.sms.sender,
+                                sender_kind: &p.sender_kind,
+                                body: &p.sms.body,
+                                classification: &p.classification,
+                                finance_parsed: p.transaction.as_ref(),
+                                is_saved_contact: p.sms.is_known_contact,
+                                has_otp: p.otp.is_some(),
+                            }))
+                {
+                    return false;
+                }
             }
             if tokens.is_empty() {
                 return true;
@@ -131,6 +154,7 @@ pub struct FinanceMessage<'a> {
     pub timestamp_ms: i64,
     pub sim_slot: u8,
     pub body: &'a str,
+    pub sender: &'a str,
     pub txn: &'a ExtractedTransaction,
 }
 
@@ -165,6 +189,7 @@ pub fn compute_finance_summary(
                         timestamp_ms: m.sms.timestamp_ms,
                         sim_slot: m.sms.sim_slot,
                         body: &m.sms.body,
+                        sender: &m.sms.sender,
                         txn,
                     })
                 })
@@ -199,6 +224,22 @@ pub fn compute_finance_summary_from(
     )
 }
 
+fn known_account_digits(threads: &[FinanceThread<'_>]) -> HashMap<(String, bool), HashSet<String>> {
+    let mut known = HashMap::<_, HashSet<_>>::new();
+    for thread in threads.iter().filter(|t| !t.is_blocked) {
+        for msg in &thread.messages {
+            if let Some(digits) = &msg.txn.account_last4 {
+                let key = (
+                    account_bank(msg.sender),
+                    msg.txn.payment_method == PaymentMethod::CreditCard,
+                );
+                known.entry(key).or_default().insert(digits.clone());
+            }
+        }
+    }
+    known
+}
+
 /// [`compute_finance_summary_from`] with a manual reset floor: a transaction
 /// before `since_ms` is outside the active cycle (it still counts in "all
 /// history" and still feeds the latest balances). Not part of the TS oracle.
@@ -210,9 +251,10 @@ pub fn compute_finance_summary_since(
     tz_offset_min: i32,
     since_ms: Option<i64>,
 ) -> FinanceSummary {
+    let known_digits = known_account_digits(threads);
     let mut transactions: Vec<FinanceTransactionItem> = Vec::new();
-    let mut bal_order: Vec<String> = Vec::new();
-    let mut bal: HashMap<String, AccountBalance> = HashMap::new();
+    let mut bal_order = Vec::new();
+    let mut bal: HashMap<_, AccountBalance> = HashMap::new();
     let mut merch_order: Vec<String> = Vec::new();
     let mut merch: HashMap<String, (f64, i64, PaymentMethod)> = HashMap::new();
     let (mut total_debits, mut total_credits) = (0f64, 0f64);
@@ -223,7 +265,14 @@ pub fn compute_finance_summary_since(
             continue;
         }
         for msg in &thread.messages {
-            let txn = msg.txn;
+            let key = (
+                account_bank(msg.sender),
+                msg.txn.payment_method == PaymentMethod::CreditCard,
+            );
+            let known = known_digits.get(&key);
+            let account_last4 = canonical_account_digits(msg.txn.account_last4.as_deref(), known);
+            let mut txn = msg.txn.clone();
+            txn.account_last4 = account_last4.map(str::to_owned);
             let in_active = is_timestamp_in_method_cycle(
                 msg.timestamp_ms,
                 txn.payment_method,
@@ -245,44 +294,10 @@ pub fn compute_finance_summary_since(
                 in_active_cycle: in_active,
             });
 
-            // Foreign-currency spends stay in the ledger but not in INR totals.
-            if (!only_active_cycle || in_active) && txn.currency == "INR" {
-                match txn.direction {
-                    TxnDirection::Debit => {
-                        total_debits += txn.amount;
-                        match txn.payment_method {
-                            PaymentMethod::Upi => upi += txn.amount,
-                            PaymentMethod::CreditCard => cc += txn.amount,
-                            PaymentMethod::SavingsAccount => sav += txn.amount,
-                        }
-                        let key = txn
-                            .merchant_or_vpa
-                            .clone()
-                            .filter(|m| !m.is_empty())
-                            .unwrap_or_else(|| thread.display_name.to_string());
-                        let e = merch.entry(key.clone()).or_insert_with(|| {
-                            merch_order.push(key);
-                            (0.0, 0, txn.payment_method)
-                        });
-                        e.0 += txn.amount;
-                        e.1 += 1;
-                        e.2 = txn.payment_method;
-                    }
-                    TxnDirection::Credit => total_credits += txn.amount,
-                    TxnDirection::Unknown => {}
-                }
-            }
-
-            if let Some(balance) = txn.available_balance {
-                let prefix = if txn.payment_method == PaymentMethod::CreditCard {
-                    "CC"
-                } else {
-                    "AC"
-                };
-                let key = format!(
-                    "{prefix}-{}",
-                    txn.account_last4.as_deref().unwrap_or(thread.display_name)
-                );
+            if let Some(balance) = txn.available_balance
+                && (account_last4.is_some() || known.is_none())
+            {
+                let key = (key, txn.account_last4.clone());
                 let replace = bal
                     .get(&key)
                     .is_none_or(|e| msg.timestamp_ms > e.updated_at_ms);
@@ -304,6 +319,35 @@ pub fn compute_finance_summary_since(
                         },
                     );
                 }
+            }
+
+            // Foreign-currency spends stay in the ledger but not in INR totals.
+            if (only_active_cycle && !in_active) || txn.currency != "INR" {
+                continue;
+            }
+            match txn.direction {
+                TxnDirection::Debit => {
+                    total_debits += txn.amount;
+                    match txn.payment_method {
+                        PaymentMethod::Upi => upi += txn.amount,
+                        PaymentMethod::CreditCard => cc += txn.amount,
+                        PaymentMethod::SavingsAccount => sav += txn.amount,
+                    }
+                    let key = txn
+                        .merchant_or_vpa
+                        .clone()
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or_else(|| thread.display_name.to_string());
+                    let e = merch.entry(key.clone()).or_insert_with(|| {
+                        merch_order.push(key);
+                        (0.0, 0, txn.payment_method)
+                    });
+                    e.0 += txn.amount;
+                    e.1 += 1;
+                    e.2 = txn.payment_method;
+                }
+                TxnDirection::Credit => total_credits += txn.amount,
+                TxnDirection::Unknown => {}
             }
         }
     }

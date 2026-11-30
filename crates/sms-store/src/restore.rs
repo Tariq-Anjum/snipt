@@ -127,6 +127,14 @@ fn transport(m: &RawSms) -> &'static str {
 impl Store {
     /// Merge a decoded backup into the store atomically (see module docs).
     pub fn restore_merge(&mut self, input: &RestoreInput<'_>) -> Result<RestoreOutcome> {
+        self.restore_merge_with_portfolio(input, None)
+    }
+
+    pub fn restore_merge_with_portfolio(
+        &mut self,
+        input: &RestoreInput<'_>,
+        portfolio: Option<&sms_types::portfolio_data::PortfolioData>,
+    ) -> Result<RestoreOutcome> {
         validate(input)?;
         let tx = crate::write_tx(&mut self.conn)?;
         let mut out = RestoreOutcome::default();
@@ -348,6 +356,10 @@ impl Store {
         }
         for t in &touched {
             recompute_thread(&tx, *t)?;
+        }
+        if let Some(portfolio) = portfolio {
+            msg_map.retain(|id, _| !ambiguous.contains(id));
+            crate::portfolio::merge_portfolio(&tx, portfolio, &msg_map)?;
         }
         out.ingest.threads_touched = touched.len();
         tx.commit()?;

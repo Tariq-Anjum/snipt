@@ -7,11 +7,12 @@ use serde::{Deserialize, Serialize};
 use sms_engine::{
     dlt::parse_sender,
     inbox::InboxFilter,
+    inbox_tab::{InboxTabInput, inbox_tab},
     thread::{classify_thread_classes, display_name},
 };
 use sms_types::{
     Category, Classification, ClassificationReason, ExtractedOtp, ExtractedReminder,
-    ExtractedTransaction, SenderKind,
+    ExtractedTransaction, InboxTab, SenderKind,
 };
 
 use crate::{Result, Store, StoreError};
@@ -40,6 +41,7 @@ pub struct ThreadRow {
     pub preview_is_outgoing: bool,
     /// The latest message carries an OTP (the code itself is not exposed here).
     pub latest_has_otp: bool,
+    pub inbox_tab: InboxTab,
     pub latest_transaction: Option<ExtractedTransaction>,
     pub latest_reminder: Option<ExtractedReminder>,
 }
@@ -103,7 +105,7 @@ pub(crate) fn classification_from(
 
 pub(crate) const THREAD_COLS: &str = "thread_id, sender, display_name, sender_kind_json, latest_ts,
     latest_msg_id, category, confidence, scores_json, reason, unread, has_starred, is_archived,
-    is_blocked, sim_slot, is_rcs, msg_count";
+    is_blocked, sim_slot, is_rcs, msg_count, inbox_tab";
 
 pub(crate) fn thread_from_row(r: &Row<'_>) -> rusqlite::Result<(ThreadRowRaw,)> {
     Ok((ThreadRowRaw {
@@ -124,6 +126,7 @@ pub(crate) fn thread_from_row(r: &Row<'_>) -> rusqlite::Result<(ThreadRowRaw,)> 
         sim_slot: r.get(14)?,
         is_rcs: r.get(15)?,
         msg_count: r.get(16)?,
+        inbox_tab: r.get(17)?,
     },))
 }
 
@@ -145,6 +148,7 @@ pub(crate) struct ThreadRowRaw {
     sim_slot: u8,
     is_rcs: bool,
     msg_count: i64,
+    inbox_tab: String,
 }
 
 impl ThreadRowRaw {
@@ -172,6 +176,7 @@ impl ThreadRowRaw {
             preview: String::new(),
             preview_is_outgoing: false,
             latest_has_otp: false,
+            inbox_tab: InboxTab::parse(&self.inbox_tab).ok_or(StoreError::Invalid("inbox tab"))?,
             latest_transaction: None,
             latest_reminder: None,
         })
@@ -255,6 +260,7 @@ pub(crate) fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> 
         )?;
         return Ok(());
     }
+    let tab = latest_inbox_tab(conn, thread_id, &recent[0])?;
     recent.reverse();
 
     let (latest_id, latest_ts, sender, sender_lc, sim_slot, known): (
@@ -320,8 +326,8 @@ pub(crate) fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> 
     conn.prepare_cached(
         "INSERT INTO threads (thread_id, latest_ts, latest_msg_id, sender, sender_lc, display_name,
             sender_kind_json, category, confidence, scores_json, reason, unread, has_starred,
-            is_archived, is_blocked, sim_slot, is_rcs, msg_count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+            is_archived, is_blocked, sim_slot, is_rcs, msg_count, inbox_tab)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
          ON CONFLICT(thread_id) DO UPDATE SET latest_ts = excluded.latest_ts,
             latest_msg_id = excluded.latest_msg_id, sender = excluded.sender,
             sender_lc = excluded.sender_lc, display_name = excluded.display_name,
@@ -330,7 +336,7 @@ pub(crate) fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> 
             reason = excluded.reason, unread = excluded.unread,
             has_starred = excluded.has_starred, is_archived = excluded.is_archived,
             is_blocked = excluded.is_blocked, sim_slot = excluded.sim_slot,
-            is_rcs = excluded.is_rcs, msg_count = excluded.msg_count",
+            is_rcs = excluded.is_rcs, msg_count = excluded.msg_count, inbox_tab = excluded.inbox_tab",
     )?
     .execute(params![
         thread_id,
@@ -351,8 +357,32 @@ pub(crate) fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> 
         sim_slot,
         is_rcs,
         count,
+        tab.as_str(),
     ])?;
     Ok(())
+}
+
+fn latest_inbox_tab(
+    conn: &Connection,
+    thread_id: i64,
+    classification: &Classification,
+) -> Result<InboxTab> {
+    let (sender, kind, body, known, has_otp, txn): (String, String, String, bool, bool, Option<String>) = conn
+        .prepare_cached(
+            "SELECT sender, sender_kind_json, body, is_known_contact, otp_json IS NOT NULL, txn_json
+             FROM messages WHERE thread_id = ?1 ORDER BY ts_ms DESC, ins_seq DESC LIMIT 1",
+        )?
+        .query_row([thread_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+    let txn = txn.map(|json| serde_json::from_str(&json)).transpose()?;
+    Ok(inbox_tab(InboxTabInput {
+        sender: &sender,
+        sender_kind: &serde_json::from_str(&kind)?,
+        body: &body,
+        classification,
+        finance_parsed: txn.as_ref(),
+        is_saved_contact: known,
+        has_otp,
+    }))
 }
 
 /// SQL predicate + params for the folder/category/SIM part of filterThreads.
@@ -368,6 +398,17 @@ pub(crate) fn filter_sql(
         other => {
             clauses.push("is_archived = 0".into());
             match other {
+                InboxFilter::Tab(tab) => {
+                    clauses.push("is_blocked = 0".into());
+                    match tab {
+                        InboxTab::All => {}
+                        InboxTab::Vault => clauses.push("0".into()),
+                        _ => {
+                            clauses.push(format!("inbox_tab = ?{}", args.len() + 1));
+                            args.push(V::Text(tab.as_str().into()));
+                        }
+                    }
+                }
                 InboxFilter::Starred => clauses.push("has_starred = 1".into()),
                 InboxFilter::Rcs => clauses.push("is_rcs = 1".into()),
                 InboxFilter::All => clauses.push("category <> 'Spam'".into()),

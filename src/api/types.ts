@@ -1,3 +1,5 @@
+import type { InboxTab } from '../engine/inboxTab';
+export type { InboxTab } from '../engine/inboxTab';
 // Wire types of the Tauri command surface (src-tauri/src/commands/mod.rs, core.rs).
 // Everything here is type-only except the small constants at the bottom, so the
 // in-page TS engine is never pulled into the bundle through this module.
@@ -48,6 +50,7 @@ export type InboxFilter = 'All' | Category | 'RCS' | 'Starred' | 'Archived';
 export type SimFilter = 'all' | 0 | 1;
 
 export interface ThreadRow {
+  inboxTab?: InboxTab;
   threadId: number;
   sender: string;
   displayName: string;
@@ -208,6 +211,8 @@ export interface InboxCounts {
   totalMessages: number;
   unread: number;
   filters: Record<InboxFilter, number>;
+  tabs?: Record<InboxTab, number>;
+  latestOtpTs?: number | null;
   capacity: number;
 }
 

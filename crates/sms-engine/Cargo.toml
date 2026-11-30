@@ -11,8 +11,8 @@ publish.workspace = true
 sms-types.workspace = true
 regex.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 sms-testdata.workspace = true
 sha2.workspace = true

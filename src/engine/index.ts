@@ -129,3 +129,4 @@ export * from './cryptoVault';
 export * from './indexedDb';
 export * from './translate';
 export * from './backup';
+export * from './inboxTab';

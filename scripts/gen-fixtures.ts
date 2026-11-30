@@ -7,6 +7,9 @@
  * Deterministic: fixed nowMs, and crypto.getRandomValues is replaced by a seeded
  * generator only while the backup fixture is created (test passphrase constant).
  */
+import { labelledInbox } from './eval-inbox';
+import { computeStockPortfolio, createSeedStockTrades, DEFAULT_LTP_MAP, parseStockSms } from "../src/engine/stocks";
+import { inboxTab } from '../src/engine/inboxTab';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -451,3 +454,28 @@ try {
 }
 
 console.log(`gen-fixtures: wrote fixtures (seed=${seed.length}, analyze=${analyzeInputs.length}, cycles=${cycleCases.length})`);
+
+write(ENGINE_FX, 'inbox_tabs.json', labelledInbox().map(({ sms, tab }) => {
+  const { senderKind, classification, transaction, otp } = new SmsEngine().analyzeMessage(sms);
+  const actual = inboxTab({ ...sms, senderKind, classification, financeParsed: transaction,
+    isSavedContact: sms.isKnownContact, hasOtp: otp !== null });
+  if (actual !== tab) throw new Error(`Inbox fixture ${sms.id}: ${actual} != ${tab}`);
+  return { sms, tab, analysis: { senderKind, classification, transaction, otp } };
+}));
+
+const sampleTrades = createSeedStockTrades(NOW_MS);
+const tradeSms = [
+  'NSE trade executed: BOUGHT 3 shares of HDFCBANK at INR 1450.50 via Upstox.',
+  'Your confirmation at NSE (YESBANKEQ BOUGHT 75 @ 18.9).',
+  'Seg:BSECM, Scrip: HDFCBANK, Buy-Qty: 1, Price:945.05, Ledger Balance is 6546.85.',
+  'Dividend of Rs. 680.00 credited to your bank A/C for RELIANCE (20 shares).',
+  'CDSL: Your demat A/c was debited by 12 shares of ITC on 28-Nov.',
+];
+write(ENGINE_FX, 'stocks.json', {
+  trades: sampleTrades, prices: DEFAULT_LTP_MAP,
+  portfolio: computeStockPortfolio(sampleTrades, DEFAULT_LTP_MAP),
+  smsCases: tradeSms.map((body, index) => ({
+    body, id: index + 1, expected: parseStockSms('AX-ANGBRK-T', body, NOW_MS, index + 1),
+  })),
+  nowMs: NOW_MS,
+});

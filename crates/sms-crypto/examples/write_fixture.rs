@@ -28,6 +28,7 @@ fn main() {
         budget_limits: BudgetLimits::default(),
         scan_schedule_day: "Every Sunday · 9:00 AM".into(),
         auto_translate_to_english: false,
+        portfolio: None,
     };
     let t = std::time::Instant::now();
     let (env, serialized) =

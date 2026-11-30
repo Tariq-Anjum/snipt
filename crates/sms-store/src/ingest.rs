@@ -140,6 +140,7 @@ pub(crate) fn insert_message(tx: &Transaction<'_>, sms: &RawSms, a: &Analysis) -
             categorize_merchant_expense(t.merchant_or_vpa.as_deref(), &sms.body).as_str(),
         ])?;
     }
+    crate::portfolio::ingest_stock(tx, sms, a)?;
     note_used(tx, IdKind::Message, sms.id)?;
     note_used(tx, IdKind::Thread, sms.thread_id)?;
     Ok(true)

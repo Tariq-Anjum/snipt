@@ -5,17 +5,24 @@ use sms_types::{ExtractedTransaction, PaymentMethod, TxnDirection, js};
 
 js_regex!(
     amount_re,
-    r"(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)",
+    r"(?:rs\.?|inr|₹)\s*[:.,]?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)",
     i
 );
 js_regex!(
+    failed_re,
+    r"\b(?:was not (?:debited|credited|charged)|no amount (?:was )?(?:debited|charged)|(?:transaction|payment|purchase)\b.{0,65}\b(?:failed|declined|unsuccessful))\b",
+    i
+);
+js_regex!(reversal_re, r"\b(?:reversed|refund(?:ed)?)\b", i);
+
+js_regex!(
     account_re,
-    r"(?:a\/c|ac|acct|account|card)\s*(?:no\.?\s*)?(?:ending\s*(?:with\s*)?|xx+|x+|\*+)?\s*([0-9]{3,4})\b",
+    r"(?:\b(?:a\/c|ac|acct|account|card)\s*(?:no\.?\s*)?[:#-]?\s*(?:ending\s*(?:with\s*|in\s*)?|[x*.]+)?|\bending\s+(?:with\s+|in\s+)?|\b[xX]+|\*{2,})\s*([0-9]{3,24})\b",
     i
 );
 js_regex!(
     balance_re,
-    r"(?:avl\.?\s*bal|avail(?:able)?\s*bal(?:ance)?|bal(?:ance)?|avl\.?\s*lmt|avl\.?\s*limit|avail(?:able)?\s*limit)\s*(?:is|:)?\s*(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)",
+    r"(?:(?:avl|avbl|clr)\.?\s*bal|avail(?:able)?\s*bal(?:ance)?|bal(?:ance)?|(?:total\s+)?credit\s+(?:limit|lmt)|avl\.?\s*lmt|avl\.?\s*limit|avail(?:able)?\s*(?:credit\s*)?(?:limit|lmt))\s*(?:is|:)?\s*(?:rs\.?|inr|₹)\s*[:.,]?\s*(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)",
     i
 );
 js_regex!(
@@ -35,7 +42,7 @@ js_regex!(
 );
 js_regex!(
     credit_re,
-    r"\b(?:credited|received|deposited|refund(?:ed)?|cashback\s+credited|cr)\b",
+    r"\b(?:credited|received|deposited|refund(?:ed)?|reversed|cashback\s+credited|cr)\b",
     i
 );
 js_regex!(
@@ -45,7 +52,7 @@ js_regex!(
 );
 js_regex!(
     credit_card_re,
-    r"\b(?:credit\s*card|cc\s*(?:xx|ending|\d{4})|regalia|millennia|infinia|coral\s*card|amex|sbi\s*card|icici\s*bank\s*card|axis\s*bank\s*card|card\s*(?:xx+|\*+|ending)\s*[0-9]{3,4}|avl\.?\s*lmt|available\s*limit)\b",
+    r"\b(?:credit\s*card|cc\s*(?:xx|ending|\d{4})|regalia|millennia|infinia|coral\s*card|amex|sbi\s*card|icici\s*bank\s*card|axis\s*bank\s*card|card\s*(?:no\.?\s*)?(?:xx+|\*+|ending)\s*[0-9]{3,4}|avl\.?\s*lmt|available\s*limit)\b",
     i
 );
 js_regex!(upi_sent_re, r"\bsent\s+(?:rs\.?|inr|₹)", i);
@@ -93,6 +100,7 @@ js_regex!(
     i
 );
 js_regex!(phone_like_re, r"^\+?[0-9][0-9 -]{6,}$");
+js_regex!(explicit_debit_card_re, r"\bdebit\s*card\b", i);
 js_regex!(explicit_credit_card_re, r"\bcredit\s*card\b", i);
 js_regex!(twelve_digits_re, r"^\d{12}$");
 
@@ -105,6 +113,9 @@ fn parse_inr(raw: &str) -> Option<f64> {
 
 pub fn detect_payment_method(body: &str, ref_id: Option<&str>) -> PaymentMethod {
     // Credit card charged through UPI is a card spend (card billing cycle).
+    if explicit_debit_card_re().is_match(body) {
+        return PaymentMethod::SavingsAccount;
+    }
     if explicit_credit_card_re().is_match(body) {
         return PaymentMethod::CreditCard;
     }
@@ -171,6 +182,10 @@ fn pick_merchant(body: &str) -> Option<String> {
 }
 
 pub fn extract_transaction(body: &str) -> Option<ExtractedTransaction> {
+    let reversed = reversal_re().is_match(body);
+    if failed_re().is_match(body) && !reversed {
+        return None;
+    }
     if promo_blocker_re().is_match(body) {
         return None;
     }
@@ -194,6 +209,7 @@ pub fn extract_transaction(body: &str) -> Option<ExtractedTransaction> {
     let (amount, currency) = pick_amount(body)?;
 
     let direction = match (debit, credit) {
+        (_, Some(_)) if reversed => TxnDirection::Credit,
         (Some(_), None) => TxnDirection::Debit,
         (None, Some(_)) => TxnDirection::Credit,
         (Some(d), Some(c)) => {
@@ -206,7 +222,7 @@ pub fn extract_transaction(body: &str) -> Option<ExtractedTransaction> {
         (None, None) => TxnDirection::Unknown,
     };
 
-    let account = account_re().captures(body).map(|c| c[1].to_string());
+    let account = extract_account_digits(body).map(str::to_owned);
     let balance = balance_re().captures(body).and_then(|c| parse_inr(&c[1]));
     let reference_id = ref_re().captures(body).map(|c| c[1].to_string());
     let merchant_or_vpa = pick_merchant(body);
@@ -224,4 +240,9 @@ pub fn extract_transaction(body: &str) -> Option<ExtractedTransaction> {
         available_balance: balance,
         is_upi: payment_method == PaymentMethod::Upi,
     })
+}
+
+pub fn extract_account_digits(body: &str) -> Option<&str> {
+    let raw = account_re().captures(body)?.get(1)?.as_str();
+    Some(&raw[raw.len().saturating_sub(4)..])
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-payment-methods"
+description = "Enables the payment_methods command without any pre-configured scope."
+commands.allow = ["payment_methods"]
+
+[[permission]]
+identifier = "deny-payment-methods"
+description = "Denies the payment_methods command without any pre-configured scope."
+commands.deny = ["payment_methods"]

@@ -1,0 +1,178 @@
+# tab	sender	body	optional saved contact
+OTP	VM-AMAZON-T	Your Amazon purchase verification code is 398521. Do not share it.
+OTP	JD-HDFCBK-T	OTP 847126 for INR 599.00 on your HDFC Credit Card XX1029. Valid 5 min.
+OTP	BZ-SBICRD-T	623184 is your OTP for the purchase of Rs. 3499 at IRCTC. Never share.
+OTP	AX-ICICIB-S	Dear Customer, use OTP 527615 to confirm fund transfer of INR 2500.
+OTP	AD-AIRTEL-S	Your login OTP is 205093. Use it to sign in to your Airtel account.
+OTP	VM-JIOMOB-S	Your one time password is 720194 for MyJio login.
+OTP	CP-FKART-T	Share 419275 as OTP with the Flipkart agent to accept delivery.
+OTP	AX-SWIGGY-S	Do not share! 903181 is your verification code for Swiggy login.
+OTP	VD-UIDAI-G	648103 is OTP for Aadhaar authentication. Valid for 10 minutes.
+OTP	BZ-PAYTMB-T	Paytm OTP 651803 for your wallet transfer. Do not disclose.
+OTP	AX-YESBNK-T	Your OTP is 310524 to register for YES BANK net banking.
+OTP	JX-HDFCMF-T	OTP 148529 for mutual fund investment of Rs 3000. Valid 10 mins.
+OTP	AD-IRCTCI-T	OTP 524309 to verify your mobile number on IRCTC.
+OTP	BZ-INDIGO-S	Verification code: 618502 to sign in to IndiGo.
+OTP	VM-DUNZOO-S	OTP for your delivery is 4918. Tell it to your delivery partner only.
+OTP	JD-KOTAKB-T	Use OTP 934720 for authentication of add beneficiary request.
+OTP	AX-SBIBNK-T	OTP 734128 for changing your debit card PIN. Do not share it.
+OTP	+919000001001	Your verification code is 811620. Someone requested a password reset.
+OTP	+919000001002	Your OTP is 902861 for signing in.	yes
+OTP	VM-RZRPAY-T	Your OTP for UPI payment of Rs 1200 is 101933.
+OTP	AX-ZERDHA-S	Kite login OTP: 613512. Valid for 10 minutes.
+OTP	BZ-PHPEUP-T	Use 786352 as OTP for PhonePe mobile verification.
+Personal	+919000001011	Reached home safely. Call me when you get a minute.	yes
+Personal	+919000001012	Chai at 6 outside the station?	yes
+Personal	+919000001013	Mummy said bring the bags upstairs.	yes
+Personal	+919000001014	Your brother left his helmet here.	yes
+Personal	+919000001015	Train is running late. Meet me at gate 2.
+Personal	+919000001016	Kal subah milte hain, phone kar dena.
+Personal	+919000001017	I left the keys with the security guard.
+Personal	+919000001018	Call me when you reach Churchgate.
+Personal	+919000001019	Can you send me the notes from class?
+Personal	+919000001020	Let's cook at home tonight.
+Personal	+919000001021	Refund me when you get your salary please.	yes
+Personal	+919000001022	Are you coming to the match on Sunday?
+Personal	+919000001023	Accha, see you there around 8.
+Personal	+919000001024	The food is in the fridge.
+Personal	+919000001025	Your booking is confirmed, I just spoke to the hotel.	yes
+Personal	+919000001026	I may need to borrow your umbrella tomorrow.
+Personal	+919000001027	How was the exam? Call me later.
+Personal	+919000001028	Happy birthday! Hope you have a lovely day.
+Personal	+919000001029	I paid the electricity bill, no need to do it again.	yes
+Personal	+919000001030	Grandma is coming on Friday, can you pick her up?
+Personal	+919000001031	Hello, I am the new neighbour from flat 15.
+Personal	+919000001032	Are you free to speak now?
+Banking	VM-HDFCBK-T	INR 419.00 debited from A/c no. XXXXXXX123 at Big Bazaar. Avl Bal INR 12500.
+Banking	AX-ICICIB-T	ICICI Bank Acct xx3628 debited Rs 75.00 on 30-Nov; UPI Ref 223400001234.
+Banking	JD-SBIBNK-T	Rs. 48000 credited to a/c *123 as salary for November. Avl bal Rs. 72001.
+Banking	VM-AXISBK-T	Rs 499 spent at D MART on Card no. XX1234. Avl Lmt Rs 40100.
+Banking	BZ-KOTAKB-T	Kotak A/c ...123 debited for cash withdrawal of INR 2000.
+Banking	VM-HDFCBK-T	Rs 415 has been debited from your account ending 123. NEFT ref 55200012345.
+Banking	AX-IDFCFB-T	INR 900 credited to ac x123. Balance Rs 4500. Thank you.
+Banking	JD-SBICRD-S	Your statement for SBI Credit Card XX3181 is generated. Total due INR 14502 on 18/12/2026.
+Banking	VM-SBIBNK-T	Your UPI payment of Rs 825 to grocery@upi failed. The amount was not debited from A/c XX1567.
+Banking	AX-YESBNK-T	Refund of Rs. 3999 credited to your YES BANK account ending 411. UPI Ref 669514321098.
+Banking	VM-BANKBR-T	Rs 125 UPI debit reversed to your A/c XX812 as transaction failed. Avl bal Rs 3145.
+Banking	CP-PHPEUP-T	vinod@upi has requested Rs 600 from you via UPI collect. Open PhonePe to review.
+Banking	AX-PAYTMB-S	UPI AutoPay mandate for INR 549 registered successfully.
+Banking	JD-ICICIB-T	EMI of Rs. 9760 for loan A/c XX544 is due on 05-Dec.
+Banking	VM-HDFCBK-T	ATM withdrawal of Rs 1000 from your card ending 6309. Available balance Rs 20554.
+Banking	VM-INDBNK-T	Bank alert: Your balance is below Rs 500. Maintain the required average balance.
+Banking	AX-AMEXIN-T	Your credit card limit has been changed to Rs 120000. Available credit limit INR 99999.
+Banking	AX-HDFCBK-S	NEFT credit of INR 2150 received in a/c 1098. Avl Bal Rs 5900.
+Banking	JD-AXISBK-T	Rs. 325 was credited into your bank account on failure of card payment.
+Banking	BZ-PAYTMB-T	Your wallet balance is now Rs 300 after adding Rs 250.
+Banking	VM-SBIBNK-S	Cheque no 913012 deposited for your savings account is under clearing.
+Banking	VM-ICICIB-T	INR 220 spent using your ICICI bank Debit Card XX4521 at HPCL.
+Banking	AX-HDFCBK-T	HDFC: Rs. 3200 debited from your savings A/c XX7654 as e-mandate executed.
+Banking	JD-KOTAKB-S	We have blocked a suspicious card transaction. To report fraud call the bank.
+Banking	VM-AXISBK-T	Rs. 2000 credited to ****123 via IMPS by SNEHA.
+Banking	AX-ICICIB-T	Purchase of INR 2999 on Credit Card XX7222 was declined. No amount charged.
+Banking	AX-SBIBNK-T	Payment of Rs 3500 failed at the ATM. Check your account balance before retrying.
+Banking	JD-HDFCBK-S	Your Credit Card XXXX123 statement is ready. Statement date 02-Dec. Payment due date 22-Dec.
+Trading	VM-ZERDHA-T	NSE trade executed. BOUGHT 5 shares of INFY on NSE at avg price Rs. 1520.00 via Zerodha.
+Trading	JD-CDSLIN-S	CDSL: Your demat A/c was debited by 12 shares of ITC on 28-Nov.
+Trading	AX-NSDL-S	NSDL: 40 shares credited to your demat account from settlement IN301000.
+Trading	AX-CAMSMF-T	Your SIP installment of INR 5000 for HDFC Flexi Cap was processed. 11.56 units allotted.
+Trading	VM-MFCTRL-S	Your consolidated account statement is ready for November 2026.
+Trading	VM-KFINTE-T	Your redemption of 25.217 units of Axis Small Cap Fund was processed.
+Trading	JD-HDFCMF-T	SIP investment for folio no. 193078 registered on 04-Dec.
+Trading	AX-NSETRA-T	Your trades for 30-Nov: equity traded value INR 17020. Check your registered email.
+Trading	BZ-BSEIND-T	BSE: Trade confirmation for client code SM415. Sell value Rs 7549.
+Trading	JD-UPSTOX-S	Your contract note for today's trades has been sent to your registered email.
+Trading	VM-GROWW-T	Order executed: sold 17 shares of TCS @ INR 3410.50.
+Trading	VM-ANGONE-S	Your margin statement for November is now available. Sign in to view.
+Trading	AX-SBIMF-T	Dividend of INR 411 declared for folio number 102000. Payout expected soon.
+Trading	VM-KFINTE-S	IPO allotment: 12 shares allotted for your Tata Capital application.
+Trading	VM-IDFCFB-T	Dividend of INR 760 credited to your bank account for INFY.
+Trading	AX-CAMS-S	Your mutual fund switch request in folio no. 731789 is processed.
+Trading	VM-NIPPONMF-T	Your SIP registration is active. First installment is due 5 Dec.
+Trading	VM-KOTAKMF-T	Your SIP debit of INR 2500 was registered for folio 13398.
+Trading	AX-ICICIB-T	UPI mandate for IPO application created. Amount INR 13560 blocked.
+Trading	VM-CDSL-T	Your CAS statement for November has been mailed to your registered address.
+Trading	JD-NSDL-S	NSDL: Your DP account has been updated with the transfer request.
+Trading	VM-ZERODHA-S	Margin shortfall INR 1250. Please add funds before close.
+Loyalty	VM-TATANEU-S	You earned 24 NeuCoins on your last purchase. Balance 112 NeuCoins.
+Loyalty	AX-FKART-S	Your SuperCoins balance is 152. 30 SuperCoins expire on 03-Dec.
+Loyalty	VM-SHOPRS-S	120 reward points credited to your membership. Total 340 points.
+Loyalty	JD-INDIGO-S	You earned 240 BluChip points on flight 6E-315.
+Loyalty	AX-IRCTCI-S	Rewards update: 51 points redeemed from your loyalty account.
+Loyalty	BZ-AMAZON-S	Cashback of Rs 85 credited to your Amazon rewards balance.
+Loyalty	VM-MYGLAM-S	Your voucher for Rs 250 has been issued to you. Code GL278R is valid until 20 Dec.
+Loyalty	VM-AXISBK-S	500 EDGE reward points credited to your card membership.
+Loyalty	JD-HDFCBK-S	Your reward points balance is 4571 for credit card XX1024.
+Loyalty	BZ-SWIGGY-S	Your earned coupon is ready to use. Valid through 18 Dec.
+Loyalty	AX-LIFEST-S	You have 197 points remaining in your membership.
+Loyalty	AX-MAXFAS-S	50 loyalty points expiring on 30 December. Current balance 322.
+Loyalty	JD-NYKAAA-S	Welcome back: coupon issued to your account after your last purchase.
+Loyalty	JD-RELIAN-S	Reward points adjusted by 8 after your exchange. Total points 63.
+Loyalty	VM-AIRTEL-S	Your rewards voucher has been added to your account. Open Airtel Thanks.
+Loyalty	BZ-TATANEU-S	Your NeuCoins earned on the Croma purchase are now available.
+Loyalty	VM-FKART-S	We credited 20 SuperCoins for order 889200.
+Loyalty	AX-PVRINO-S	You have 300 reward points available. Next expiry 30 Dec.
+Loyalty	VM-STARBU-S	Your voucher was issued for your birthday. Valid 7 days.
+Loyalty	AX-ICICIB-S	435 loyalty points redeemed for a gift card. Remaining balance 130.
+Loyalty	VM-PANTAL-S	Your purchase earned 44 points. Thank you for shopping.
+Loyalty	AX-ABFRL-S	Power Cash credited after your visit. Rs 100 is now available as a reward.
+Transactions	VM-AMAZON-T	Order 402-4213456 is out for delivery today. Track in the app.
+Transactions	JD-FKART-T	Your order for a wireless mouse was shipped. Delivery expected tomorrow.
+Transactions	VM-DELHIV-S	Shipment 193456789 will arrive by 8 PM. Keep your phone available.
+Transactions	VM-BLUEDR-S	Delivery attempted for AWB 779112300. We will try again tomorrow.
+Transactions	AX-IRCTCI-T	PNR 9430012345 confirmed from BCT to NDLS. Coach B4.
+Transactions	JD-MMTTRP-S	Booking confirmed: Pune to Delhi, departure 18:05.
+Transactions	BZ-INDIGO-T	Reservation 155001 confirmed. Web check-in opens 48 hours before departure.
+Transactions	VM-AIRTEL-T	Recharge of Rs 299 successful for your Airtel mobile. Validity 28 days.
+Transactions	JD-JIOMOB-S	Your data pack expires on 12-Dec. Recharge to continue services.
+Transactions	AX-MSEDCL-S	Electricity bill of Rs 1050 for consumer 882456 due 10-Dec.
+Transactions	VM-BESCOM-S	Payment received for your electricity bill. Receipt 3005152.
+Transactions	AX-IGLILI-S	Your gas bill is generated for November. Pay by 20-Dec.
+Transactions	BZ-TATAPL-S	Your subscription renews on 06-Dec. Amount INR 1099.
+Transactions	VM-SWIGGY-T	Order delivered. Thanks for choosing Swiggy.
+Transactions	JD-ZOMATO-S	Your order is ready for pickup at the restaurant.
+Transactions	AX-PHMECT-S	Your appointment is confirmed with Dr Shah for Monday 15:00.
+Transactions	VM-LABRPT-S	Your lab results are now ready. View them in the app.
+Transactions	AX-BMSHOW-T	Booking ID BPX5190: two tickets for the 7 PM show.
+Transactions	VM-FKART-T	Refund initiated for your order 42156. Check the order page for updates.
+Transactions	JD-JIOFIB-S	Broadband payment successful of Rs 599 for service ID 408731.
+Transactions	AX-NOIDA-S	Service request 21911 closed. Thank you for confirming resolution.
+Transactions	JD-AIRTEL-S	Mobile plan validity ends tomorrow. Renew to continue using data.
+Transactions	VM-UBERIN-T	Your invoice for the ride on 29 Nov is now available in the app.
+Transactions	JD-WABTCH-S	Delivery scheduled tomorrow for your water purifier.
+Promotion	VM-HDFCBK-P	Pre-approved loan of Rs 5 lakh. Apply now for instant disbursal.
+Promotion	JD-ICICIB-S	You are eligible for a new credit card. Apply now to get 10% off.
+Promotion	AX-SBICRD-P	Use your SBI Credit Card and get 15% off shopping this weekend.
+Promotion	VM-AXISBK-S	Earn up to 500 reward points on your next UPI payment.
+Promotion	AX-FKART-P	Shop now and earn 100 SuperCoins on orders above Rs 1500.
+Promotion	VM-TATANEU-P	Earn 50 reward points when you shop with Tata Neu.
+Promotion	JD-AMAZON-P	Sale is live! Up to 70% off on selected electronics.
+Promotion	VM-ZERDHA-P	Refer and earn rewards when your friends open a demat account.
+Promotion	BZ-GROWW-S	Special offer: Open a demat account and trade for free.
+Promotion	AX-MMTRIP-P	Get 20% off your next booking. Book now!
+Promotion	JD-SWIGGY-P	Flat 50% off on your order today. Shop now.
+Promotion	VM-INDIGO-P	Exclusive offer: fly from Delhi for just INR 2499.
+Promotion	+919000001051	Claim a prize now. Tap to claim your reward.
+Promotion	+919000001052	You are eligible for Rs 900000. Apply now for an instant loan.
+Promotion	VM-JIOMOB-P	Special offer for you: recharge now to get more data.
+Promotion	JD-DMARTS-P	New arrivals at DMart. Shop now!
+Promotion	AX-ICICIB-P	Refer and earn cashback when your friend applies for a card.
+Promotion	VM-LIFEST-P	Get 25% off on your first visit. Voucher issued after purchase.
+Promotion	VM-PVRINO-P	Weekend sale starts today. Save 10% on movies.
+Promotion	JD-WINBIG-P	You have won a lottery. Click to claim the prize.
+Promotion	VM-GENERL-S	Discover new opportunities with our latest collection.
+Promotion	AX-BANKBR-P	Best returns on fixed deposits. Limited-time offer.
+Promotion	JD-FOODIE-P	Grab a deal on your next delivery. Use code SAVE20.
+Trading	AX-FIVEPS-T	TradeDate 30/11/2026 NSECM FINCABLES-30 Nov S-75@421.25
+Trading	VM-ANGBRK-S	Scrip HDFCBANK. Seg BSECM. Buy-Qty 10. Price INR 1642.50. Ledger balance Rs 8032.
+Trading	AX-AXISDT-T	NSE confirmation. Your order on 27-Nov was filled (YESBANKEQ BOUGHT 75 @ 18.9).
+Trading	VM-ABSLMF-S	Your purchase request in folio 12307631 for ABSL Flexi Cap was processed at NAV 43.18.
+Trading	BZ-FTALRT-T	SIP in Franklin India Opportunities Fund for INR 4200 (42.61 units) is processed.
+Trading	AX-BSELTD-T	Client Code XX941: EQ value Rs 25450 for the trading session on 30-Nov.
+Banking	VM-CNRBNK-T	Rs. 620 deducted at BHARAT FUEL using card no. XX9012. Clr Bal INR 3,18,127.10.
+Banking	AX-STARBI-S	Your cheque 391241 has been deposited. Please allow two working days for clearing.
+Banking	JD-PYTMBK-S	Wallet top-up received. Your balance is now INR 1694.00.
+Banking	VM-ATMSBI-S	For your account the daily withdrawal limit is unchanged.
+Banking	BZ-SCBANK-T	INR 50.00 debited from account XXXXXX781291, then credited to AMUL POINT through UPI 688121239001.
+Transactions	VM-LIVCNF-S	SonyLIV subscription 7112891 is activated and will autorenew on 30-Dec.
+Transactions	AX-LICIND-S	Premium for your policy 183836012 is due on 12-Dec.
+Transactions	BZ-TPPLAY-S	DTH recharge of Rs. 293 completed for your subscriber ID. Valid through 09-Dec.

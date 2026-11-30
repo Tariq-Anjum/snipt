@@ -31,3 +31,20 @@ export const weeklyScan = (): Promise<WeeklyScanReport> => call('weekly_scan');
 
 export const applyCleanup = (buckets: CleanupBucketId[]): Promise<number> =>
   call('apply_cleanup', { buckets });
+
+export const portfolioData = (): Promise<import('../engine/portfolioData').PortfolioData> =>
+  call('portfolio_data');
+
+export const updatePortfolioData = (change: import('../engine/portfolioData').PortfolioChange): Promise<void> =>
+  call('update_portfolio_data', { change });
+
+export const stockPortfolio = (): Promise<import('../engine/stocks').PortfolioSummary> =>
+  call('stock_portfolio');
+
+export const paymentMethods = (): Promise<import('../engine/paymentMethods').PaymentMethodDetails[]> =>
+  call('payment_methods');
+
+export const setPaymentMethodOverride = (
+  id: string,
+  value: import('../engine/paymentMethods').PaymentMethodOverride | null
+): Promise<void> => call('set_payment_method_override', { id, value });

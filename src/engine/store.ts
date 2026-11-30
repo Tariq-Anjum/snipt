@@ -1,3 +1,5 @@
+import { accountGroup, canonicalAccountDigits } from './accounts';
+import { inboxTab, type InboxTab } from './inboxTab';
 import {
   categorizeMerchantExpense,
   DEFAULT_CYCLE_CONFIG,
@@ -125,14 +127,17 @@ export type InboxFilter =
 
 export function filterThreads(
   threads: ThreadSummary[],
-  filter: InboxFilter,
+  filter: InboxFilter | { tab: InboxTab },
   simFilter: 'all' | 0 | 1,
   searchQuery: string
 ): ThreadSummary[] {
   const q = searchQuery.trim().toLowerCase();
 
   return threads.filter((thread) => {
-    if (filter === 'Archived') {
+    if (typeof filter === 'object') {
+      if (thread.isArchived || thread.isBlocked || filter.tab === 'Vault') return false;
+      if (filter.tab !== 'All' && filter.tab !== latestInboxTab(thread)) return false;
+    } else if (filter === 'Archived') {
       if (!thread.isArchived) return false;
     } else {
       if (thread.isArchived) return false;
@@ -188,6 +193,17 @@ export function computeFinanceSummary(
   nowMs: number = Date.now(),
   onlyActiveCycle: boolean = true
 ): FinanceSummary {
+  const knownDigits = new Map<string, Set<string>>();
+  for (const thread of threads) {
+    if (thread.isBlocked) continue;
+    for (const { sms, transaction } of thread.messages) {
+      if (!transaction?.accountLast4) continue;
+      const group = accountGroup(sms.sender, transaction.paymentMethod === 'Credit Card');
+      const digits = knownDigits.get(group) ?? new Set<string>();
+      digits.add(transaction.accountLast4);
+      knownDigits.set(group, digits);
+    }
+  }
   const transactions: FinanceTransactionItem[] = [];
   const latestBalByAcct = new Map<
     string,
@@ -214,7 +230,10 @@ export function computeFinanceSummary(
     if (thread.isBlocked) continue;
     for (const msg of thread.messages) {
       if (!msg.transaction) continue;
-      const txn = msg.transaction;
+      const key = accountGroup(msg.sms.sender, msg.transaction.paymentMethod === 'Credit Card');
+      const known = knownDigits.get(key);
+      const accountLast4 = canonicalAccountDigits(msg.transaction.accountLast4, known);
+      const txn = { ...msg.transaction, accountLast4 };
       const inActiveCycle = isTimestampInMethodCycle(
         msg.sms.timestampMs,
         txn.paymentMethod,
@@ -262,10 +281,8 @@ export function computeFinanceSummary(
         }
       }
 
-      if (txn.availableBalance !== null) {
-        const acctKey = `${txn.paymentMethod === 'Credit Card' ? 'CC' : 'AC'}-${
-          txn.accountLast4 ?? thread.displayName
-        }`;
+      if (txn.availableBalance !== null && (accountLast4 || !known?.size)) {
+        const acctKey = JSON.stringify([key, accountLast4]);
         const existing = latestBalByAcct.get(acctKey);
         if (!existing || msg.sms.timestampMs > existing.updatedAtMs) {
           latestBalByAcct.set(acctKey, {
@@ -495,4 +512,10 @@ export function appendOutgoingReply(
     ...state,
     messages: [...state.messages, outgoing],
   };
+}
+
+export function latestInboxTab(thread: ThreadSummary): InboxTab {
+  const { sms, senderKind, classification, transaction, otp } = thread.latestMessage;
+  return inboxTab({ ...sms, senderKind, classification, financeParsed: transaction,
+    isSavedContact: sms.isKnownContact, hasOtp: otp !== null });
 }
