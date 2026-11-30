@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, Monitor, Moon, ShieldCheck, Sun, Users, X } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useBackLayer } from '../utils/backStack';
 import {
   TEXT_SCALE_MAX,
@@ -8,6 +8,7 @@ import {
   useTextScale,
 } from '../utils/textScale';
 import type { ColorPalette, DesignStyle } from './TopBar';
+import { InboxMessagingFields, NotificationSettings, PaymentReminderSetting, PermissionSettings, VaultSettings, type MessagingSettingsProps } from './MessagingSettings';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type OperatingMode = 'companion' | 'default_sms';
@@ -18,9 +19,11 @@ const PALETTES: Array<{ id: ColorPalette; label: string; swatch: string; desc: s
   { id: 'warm-sand', label: 'Warm Sand', swatch: '#d97706', desc: 'Editorial blush' },
   { id: 'midnight', label: 'Midnight', swatch: '#4f46e5', desc: 'Deep iris' },
   { id: 'monochrome', label: 'Ink Mono', swatch: '#0d0d0f', desc: 'Pure graphite' },
+  { id: 'rosewood', label: 'Rosewood', swatch: '#9f1239', desc: 'Berry & blush' },
+  { id: 'lagoon', label: 'Lagoon', swatch: '#155e75', desc: 'Ocean teal' },
 ];
 
-interface SettingsSheetProps {
+interface SettingsSheetProps extends MessagingSettingsProps {
   onClose: () => void;
   themeMode: ThemeMode;
   onChangeThemeMode: (m: ThemeMode) => void;
@@ -45,12 +48,12 @@ interface SettingsSheetProps {
   onToggleWidgetPreviews: () => void;
   defaultSmsRole?: boolean;
   onRequestRole: () => void;
-  onOpenFinance: () => void;
+  onOpenFinance: (section: 'balances' | 'cycles') => void;
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="space-y-1">
+    <section data-settings-group={title} className="space-y-1">
       <h3 className="px-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
         {title}
       </h3>
@@ -137,6 +140,13 @@ export function SettingsSheet(p: SettingsSheetProps) {
   useBackLayer(true, p.onClose);
   const scale = useTextScale();
   const [confirmDefaultModal, setConfirmDefaultModal] = useState(false);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  useBackLayer(confirmDefaultModal, () => setConfirmDefaultModal(false));
+  useEffect(() => {
+    const section = Array.from(sheetRef.current?.querySelectorAll<HTMLElement>('[data-settings-group]') ?? [])
+      .find((element) => element.dataset.settingsGroup?.toLowerCase() === p.initialGroup.toLowerCase());
+    section?.scrollIntoView({ block: 'start' });
+  }, [p.initialGroup]);
 
   const handleConfirmDefaultSms = () => {
     setConfirmDefaultModal(false);
@@ -156,6 +166,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
         className="absolute inset-0 bg-black/50"
       />
       <div
+        ref={sheetRef}
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
@@ -181,7 +192,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
 
         <div className="space-y-5">
           {/* RCS & Messaging Mode */}
-          <Section title="RCS & Messaging Mode">
+          <Section title="General">
             <div className="px-4 py-3.5 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -205,7 +216,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
                   aria-hidden="true"
                 />
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              {p.platform === 'android' && <div className="flex flex-wrap items-center gap-2">
                 {p.operatingMode === 'companion' ? (
                   <button
                     type="button"
@@ -223,10 +234,10 @@ export function SettingsSheet(p: SettingsSheetProps) {
                     Use Companion Mode (Restore RCS)
                   </button>
                 )}
-              </div>
+              </div>}
             </div>
-            <Row
-              label="Contacts permission"
+            {p.platform === 'web' && <Row
+              label="Sample contacts"
               hint={
                 p.contactsGranted
                   ? 'Saved contact names appear on threads and in New SMS'
@@ -238,7 +249,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 onToggle={p.onToggleContactsGranted}
                 label="Allow Contacts access"
               />
-            </Row>
+            </Row>}
             <Row label="Translate to English" hint="Offline · Hindi, Urdu, Hinglish and more">
               <Switch
                 on={p.autoTranslate}
@@ -248,8 +259,12 @@ export function SettingsSheet(p: SettingsSheetProps) {
             </Row>
           </Section>
 
-          {/* Appearance & Themes */}
-          <Section title="Themes & Surface">
+          <Section title="Inbox & Messaging"><InboxMessagingFields settings={p} defaultSms={p.defaultSmsRole === true} /></Section>
+          <Section title="Notifications"><NotificationSettings settings={p} defaultSms={p.defaultSmsRole === true} /></Section>
+          <Section title="Permissions"><PermissionSettings settings={p} /></Section>
+          <Section title="Reminders"><PaymentReminderSetting settings={p} /></Section>
+
+          <Section title="Themes">
             <div className="px-4 py-3 space-y-2.5">
               <p className="text-sm font-medium text-slate-900 dark:text-slate-100">Color Theme</p>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -378,14 +393,22 @@ export function SettingsSheet(p: SettingsSheetProps) {
             </div>
           </Section>
 
-          <Section title="Finance & Budget">
+          <Section title="Finance">
+            <Row label="Card credit limits">
+              <button type="button" onClick={() => p.onOpenFinance('balances')} className="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-200 dark:bg-slate-800">Edit limits</button>
+            </Row>
+            <Row label="Statement and payment due days">
+              <button type="button" onClick={() => p.onOpenFinance('cycles')} className="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-200 dark:bg-slate-800">Edit billing cycles</button>
+            </Row>
+          </Section>
+          <Section title="Budget">
             <Row
               label="Budget period, reset and limits"
               hint="Monthly reset day, start fresh, default limits"
             >
               <button
                 type="button"
-                onClick={p.onOpenFinance}
+                onClick={p.onOpenBudget}
                 className="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-100"
               >
                 Open
@@ -393,8 +416,11 @@ export function SettingsSheet(p: SettingsSheetProps) {
             </Row>
           </Section>
 
-          {(p.secureScreen !== undefined || p.widgetPreviews !== undefined) && (
-            <Section title="Privacy">
+          <Section title="Stocks">
+            <p className="px-4 py-3 text-sm">Manage recorded trades and prices from the Stocks page when trading messages or trades are available.</p>
+          </Section>
+          <Section title="Vault & Backup">
+            <VaultSettings settings={p} />
               {p.secureScreen !== undefined && (
                 <Row
                   label="Block screenshots"
@@ -419,8 +445,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
                   />
                 </Row>
               )}
-            </Section>
-          )}
+          </Section>
 
           <p className="px-1 text-center text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center justify-center gap-1.5 w-full">
             <Users className="w-3.5 h-3.5" aria-hidden="true" />
@@ -463,7 +488,10 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 </p>
                 <p className="mt-2 text-xs font-medium text-slate-700 dark:text-slate-200">
                   Stay in <strong>Companion Mode</strong> if you want to keep Google Messages RCS
-                  active while still using snipt’s offline finance, OTP vault, and translation.
+                  active while still using Snipt’s offline finance, OTP vault, and translation.
+                </p>
+                <p className="mt-2 text-xs text-slate-700 dark:text-slate-200">
+                  Grant all permissions and notification access in Settings. Once Snipt is the default, you can turn off Google Messages notifications to avoid duplicates.
                 </p>
               </div>
             </div>
@@ -475,6 +503,12 @@ export function SettingsSheet(p: SettingsSheetProps) {
               >
                 Keep Companion Mode (RCS On)
               </button>
+              {p.platform === 'android' && (
+                <button type="button" onClick={() => p.onOpenAndroidSettings('open_app_notification_settings', { package: 'com.google.android.apps.messaging' })}
+                  className="px-4 py-2.5 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700">
+                  Google Messages notifications
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleConfirmDefaultSms}

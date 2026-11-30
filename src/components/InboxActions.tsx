@@ -1,0 +1,62 @@
+import { CheckSquare, Forward, LockKeyhole, Reply, Trash2, X } from 'lucide-react';
+import type { SwipeAction } from '../api/messagingPreferences';
+
+export const INBOX_ACTIONS = [
+  { id: 'reply', label: 'Reply', icon: Reply },
+  { id: 'forward', label: 'Forward', icon: Forward },
+  { id: 'delete', label: 'Delete', icon: Trash2 },
+  { id: 'vault', label: 'Save to Vault', icon: LockKeyhole },
+] as const;
+
+export function InboxSelectionBar({ count, all, onToggleAll, close, disabled, action }: {
+  count: number;
+  all: boolean;
+  onToggleAll: () => void;
+  close: () => void;
+  disabled: (action: SwipeAction) => boolean;
+  action: (action: SwipeAction) => void;
+}) {
+  return (
+    <div className="selection-enter absolute inset-0 flex items-center gap-2 px-3 bg-white dark:bg-slate-900 glass-chrome text-slate-900 dark:text-white">
+      <button type="button" aria-label="Close selection" onClick={close} className="p-2"><X size={19} /></button>
+      <label className="flex items-center gap-2 min-h-10 shrink-0 text-xs font-semibold">
+        <input type="checkbox" aria-label="Select all in current tab" checked={all} onChange={onToggleAll} />
+        <span>{count} selected</span>
+      </label>
+      <div className="ml-auto flex items-center gap-0.5">
+        {INBOX_ACTIONS.map(({ id, label, icon: Icon }) => (
+          <button key={id} type="button" aria-label={label} title={label} disabled={disabled(id)} onClick={() => action(id)}
+            className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35">
+            <Icon size={18} />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function InboxActionMenu({ name, select, selectAll, close, action, disabled }: {
+  name: string;
+  select: () => void;
+  selectAll: () => void;
+  close: () => void;
+  action: (action: SwipeAction) => void;
+  disabled: (action: SwipeAction) => boolean;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center">
+      <button type="button" onClick={close} aria-label="Close conversation actions" className="absolute inset-0 bg-black/45" />
+      <div role="dialog" aria-modal="true" aria-label="Conversation actions" className="sheet-enter relative w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 glass-sheet p-4 safe-bottom">
+        <p className="p-2 font-semibold truncate">{name}</p>
+        {INBOX_ACTIONS.map(({ id, label, icon: Icon }) => (
+          <button key={id} type="button" disabled={disabled(id)} onClick={() => action(id)}
+            className="flex w-full items-center gap-3 rounded-lg p-2.5 text-sm hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40">
+            <Icon size={17} />{label}
+          </button>
+        ))}
+        <button type="button" onClick={select} className="flex w-full items-center gap-3 rounded-lg p-2.5 text-sm"><CheckSquare size={17} />Select</button>
+        <button type="button" onClick={selectAll} className="flex w-full items-center gap-3 rounded-lg p-2.5 text-sm"><CheckSquare size={17} />Select all in current tab</button>
+      </div>
+    </div>
+  );
+}

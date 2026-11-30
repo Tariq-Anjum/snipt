@@ -1,5 +1,5 @@
 import { LazyMotion, MotionConfig, domAnimation, m } from 'motion/react';
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyCleanup,
   budgetStats as fetchBudgetStats,
@@ -9,6 +9,7 @@ import {
   getSettings,
   getThread,
   inboxCounts as fetchInboxCounts,
+  messagesPage,
   ingestIncoming,
   isTauri,
   markRead,
@@ -35,8 +36,6 @@ import {
   type CleanupBucketId,
   type CloudBackupProvider,
   type FinanceSummary,
-  type InboxCounts,
-  type InboxFilter,
   type IncomingSms,
   type NotificationPayload,
   type OtpItemView,
@@ -103,12 +102,25 @@ import { NotificationBanner } from './components/NotificationBanner';
 import { RemindersView } from './components/RemindersView';
 import { StocksView } from './components/StocksView';
 import {
+  BottomNav,
   TopBar,
   type ActiveTab,
   type ColorPalette,
   type DesignStyle,
 } from './components/TopBar';
 import { useDebounced } from './hooks/data';
+import { useInboxTabs } from './hooks/useInboxTabs';
+import type { InboxViewFilter } from './api/inboxTabs';
+import { otpTabExpires } from './api/inboxTiming';
+import { androidCommand, type Permission, type SwipeAction } from './api/messagingPreferences';
+import { hasVaultEntries } from './api/manualVault';
+import { useMessagingPreferences } from './hooks/useMessagingPreferences';
+import { useAndroidMessaging } from './hooks/useAndroidMessaging';
+import { useInboxSelection } from './hooks/useInboxSelection';
+import { useInboxDelete } from './hooks/useInboxDelete';
+import { InboxSelectionBar } from './components/InboxActions';
+import { ManualVault } from './components/ManualVault';
+import { PinnedReminders } from './components/PinnedReminders';
 import { popBack, subscribeBack, useBackLayer } from './utils/backStack';
 import {
   glassSupported,
@@ -145,7 +157,7 @@ if (DEV_SHOT?.get('shot') === '1') {
 }
 const devTab = (): ActiveTab => {
   const t = DEV_SHOT?.get('tab');
-  return t === 'finance' || t === 'stocks' || t === 'reminders' ? t : 'inbox';
+  return t === 'finance' || t === 'budget' || t === 'stocks' || t === 'reminders' ? t : 'inbox';
 };
 
 const THEME_KEY = 'snipt-theme-v1';
@@ -177,6 +189,8 @@ const VALID_PALETTES: ColorPalette[] = [
   'warm-sand',
   'midnight',
   'monochrome',
+  'rosewood',
+  'lagoon',
 ];
 
 const DEFAULT_PREFS: Prefs = {
@@ -277,11 +291,13 @@ export default function App() {
     ...DEFAULT_CYCLE_CONFIG,
   }));
   const [onlyActiveCycle, setOnlyActiveCycle] = useState(true);
+  const [financeSection, setFinanceSection] = useState<'overview' | 'cycles' | 'balances'>('overview');
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getInitialThemeMode());
   const sysDark = useSystemDark();
   const theme: 'light' | 'dark' =
     themeMode === 'system' ? (sysDark ? 'dark' : 'light') : themeMode;
   const [settingsOpen, setSettingsOpen] = useState(() => DEV_SHOT?.get('settings') === '1');
+  const [settingsGroup, setSettingsGroup] = useState('');
   const [budgetPeriod, setBudgetPeriodState] = useState<BudgetPeriod>(DEFAULT_BUDGET_PERIOD);
   const textScale = useTextScale();
   const [designStyle, setDesignStyle] = useState<DesignStyle>(() => getInitialDesignStyle());
@@ -296,13 +312,17 @@ export default function App() {
   const bump = useCallback(() => setVersion((v) => v + 1), []);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>(devTab);
-  const [inboxFilter, setInboxFilter] = useState<InboxFilter>('All');
+  const [inboxFilter, setInboxFilter] = useState<InboxViewFilter>('All');
   const [simFilter, setSimFilter] = useState<SimFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedQuery = useDebounced(searchQuery, 150);
   const [selectedThread, setSelectedThread] = useState<ThreadRow | null>(null);
   const [simulateOpen, setSimulateOpen] = useState(false);
   const [newMessageOpen, setNewMessageOpen] = useState(false);
+  const [forwardText, setForwardText] = useState('');
+  const [replyFocus, setReplyFocus] = useState(0);
+  const [vaultPending, setVaultPending] = useState<ThreadRow[]>([]);
+  const [vaultSaved, setVaultSaved] = useState(hasVaultEntries);
   const [latestNotification, setLatestNotification] = useState<NotificationPayload | null>(
     null
   );
@@ -311,8 +331,8 @@ export default function App() {
   const [clipboardClearSecondsLeft, setClipboardClearSecondsLeft] = useState<number | null>(null);
 
   // Contacts, Stocks, and Personal Finance local offline stores
-  const [contacts, setContacts] = useState<SavedContact[]>(() => loadContacts());
-  const [contactsGranted, setContactsGranted] = useState<boolean>(() => loadContactsPermission());
+  const [localContacts, setContacts] = useState<SavedContact[]>(() => loadContacts());
+  const [localContactsGranted, setContactsGranted] = useState<boolean>(() => loadContactsPermission());
   const [stockTrades, setStockTrades] = useState<StockTrade[]>(() => loadStockTrades());
   const [stockLtpMap, setStockLtpMap] = useState<Record<string, number>>(() => loadLtpMap());
   const [manualTransactions, setManualTransactions] = useState<ManualTransaction[]>(() =>
@@ -325,12 +345,13 @@ export default function App() {
   const [epfBalance, setEpfBalance] = useState<number>(() => loadEpfBalance());
 
   const [finance, setFinance] = useState<FinanceSummary | null>(null);
+  const [financeHistory, setFinanceHistory] = useState<FinanceSummary | null>(null);
   const [budget, setBudgetState] = useState<BudgetPlannerSummary | null>(null);
   const [otps, setOtps] = useState<OtpItemView[]>([]);
   const [scan, setScan] = useState<WeeklyScanReport | null>(null);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [remindersLoading, setRemindersLoading] = useState(true);
-  const [counts, setCounts] = useState<InboxCounts | null>(null);
+
 
   const glassActive = designStyle === 'glass' && !degraded;
 
@@ -357,12 +378,9 @@ export default function App() {
         capsAttempt.current = 0;
         setCapsError(false);
         setCaps(c);
-        if (c.defaultSmsRole) {
-          setPrefs((prev) =>
-            prev.operatingMode === 'default_sms'
-              ? prev
-              : { ...prev, operatingMode: 'default_sms' }
-          );
+        if (c.platform === 'android') {
+          const operatingMode = c.defaultSmsRole ? 'default_sms' : 'companion';
+          setPrefs((prev) => prev.operatingMode === operatingMode ? prev : { ...prev, operatingMode });
         }
       })
       .catch(() => {
@@ -372,6 +390,128 @@ export default function App() {
       });
   }, []);
   useEffect(refreshCaps, [refreshCaps]);
+
+  const android = useAndroidMessaging(platform, refreshCaps, bump);
+  const contactsGranted = platform === 'android' ? !!android.status?.contactsGranted : localContactsGranted;
+  const contacts = useMemo(() => {
+    if (!contactsGranted) return [];
+    if (platform !== 'android') return localContacts;
+    const byNumber = new Map(android.phoneContacts.map((contact) => [contact.normalizedPhone, contact]));
+    for (const contact of localContacts) {
+      if (!/^c[1-7]$/.test(contact.id)) byNumber.set(contact.normalizedPhone, contact);
+    }
+    return [...byNumber.values()];
+  }, [platform, contactsGranted, localContacts, android.phoneContacts]);
+  const { preferences, setPreference } = useMessagingPreferences(platform, caps.defaultSmsRole, prefs.colorPalette, themeMode);
+  const { counts, legacyRows } = useInboxTabs(simFilter, version, contacts);
+  const anySim = useInboxTabs('all', version, contacts, simFilter !== 'all');
+  const otpExpires = otpTabExpires(counts?.newestOtpMs ?? 0);
+  const otpVisible = otpExpires > Date.now();
+  const vaultVisible = vaultSaved || vaultPending.length > 0;
+  const showStocks = stockTrades.length > 0 ||
+    ((simFilter === 'all' ? counts : anySim.counts)?.tabs?.Trading ?? 0) > 0;
+  const selection = useInboxSelection(`${activeTab}:${inboxFilter}:${simFilter}:${debouncedQuery}`);
+  const inboxDelete = useInboxDelete(bump, setNotice);
+  const pendingDeleteIds = useMemo(() => new Set(inboxDelete.pending.map((row) => row.threadId)), [inboxDelete.pending]);
+  const toggleSelection = (row: ThreadRow) => {
+    const existing = selection.rows.some((current) => current.threadId === row.threadId);
+    selection.select(existing ? selection.rows.filter((current) => current.threadId !== row.threadId) : [...selection.rows, row]);
+  };
+  const [allSelected, setAllSelected] = useState<ThreadRow[]>([]);
+  const selectAll = async () => {
+    if (!selection.loadAll) return;
+    try {
+      const rows = (await selection.loadAll()).filter((row) => !pendingDeleteIds.has(row.threadId));
+      selection.select(rows);
+      setAllSelected(rows);
+    } catch { setNotice('Could not select the conversations in this tab.'); }
+  };
+  const selectedIds = new Set(selection.rows.map((row) => row.threadId));
+  const selectedAll = allSelected.length > 0 && selectedIds.size === allSelected.length &&
+    allSelected.every((row) => selectedIds.has(row.threadId));
+
+  useEffect(() => {
+    if (!otpExpires) return;
+    const timer = setTimeout(() => setNowMs(Date.now()), Math.max(0, otpExpires - Date.now()));
+    return () => clearTimeout(timer);
+  }, [otpExpires]);
+  useEffect(() => {
+    if (!counts || inboxFilter === 'All') return;
+    if (inboxFilter === 'Vault' || inboxFilter === 'RCS' || inboxFilter === 'Archived' || inboxFilter === 'Starred') return;
+    if ((counts.tabs?.[inboxFilter] ?? 0) === 0 || (inboxFilter === 'OTP' && !otpVisible)) setInboxFilter('All');
+  }, [counts, inboxFilter, otpVisible]);
+  useBackLayer(activeTab === 'inbox' && inboxFilter === 'Vault', () => changeInboxFilter('All'));
+  useBackLayer(selection.rows.length > 0, () => selection.select([]));
+
+  function openSettings(group = '') {
+    setSettingsGroup(group);
+    setSettingsOpen(true);
+  }
+  function navigate(tab: ActiveTab) {
+    if (tab === 'settings') { openSettings(); return; }
+    if (tab === 'finance') setFinanceSection('overview');
+    setSelectedThread(null);
+    setReplyFocus(0);
+    if (inboxFilter === 'Vault') { setInboxFilter('All'); setVaultPending([]); }
+    if (tab !== 'inbox') setVaultPending([]);
+    setActiveTab(tab);
+  }
+  function changeInboxFilter(filter: InboxViewFilter) {
+    setSelectedThread(null);
+    if (filter !== 'Vault') setVaultPending([]);
+    setInboxFilter(filter);
+  }
+
+  async function grantPermissions(set: Permission[]) {
+    try { await android.grant(set); }
+    catch { setNotice('This Android build could not request the selected permissions.'); }
+  }
+
+  async function openAndroidSettings(command: string, args?: Record<string, unknown>) {
+    try { await androidCommand(platform, command, args); }
+    catch { setNotice('This Android build could not open that system setting.'); }
+  }
+
+  function canInboxAct(action: SwipeAction, rows: ThreadRow[]) {
+    if (!rows.length) return false;
+    const [row] = rows;
+    if (action === 'delete') return !caps.readOnly;
+    if (action === 'vault') return platform === 'android';
+    if (action === 'forward') return caps.canSend && rows.length === 1;
+    if (action === 'reply') return (caps.canSend ||
+      (platform === 'android' && row.isRcsCapable && prefs.operatingMode === 'companion' &&
+        preferences['messaging.rcs.companion'] && !!android.status?.notificationListenerEnabled)) && rows.length === 1 &&
+      row.senderKind.type !== 'DltHeader' && row.senderKind.type !== 'Alphanumeric';
+    return false;
+  }
+
+  function inboxAction(action: SwipeAction, rows: ThreadRow[]) {
+    if (action === 'none') return;
+    if (!canInboxAct(action, rows)) {
+      setNotice('This action is unavailable for the selected conversations.');
+      return;
+    }
+    selection.select([]);
+    const [row] = rows;
+    if (action === 'reply') {
+      setSelectedThread(row);
+      setReplyFocus((value) => value + 1);
+    } else if (action === 'forward') {
+      void messagesPage(row.threadId, null, 1).then(({ messages }) => {
+        const body = messages[0]?.sms.id === row.latestMessageId ? messages[0].sms.body : row.preview;
+        if (!body.trim()) { setNotice('This message has no text to forward.'); return; }
+        setForwardText(body);
+        setNewMessageOpen(true);
+      }).catch(() => setNotice('Could not load the message to forward.'));
+    } else if (action === 'delete') {
+      setSelectedThread(null);
+      inboxDelete.queue(rows);
+    } else {
+      setVaultPending(rows);
+      setSelectedThread(null);
+      setInboxFilter('Vault');
+    }
+  }
 
   // Android: receivers / notification actions change the store with the UI
   // open; a draft from another app (SENDTO) opens the compose sheet.
@@ -576,20 +716,15 @@ export default function App() {
       .catch(() => {});
   }, [bump]);
 
-  // Unread badge, sidebar counts and the 10,000 capacity meter (one query).
   useEffect(() => {
-    fetchInboxCounts()
-      .then(setCounts)
-      .catch(() => {});
-  }, [version]);
-
-  useEffect(() => {
-    if (activeTab !== 'finance') return;
+    if (activeTab !== 'finance' && activeTab !== 'budget') return;
     let live = true;
-    Promise.all([fetchFinanceSummary(onlyActiveCycle), fetchBudgetStats(onlyActiveCycle)])
-      .then(([f, b]) => {
+    const history = fetchFinanceSummary(false);
+    Promise.all([onlyActiveCycle ? fetchFinanceSummary(true) : history, fetchBudgetStats(onlyActiveCycle), history])
+      .then(([f, b, all]) => {
         if (!live) return;
         setFinance(f);
+        setFinanceHistory(all);
         setBudgetState(b);
       })
       .catch(() => {});
@@ -625,7 +760,6 @@ export default function App() {
     };
   }, [version]);
 
-  const pendingRemindersCount = reminders.filter((r) => !r.isDone).length;
   const completedReminderIds = reminders.filter((r) => r.isDone).map((r) => r.smsId);
 
   // ---- handlers ---------------------------------------------------------------
@@ -633,6 +767,7 @@ export default function App() {
     setActiveTab('inbox');
     setInboxFilter('All');
     setSearchQuery('');
+    setReplyFocus(0);
     const row = await getThread(threadId).catch(() => null);
     if (row) setSelectedThread(row);
   }, []);
@@ -750,6 +885,24 @@ export default function App() {
     }, 350);
   };
 
+  const handleChangeMonthlyBudget = (limit: number) => {
+    if (!budget) return;
+    const weighted = budget.totalBudget > 0 ? budget.categories : budget.categories.map((category) =>
+      ({ ...category, limit: DEFAULT_BUDGET_LIMITS[category.category] }));
+    const total = weighted.reduce((sum, category) => sum + category.limit, 0);
+    let distributed = 0;
+    let weight = 0;
+    const limits = { ...DEFAULT_BUDGET_LIMITS };
+    for (const category of weighted) {
+      weight += category.limit;
+      const cumulative = Math.round(limit * weight / total);
+      limits[category.category] = cumulative - distributed;
+      distributed = cumulative;
+    }
+    window.clearTimeout(budgetTimer.current);
+    setBudget(limits).then(bump).catch(() => setNotice('Could not save the monthly budget.'));
+  };
+
   const handleChangeBudgetPeriod = (next: BudgetPeriod) => {
     const prev = budgetPeriod;
     setBudgetPeriodState(next);
@@ -820,7 +973,7 @@ export default function App() {
       saveContacts(next);
       return next;
     });
-    if (!contactsGranted) {
+    if (platform === 'web' && !contactsGranted) {
       setContactsGranted(true);
       saveContactsPermission(true);
     }
@@ -841,9 +994,10 @@ export default function App() {
     body: string;
     simSlot: 0 | 1;
   }) => {
+    const signature = caps.defaultSmsRole && preferences['messaging.signature'].trim();
     const res = await queueOutgoing({
       address: payload.address,
-      body: payload.body,
+      body: signature ? `${payload.body}\n${signature}` : payload.body,
       simSlot: payload.simSlot,
     });
     setActiveTab('inbox');
@@ -851,11 +1005,7 @@ export default function App() {
     setSearchQuery('');
     setSelectedThread(res.thread);
     bump();
-    setNotice(
-      prefs.operatingMode === 'companion'
-        ? `Sent to ${payload.contactName || payload.address}.`
-        : `Queued SMS to ${payload.contactName || payload.address} via SIM ${payload.simSlot + 1}.`
-    );
+    setNotice(`Queued SMS to ${payload.contactName || payload.address} via SIM ${payload.simSlot + 1}.`);
   };
 
   const handleAddStockTrade = (trade: StockTrade) => {
@@ -957,7 +1107,7 @@ export default function App() {
         setNowMs(Date.now());
         if (r.notification.notify) setLatestNotification(r.notification);
         setActiveTab('inbox');
-        setInboxFilter(r.thread.classification.category === 'Spam' ? 'Spam' : 'All');
+        setInboxFilter('All');
         bump();
         setSelectedThread(r.thread);
       })
@@ -993,12 +1143,21 @@ export default function App() {
 
           <TopBar
             activeTab={activeTab}
-            onSelectTab={setActiveTab}
-            onOpenNewMessage={caps.canSend ? () => setNewMessageOpen(true) : undefined}
+            onSelectTab={navigate}
+            onOpenNewMessage={caps.canSend && activeTab === 'inbox' ? () => setNewMessageOpen(true) : undefined}
             unreadCount={counts?.unread ?? 0}
-            pendingReminderCount={pendingRemindersCount}
             designStyle={glassActive ? 'glass' : 'solid'}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => openSettings(activeTab === 'inbox' ? 'Inbox & Messaging' : activeTab === 'reminders' ? 'Vault & Backup' : activeTab)}
+            sim={simFilter}
+            simSlots={caps.simSlots}
+            onChangeSim={setSimFilter}
+            selection={activeTab === 'inbox' && selection.rows.length > 0 && (
+              <InboxSelectionBar count={selection.rows.length} all={selectedAll}
+                close={() => selection.select([])}
+                onToggleAll={() => selectedAll ? selection.select([]) : void selectAll()}
+                disabled={(action) => !canInboxAct(action, selection.rows)}
+                action={(action) => inboxAction(action, selection.rows)} />
+            )}
           />
 
           <m.div
@@ -1008,18 +1167,41 @@ export default function App() {
             transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             className="flex-1 flex min-h-0 overflow-hidden"
           >
+            {activeTab === 'inbox' && inboxFilter === 'Vault' && (
+              <ManualVault key={preferences['vault.lock']} platform={platform} lock={preferences['vault.lock']} pending={vaultPending}
+                onSaved={() => { setVaultPending([]); setVaultSaved(hasVaultEntries()); }}
+                onSettings={() => openSettings('Vault & Backup')} onBack={() => changeInboxFilter('All')} />
+            )}
             {activeTab === 'inbox' && (
+              <div className={inboxFilter === 'Vault' ? 'hidden' : 'flex flex-1 min-w-0'}>
               <InboxView
                 version={version}
                 activeFilter={inboxFilter}
-                onChangeFilter={setInboxFilter}
+                onChangeFilter={changeInboxFilter}
+                legacyRows={legacyRows}
+                otpVisible={otpVisible}
+                vaultVisible={vaultVisible}
+                preferences={preferences}
+                selectedRows={selection.rows}
+                onRegisterAll={selection.register}
+                onToggleSelected={toggleSelection}
+                onSelectAll={() => void selectAll()}
+                onAction={inboxAction}
+                canAct={canInboxAct}
+                pendingDeleteIds={pendingDeleteIds}
+                replyFocus={replyFocus}
+                companionReplyAvailable={!!android.status?.notificationListenerEnabled}
+                companionKey={selectedThread ? android.replyKey(selectedThread.threadId) : undefined}
+                pinned={inboxFilter === 'Vault' ? null : <PinnedReminders reminders={reminders}
+                  enabled={preferences['reminders.payment']} nowMs={nowMs}
+                  onDone={handleToggleReminderDone} onOpen={handleJumpToThread} onAll={() => navigate('reminders')} />}
                 simFilter={simFilter}
                 onChangeSimFilter={setSimFilter}
                 searchQuery={searchQuery}
                 debouncedQuery={debouncedQuery}
                 onChangeSearch={setSearchQuery}
                 selectedThread={selectedThread}
-                onSelectThread={setSelectedThread}
+                onSelectThread={(thread) => { setReplyFocus(0); setSelectedThread(thread); }}
                 onThreadPatched={(patch) =>
                   setSelectedThread((prev) => (prev ? { ...prev, ...patch } : prev))
                 }
@@ -1029,20 +1211,7 @@ export default function App() {
                 onCopyOtp={handleCopyOtp}
                 completedReminderIds={completedReminderIds}
                 onToggleReminderDone={handleToggleReminderDone}
-                theme={theme}
-                onToggleTheme={() => setThemeMode(theme === 'dark' ? 'light' : 'dark')}
-                designStyle={designStyle}
-                glassActive={glassActive}
-                onChangeDesignStyle={(s) => {
-                  setDesignStyle(s);
-                  if (s === 'glass') setDegraded(!glassSupported() || prefersReducedTransparency());
-                }}
                 autoTranslateToEnglish={prefs.autoTranslateToEnglish}
-                onToggleAutoTranslate={() =>
-                  patchPrefs({ autoTranslateToEnglish: !prefs.autoTranslateToEnglish })
-                }
-                secureScreen={platform === 'android' ? prefs.secureScreen : undefined}
-                onToggleSecureScreen={() => patchPrefs({ secureScreen: !prefs.secureScreen })}
                 onLoadSample={import.meta.env.DEV ? handleLoadSample : undefined}
                 isLoadingSample={isLoadingSample}
                 onGoToBackup={() => setActiveTab('reminders')}
@@ -1059,11 +1228,18 @@ export default function App() {
                     : undefined
                 }
               />
+              </div>
             )}
 
-            {activeTab === 'finance' &&
+            {(activeTab === 'finance' || activeTab === 'budget') &&
               (finance && budget ? (
                 <FinanceView
+                  key={activeTab === 'finance' ? financeSection : 'budget'}
+                  page={activeTab}
+                  initialFinanceTab={financeSection}
+                  onOpenSettings={() => openSettings(activeTab)}
+                  onChangeMonthlyBudget={handleChangeMonthlyBudget}
+                  historySummary={financeHistory ?? finance}
                   summary={finance}
                   budgetStats={budget}
                   cycleConfig={cycleConfig}
@@ -1145,6 +1321,7 @@ export default function App() {
               />
             )}
           </m.div>
+          <BottomNav activeTab={settingsOpen ? 'settings' : activeTab} onSelectTab={navigate} showStocks={showStocks} />
 
           {import.meta.env.DEV && SimulateSmsModal && simulateOpen && (
             <Suspense fallback={null}>
@@ -1156,12 +1333,15 @@ export default function App() {
             </Suspense>
           )}
 
-          <NewMessageModal
-            isOpen={newMessageOpen}
-            onClose={() => setNewMessageOpen(false)}
+          {newMessageOpen && caps.canSend && <NewMessageModal
+            isOpen
+            initialBody={forwardText}
+            preferences={preferences}
+            onClose={() => { setNewMessageOpen(false); setForwardText(''); }}
             contacts={contacts}
             contactsGranted={contactsGranted}
             onGrantContacts={() => {
+              if (platform === 'android') { void grantPermissions(['contacts']); return; }
               setContactsGranted(true);
               saveContactsPermission(true);
             }}
@@ -1169,7 +1349,7 @@ export default function App() {
             onSend={handleSendNewMessage}
             simSlots={caps.simSlots}
             companionMode={prefs.operatingMode === 'companion'}
-          />
+          />}
 
           <NotificationBanner
             notification={latestNotification}
@@ -1206,6 +1386,16 @@ export default function App() {
 
           {settingsOpen && (
             <SettingsSheet
+              initialGroup={settingsGroup}
+              platform={platform}
+              nativeStatus={android.status}
+              preferences={preferences}
+              setPreference={setPreference}
+              onGrant={grantPermissions}
+              onOpenAndroidSettings={openAndroidSettings}
+              onOpenVault={() => { setSettingsOpen(false); setSelectedThread(null); setInboxFilter('Vault'); setActiveTab('inbox'); }}
+              onOpenBackup={() => { setSettingsOpen(false); navigate('reminders'); }}
+              onOpenBudget={() => { setSettingsOpen(false); navigate('budget'); }}
               onClose={() => setSettingsOpen(false)}
               themeMode={themeMode}
               onChangeThemeMode={setThemeMode}
@@ -1226,6 +1416,10 @@ export default function App() {
               }
               operatingMode={prefs.operatingMode}
               onChangeOperatingMode={(mode) => {
+                if (platform === 'android') {
+                  if (mode === 'companion') void openAndroidSettings('open_default_sms_app_settings');
+                  return;
+                }
                 patchPrefs({ operatingMode: mode });
                 setNotice(
                   mode === 'companion'
@@ -1241,7 +1435,8 @@ export default function App() {
               onToggleWidgetPreviews={() => patchPrefs({ widgetPreviews: !prefs.widgetPreviews })}
               defaultSmsRole={platform === 'android' ? caps.defaultSmsRole : undefined}
               onRequestRole={handleRequestRole}
-              onOpenFinance={() => {
+              onOpenFinance={(section) => {
+                setFinanceSection(section);
                 setSettingsOpen(false);
                 setSelectedThread(null);
                 setActiveTab('finance');
@@ -1262,6 +1457,12 @@ export default function App() {
             />
           )}
 
+          {inboxDelete.pending.length > 0 && (
+            <div role="status" className="fixed bottom-20 inset-x-4 z-50 mx-auto max-w-md rounded-xl bg-slate-900 text-white flex items-center justify-between px-4 py-2 text-sm shadow-xl">
+              <span>Deleting {inboxDelete.pending.length} {inboxDelete.pending.length === 1 ? 'conversation' : 'conversations'}</span>
+              <button type="button" onClick={inboxDelete.undo} className="p-2 font-bold text-sky-200">Undo</button>
+            </div>
+          )}
           {notice && (
             <div
               role="status"

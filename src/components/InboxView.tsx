@@ -1,37 +1,55 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Database,
-  Moon,
   PenSquare,
   Search,
+  Ellipsis,
   Sparkles,
-  Sun,
   X,
 } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef } from 'react';
-import type { DesignStyle } from './TopBar';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { OperatingMode } from './SettingsSheet';
 import { ThreadPane } from './ThreadPane';
 import type {
   Capabilities,
   Category,
-  InboxCounts,
   InboxFilter,
   SimFilter,
   ThreadRow,
 } from '../api';
 import {
   looksLikePhoneNumber,
+  normalizePhone,
   resolveContactName,
   type SavedContact,
 } from '../engine/contacts';
 import { useThreadList, useTranslation } from '../hooks/data';
+import { collectThreads, INBOX_TABS, rowInboxTab, type InboxTab, type InboxTabCounts, type InboxViewFilter } from '../api/inboxTabs';
+import { type MessagingPreferences, type SwipeAction } from '../api/messagingPreferences';
+import { useInboxGesture } from '../hooks/useInboxGesture';
+import { useBackLayer } from '../utils/backStack';
+import { InboxActionMenu, INBOX_ACTIONS } from './InboxActions';
 import { formatMoney, formatShortTime, getInitials } from '../utils/format';
 
 interface InboxViewProps {
   version: number;
-  activeFilter: InboxFilter;
-  onChangeFilter: (filter: InboxFilter) => void;
+  activeFilter: InboxViewFilter;
+  onChangeFilter: (filter: InboxViewFilter) => void;
+  legacyRows: ThreadRow[] | null;
+  pendingDeleteIds: ReadonlySet<number>;
+  otpVisible: boolean;
+  vaultVisible: boolean;
+  preferences: MessagingPreferences;
+  selectedRows: ThreadRow[];
+  onRegisterAll: (load: () => Promise<ThreadRow[]>) => void;
+  onToggleSelected: (row: ThreadRow) => void;
+  onSelectAll: () => void;
+  onAction: (action: SwipeAction, rows: ThreadRow[]) => void;
+  canAct: (action: SwipeAction, rows: ThreadRow[]) => boolean;
+  pinned: ReactNode;
+  replyFocus: number;
+  companionReplyAvailable: boolean;
+  companionKey?: string;
   simFilter: SimFilter;
   onChangeSimFilter: (sim: SimFilter) => void;
   searchQuery: string;
@@ -41,21 +59,12 @@ interface InboxViewProps {
   onSelectThread: (thread: ThreadRow | null) => void;
   onThreadPatched: (patch: Partial<ThreadRow>) => void;
   onChanged: () => void;
-  counts: InboxCounts | null;
+  counts: InboxTabCounts | null;
   caps: Capabilities;
   onCopyOtp: (code: string) => Promise<boolean>;
   completedReminderIds: number[];
   onToggleReminderDone: (smsId: number) => void;
-  theme: 'light' | 'dark';
-  onToggleTheme: () => void;
-  designStyle: DesignStyle;
-  glassActive: boolean;
-  onChangeDesignStyle: (style: DesignStyle) => void;
   autoTranslateToEnglish: boolean;
-  onToggleAutoTranslate: () => void;
-  /** Android only (undefined hides the control): FLAG_SECURE on every screen. */
-  secureScreen?: boolean;
-  onToggleSecureScreen: () => void;
   onLoadSample?: () => void;
   isLoadingSample: boolean;
   onGoToBackup: () => void;
@@ -69,16 +78,9 @@ interface InboxViewProps {
   onOpenSimulate?: () => void;
 }
 
-const PRIMARY_FILTERS: InboxFilter[] = [
-  'All',
-  'Personal',
-  'Priority',
-  'Transactions',
-  'Promotions',
-  'Spam',
-];
-
-const SECONDARY_FILTERS: InboxFilter[] = ['RCS', 'Starred', 'Archived'];
+const COLLECTIONS = ['RCS', 'Starred', 'Archived'] as const;
+const NO_ROWS: ThreadRow[] = [];
+const byNewest = (a: ThreadRow, b: ThreadRow) => b.latestTs - a.latestTs || b.threadId - a.threadId;
 
 /** Row height: 24 px padding + 2 px slack, plus the text block (name 18.9 +
  *  2 + preview 2 x 16.85 + 4 + meta ~16 = ~75 px at scale 1), which grows
@@ -86,15 +88,6 @@ const SECONDARY_FILTERS: InboxFilter[] = ['RCS', 'Starred', 'Archived'];
 const ROW_BASE = 26;
 const ROW_TEXT = 76;
 const rowHeightFor = (scale: number) => Math.round(ROW_BASE + ROW_TEXT * scale);
-
-function FilterCount({ n }: { n: number | undefined }) {
-  if (n === undefined) return null;
-  return (
-    <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
-      {n.toLocaleString('en-IN')}
-    </span>
-  );
-}
 
 function categoryAvatarClass(cat: Category): string {
   switch (cat) {
@@ -119,6 +112,11 @@ interface RowProps {
   nowMs: number;
   rowHeight: number;
   onSelect: (t: ThreadRow) => void;
+  onMenu: (t: ThreadRow) => void;
+  onAction: InboxViewProps['onAction'];
+  swipe: readonly [SwipeAction, SwipeAction];
+  selectionMode: boolean;
+  inboxTab: string;
 }
 
 const ThreadListRow = memo(function ThreadListRow({
@@ -129,7 +127,18 @@ const ThreadListRow = memo(function ThreadListRow({
   nowMs,
   rowHeight,
   onSelect,
+  onMenu,
+  onAction,
+  swipe,
+  selectionMode,
+  inboxTab,
 }: RowProps) {
+  const gesture = useInboxGesture(
+    () => onMenu(thread),
+    (action) => { if (!selectionMode) onAction(action, [thread]); },
+    selectionMode ? 'none' : swipe[0], selectionMode ? 'none' : swipe[1]
+  );
+  const actionHint = INBOX_ACTIONS.find(({ id }) => id === (gesture.offset > 0 ? swipe[0] : swipe[1]));
   const tr = useTranslation(thread.preview || null);
   const needs = tr?.needsTranslation ?? false;
   const snippet = autoTranslate && needs && tr ? tr.translatedText : thread.preview;
@@ -146,12 +155,23 @@ const ThreadListRow = memo(function ThreadListRow({
           : null;
 
   return (
-    <button
+    <div className="relative group overflow-hidden">
+      {gesture.offset !== 0 && actionHint && (
+        <div aria-hidden="true" className={`absolute inset-0 flex items-center gap-2 px-4 text-xs font-bold bg-slate-100 dark:bg-slate-800 ${gesture.offset < 0 ? 'justify-end' : ''}`}>
+          <actionHint.icon size={17} />{actionHint.label}
+        </div>
+      )}
+      <button
       type="button"
-      onClick={() => onSelect(thread)}
-      style={{ height: rowHeight }}
-      className={`w-full text-left px-4 py-3 flex items-start gap-3 transition-colors border-b border-slate-100/80 dark:border-slate-800/80 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-blue-600 ${
-        selected ? 'bg-blue-50/80 dark:bg-blue-950/35' : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+      {...gesture.handlers}
+      aria-pressed={selectionMode ? selected : undefined}
+      onClick={() => {
+        if (!gesture.suppressClick.current) onSelect(thread);
+        gesture.suppressClick.current = false;
+      }}
+      style={{ height: rowHeight, transform: gesture.offset ? `translateX(${gesture.offset}px)` : undefined }}
+      className={`relative touch-pan-y select-none w-full text-left px-4 py-3 flex items-start gap-3 transition-colors border-b border-slate-100/80 dark:border-slate-800/80 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-blue-600 ${
+        selected ? 'bg-blue-50 dark:bg-blue-950/70' : 'bg-white/60 dark:bg-slate-900/70 hover:bg-slate-50 dark:hover:bg-slate-800'
       }`}
     >
       <div
@@ -163,7 +183,7 @@ const ThreadListRow = memo(function ThreadListRow({
         {getInitials(resolvedName)}
       </div>
 
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 pr-7">
         <div className="flex items-baseline justify-between gap-2">
           <span
             className={`ts-name truncate ${
@@ -194,9 +214,11 @@ const ThreadListRow = memo(function ThreadListRow({
         </div>
 
         <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-          <span>{thread.classification.category}</span>
+          <span>{inboxTab}</span>
           <span aria-hidden="true">·</span>
-          <span>{thread.isRcsCapable ? 'RCS' : `SIM ${thread.simSlot + 1}`}</span>
+          <span className={thread.isRcsCapable ? 'rounded bg-violet-100 px-1 font-bold text-violet-900 dark:bg-violet-950 dark:text-violet-200' : ''}>
+            {thread.isRcsCapable ? 'RCS' : `SIM ${thread.simSlot + 1}`}
+          </span>
           {highlightMeta && (
             <>
               <span aria-hidden="true">·</span>
@@ -215,7 +237,12 @@ const ThreadListRow = memo(function ThreadListRow({
           )}
         </div>
       </div>
-    </button>
+      </button>
+      <button type="button" aria-label={`Actions for ${resolvedName}`} onClick={() => onMenu(thread)}
+        className="absolute right-2 top-7 rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">
+        <Ellipsis size={17} />
+      </button>
+    </div>
   );
 });
 
@@ -224,6 +251,10 @@ function ThreadList({
   hasMore,
   loadMore,
   selectedId,
+  selectedRows,
+  onMenu,
+  onAction,
+  swipe,
   autoTranslate,
   nowMs,
   onSelect,
@@ -236,6 +267,10 @@ function ThreadList({
   hasMore: boolean;
   loadMore: () => void;
   selectedId: number | null;
+  selectedRows: ThreadRow[];
+  onMenu: RowProps['onMenu'];
+  onAction: RowProps['onAction'];
+  swipe: RowProps['swipe'];
   autoTranslate: boolean;
   nowMs: number;
   onSelect: (t: ThreadRow) => void;
@@ -245,6 +280,7 @@ function ThreadList({
   contactsGranted: boolean;
 }) {
   const rowHeight = rowHeightFor(textScale);
+  const selectedIds = new Set(selectedRows.map((row) => row.threadId));
   const virt = useVirtualizer({
     count: threads.length,
     getScrollElement: () => scrollRef.current,
@@ -287,7 +323,12 @@ function ThreadList({
             <ThreadListRow
               thread={t}
               resolvedName={resolvedName}
-              selected={selectedId === t.threadId}
+              selected={selectedIds.size > 0 ? selectedIds.has(t.threadId) : selectedId === t.threadId}
+              selectionMode={selectedIds.size > 0}
+              onMenu={onMenu}
+              onAction={onAction}
+              swipe={swipe}
+              inboxTab={rowInboxTab(t, savedName !== null)}
               autoTranslate={autoTranslate}
               nowMs={nowMs}
               rowHeight={rowHeight}
@@ -300,10 +341,51 @@ function ThreadList({
   );
 }
 
+function InboxDesktopTools({ counts, onOpenSimulate, onLoadSample, isLoadingSample }: Pick<InboxViewProps,
+  'counts' | 'onOpenSimulate' | 'onLoadSample' | 'isLoadingSample'>) {
+  return (
+    <aside aria-label="Inbox tools" className="hidden lg:flex w-48 shrink-0 flex-col gap-4 self-start bg-white dark:bg-slate-900 glass-panel rounded-3xl border border-slate-200 dark:border-slate-800 p-4">
+      {counts && (
+        <div className="space-y-1.5">
+          <p className="text-xs font-bold">History storage</p>
+          <p className="text-xs tabular-nums">{counts.totalMessages.toLocaleString('en-IN')} / {counts.capacity.toLocaleString('en-IN')}+</p>
+          <progress aria-label="Stored SMS history" value={Math.min(counts.totalMessages, counts.capacity)} max={counts.capacity}
+            className="block w-full h-2 accent-blue-700" />
+        </div>
+      )}
+      {onOpenSimulate && (
+        <button type="button" onClick={onOpenSimulate} className="flex items-center gap-2 text-xs font-semibold">
+          <Sparkles size={14} />Simulate SMS
+        </button>
+      )}
+      {onLoadSample && (
+        <button type="button" onClick={onLoadSample} disabled={isLoadingSample} className="flex items-center gap-2 text-xs font-semibold disabled:opacity-50">
+          <Database size={14} />{isLoadingSample ? 'Indexing sample SMS…' : 'Load 10,000 sample SMS'}
+        </button>
+      )}
+    </aside>
+  );
+}
+
 export function InboxView({
   version,
   activeFilter,
   onChangeFilter,
+  legacyRows,
+  pendingDeleteIds,
+  otpVisible,
+  vaultVisible,
+  preferences,
+  selectedRows,
+  onRegisterAll,
+  onToggleSelected,
+  onSelectAll,
+  onAction,
+  canAct,
+  pinned,
+  replyFocus,
+  companionReplyAvailable,
+  companionKey,
   simFilter,
   onChangeSimFilter,
   searchQuery,
@@ -318,15 +400,7 @@ export function InboxView({
   onCopyOtp,
   completedReminderIds,
   onToggleReminderDone,
-  theme,
-  onToggleTheme,
-  designStyle,
-  glassActive,
-  onChangeDesignStyle,
   autoTranslateToEnglish,
-  onToggleAutoTranslate,
-  secureScreen,
-  onToggleSecureScreen,
   onLoadSample,
   isLoadingSample,
   onGoToBackup,
@@ -339,20 +413,45 @@ export function InboxView({
   onOpenNewMessage,
   onOpenSimulate,
 }: InboxViewProps) {
-  const { threads, hasMore, loading, error, loadMore } = useThreadList(
-    activeFilter,
-    simFilter,
-    debouncedQuery,
-    version
-  );
+  const collection = COLLECTIONS.find((entry) => entry === activeFilter);
+  const backendFilter: InboxFilter = collection ?? 'All';
+  const clientFilter = !collection && legacyRows !== null;
+  const serverTab = !clientFilter ? INBOX_TABS.find((tab): tab is Exclude<InboxTab, 'Vault'> => tab === activeFilter && tab !== 'Vault') : undefined;
+  const saved = useMemo(() => new Set(contactsGranted ? contacts.map((c) => c.normalizedPhone) : []), [contacts, contactsGranted]);
+  const matchesTab = useCallback((row: ThreadRow) =>
+    activeFilter === 'All' || rowInboxTab(row, saved.has(normalizePhone(row.sender))) === activeFilter,
+  [activeFilter, saved]);
+  const source = useThreadList(backendFilter, simFilter, debouncedQuery, version, serverTab, !clientFilter || !!debouncedQuery);
+  const spam = useThreadList('Spam', simFilter, clientFilter ? debouncedQuery : '', version, undefined, clientFilter && !!debouncedQuery);
+  const tabRows = useMemo(() => clientFilter
+    ? (debouncedQuery ? [...source.threads, ...spam.threads] : legacyRows ?? NO_ROWS).filter(matchesTab).sort(byNewest)
+    : source.threads, [clientFilter, debouncedQuery, source.threads, spam.threads, legacyRows, matchesTab]);
+  const threads = tabRows.filter((row) => !pendingDeleteIds.has(row.threadId));
+  const loading = (!clientFilter || !!debouncedQuery) && (source.loading || (clientFilter && spam.loading));
+  const error = !clientFilter || debouncedQuery ? source.error ?? (clientFilter ? spam.error : null) : null;
+  const { loadMore } = source;
+  const hasMore = clientFilter ? false : source.hasMore;
   const listRef = useRef<HTMLDivElement>(null);
   const noFilters = !searchQuery && activeFilter === 'All' && simFilter === 'all';
   const companionMode = operatingMode === 'companion';
-
-  const visibleSecondaryFilters = useMemo(() => {
-    const showRcs = caps.rcs || companionMode || (counts?.filters.RCS ?? 0) > 0;
-    return SECONDARY_FILTERS.filter((f) => (f === 'RCS' ? showRcs : true));
-  }, [caps.rcs, companionMode, counts?.filters.RCS]);
+  const [menu, setMenu] = useState<ThreadRow | null>(null);
+  const visibleTabs = INBOX_TABS.filter((tab) => {
+    if (tab === 'All') return true;
+    if (tab === 'Vault') return vaultVisible;
+    return (counts?.tabs?.[tab] ?? 0) > 0 && (tab !== 'OTP' || otpVisible);
+  });
+  useBackLayer(menu !== null, () => setMenu(null));
+  useEffect(() => { listRef.current?.scrollTo(0, 0); }, [activeFilter, simFilter, debouncedQuery]);
+  useEffect(() => {
+    onRegisterAll(async () => {
+      if (clientFilter && !debouncedQuery) return tabRows;
+    if (clientFilter) {
+      const [all, promotions] = await Promise.all([collectThreads('All', simFilter, debouncedQuery), collectThreads('Spam', simFilter, debouncedQuery)]);
+      return [...all, ...promotions].filter(matchesTab).sort(byNewest);
+    }
+      return collectThreads(backendFilter, simFilter, debouncedQuery, serverTab);
+    });
+  }, [onRegisterAll, clientFilter, tabRows, backendFilter, simFilter, debouncedQuery, serverTab, matchesTab]);
 
   const selectedResolvedName = useMemo(() => {
     if (!selectedThread) return null;
@@ -372,287 +471,7 @@ export function InboxView({
 
   return (
     <div className="flex-1 flex min-h-0 overflow-hidden bg-slate-50 dark:bg-slate-950 glass:bg-transparent lg:p-3 lg:gap-3">
-      {/* Pane 1: Desktop Category, RCS, SIM, Capacity, Translation & Surface Style Rail */}
-      <aside
-        aria-label="Inbox folders and SIM filter"
-        className="hidden lg:flex w-60 shrink-0 flex-col justify-between bg-white dark:bg-slate-900 glass-panel lg:rounded-3xl border-r lg:border border-slate-200/80 dark:border-slate-800 px-3.5 py-3.5 overflow-y-auto smooth-scroll-layer"
-      >
-        <div className="space-y-3.5">
-          <div>
-            <h2 className="px-2.5 font-mono text-[10px] uppercase tracking-widest font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
-              Categories
-            </h2>
-            <div className="space-y-0.5">
-              {PRIMARY_FILTERS.map((filter) => {
-                const active = activeFilter === filter;
-                return (
-                  <button
-                    key={filter}
-                    type="button"
-                    onClick={() => onChangeFilter(filter)}
-                    aria-pressed={active}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 text-sm rounded-xl transition-colors ${
-                      active
-                        ? 'snipt-accent-bg snipt-accent-on-solid font-semibold shadow-xs'
-                        : 'text-slate-700 hover:bg-slate-100/80 dark:text-slate-300 dark:hover:bg-slate-800/70'
-                    }`}
-                  >
-                    <span className="truncate">{filter}</span>
-                    {counts?.filters[filter] !== undefined && (
-                      <span
-                        className={`font-mono text-xs tabular-nums ${
-                          active ? 'opacity-85' : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {counts.filters[filter].toLocaleString('en-IN')}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
-            <h2 className="px-2.5 font-mono text-[10px] uppercase tracking-widest font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
-              Collections
-            </h2>
-            <div className="space-y-0.5">
-              {visibleSecondaryFilters.map((filter) => {
-                const active = activeFilter === filter;
-                return (
-                  <button
-                    key={filter}
-                    type="button"
-                    onClick={() => onChangeFilter(filter)}
-                    aria-pressed={active}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 text-sm rounded-xl transition-colors ${
-                      active
-                        ? 'snipt-accent-bg snipt-accent-on-solid font-semibold shadow-xs'
-                        : 'text-slate-700 hover:bg-slate-100/80 dark:text-slate-300 dark:hover:bg-slate-800/70'
-                    }`}
-                  >
-                    <span className="truncate">
-                      {filter === 'RCS' ? 'RCS Chats' : filter}
-                    </span>
-                    {counts?.filters[filter] !== undefined && (
-                      <span
-                        className={`font-mono text-xs tabular-nums ${
-                          active ? 'opacity-85' : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {counts.filters[filter].toLocaleString('en-IN')}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
-            <h2 className="px-2.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
-              Dual-SIM Filter
-            </h2>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
-              {(
-                [
-                  { id: 'all', label: 'All' },
-                  { id: 0, label: 'SIM 1' },
-                  { id: 1, label: 'SIM 2' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={String(item.id)}
-                  type="button"
-                  onClick={() => onChangeSimFilter(item.id)}
-                  className={`py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    simFilter === item.id
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <p className="mt-1.5 px-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Uses the SIM slot recorded on each message.
-            </p>
-          </div>
-
-          {/* 10,000+ SMS History Capacity Meter */}
-          {counts && (
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
-              <div className="px-1 flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-600 dark:text-slate-400">
-                  History Storage
-                </span>
-                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 font-medium">
-                  {counts.totalMessages.toLocaleString('en-IN')} /{' '}
-                  {counts.capacity.toLocaleString('en-IN')}+
-                </span>
-              </div>
-              <div
-                role="meter"
-                aria-label="Stored SMS history"
-                aria-valuemin={0}
-                aria-valuemax={counts.capacity}
-                aria-valuenow={Math.min(counts.totalMessages, counts.capacity)}
-                className="h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden"
-              >
-                <div
-                  className="h-full bg-blue-700 dark:bg-blue-500 rounded-full"
-                  style={{
-                    width: `${Math.min(100, Math.max(4, (counts.totalMessages / counts.capacity) * 100))}%`,
-                  }}
-                />
-              </div>
-            </div>
-          )}
-
-          {(onOpenSimulate || (import.meta.env.DEV && onLoadSample)) && (
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
-              {onOpenSimulate && (
-                <button
-                  type="button"
-                  onClick={onOpenSimulate}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-lg transition-colors"
-                >
-                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Simulate Incoming SMS</span>
-                </button>
-              )}
-              {import.meta.env.DEV && onLoadSample && (
-                <button
-                  type="button"
-                  onClick={onLoadSample}
-                  disabled={isLoadingSample}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 rounded-lg transition-colors"
-                >
-                  <Database className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{isLoadingSample ? 'Indexing 10,000...' : 'Load 10,000 sample SMS'}</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Offline Lightweight Language Pack Toggle */}
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1">
-            <div className="px-1 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                Translate to English
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={autoTranslateToEnglish}
-                aria-label="Auto-translate Hindi, Urdu, Hinglish and regional SMS to English"
-                onClick={onToggleAutoTranslate}
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                  autoTranslateToEnglish
-                    ? 'bg-blue-700 dark:bg-blue-600'
-                    : 'bg-slate-300 dark:bg-slate-700'
-                }`}
-              >
-                <span
-                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                    autoTranslateToEnglish ? 'translate-x-4.5' : 'translate-x-1'
-                  }`}
-                />
-              </button>
-            </div>
-            <p className="px-1 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-              Offline · Hindi, Urdu, Hinglish, Marathi, Tamil, Telugu, Bengali
-            </p>
-          </div>
-
-          {secureScreen !== undefined && (
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1">
-              <div className="px-1 flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                  Block screenshots
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={secureScreen}
-                  aria-label="Block screenshots and screen recording on every Snipt screen"
-                  onClick={onToggleSecureScreen}
-                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                    secureScreen ? 'bg-blue-700 dark:bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                      secureScreen ? 'translate-x-4.5' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </div>
-              <p className="px-1 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                The code vault is always protected
-              </p>
-            </div>
-          )}
-        </div>
-
-        <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
-          {/* Liquid Glass vs Crisp Solid Surface Switcher */}
-          <div>
-            <p className="px-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-              Interface Surface
-            </p>
-            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100/90 dark:bg-slate-800/80 rounded-lg">
-              {(
-                [
-                  { id: 'glass', label: 'Liquid Glass' },
-                  { id: 'solid', label: 'Crisp Solid' },
-                ] as const
-              ).map((mode) => (
-                <button
-                  key={mode.id}
-                  type="button"
-                  onClick={() => onChangeDesignStyle(mode.id)}
-                  aria-pressed={designStyle === mode.id}
-                  className={`py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
-                    designStyle === mode.id
-                      ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {mode.label}
-                </button>
-              ))}
-            </div>
-            {designStyle === 'glass' && !glassActive && (
-              <p className="mt-1.5 px-1 text-[11px] text-amber-700 dark:text-amber-400 leading-snug">
-                Crisp Solid is on for this session (performance or power saver).
-              </p>
-            )}
-          </div>
-
-          <div className="space-y-0.5">
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
-            >
-              {theme === 'dark' ? (
-                <>
-                  <Sun className="w-4 h-4" aria-hidden="true" />
-                  <span>Light appearance</span>
-                </>
-              ) : (
-                <>
-                  <Moon className="w-4 h-4" aria-hidden="true" />
-                  <span>Dark appearance</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      </aside>
+      {(counts || onOpenSimulate || onLoadSample) && <InboxDesktopTools counts={counts} onOpenSimulate={onOpenSimulate} onLoadSample={onLoadSample} isLoadingSample={isLoadingSample} />}
 
       {/* Pane 2: Thread List */}
       <section
@@ -661,90 +480,39 @@ export function InboxView({
           selectedThread ? 'hidden md:flex' : 'flex'
         } w-full md:w-[360px] xl:w-[400px] shrink-0 flex-col bg-white dark:bg-slate-900 glass-panel lg:rounded-3xl border-r lg:border border-slate-200/80 dark:border-slate-800 min-h-0 overflow-hidden`}
       >
-        <div className="p-3.5 border-b border-slate-200/80 dark:border-slate-800 space-y-3">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1 min-w-0">
-              <Search
-                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                aria-label="Search SMS and RCS messages, OTPs, UPI merchants, or PNRs"
-                value={searchQuery}
-                onChange={(e) => onChangeSearch(e.target.value)}
-                placeholder="Search messages, contacts, UPI, OTP..."
-                className="w-full pl-9 pr-8 py-2 text-sm bg-slate-50/90 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => onChangeSearch('')}
-                  aria-label="Clear search query"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                >
-                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Mobile / Tablet Horizontal Category Selector */}
-          <div className="flex lg:hidden items-center gap-1 overflow-x-auto pb-0.5">
-            {[...PRIMARY_FILTERS, ...visibleSecondaryFilters].map((filter) => {
-              const active = activeFilter === filter;
-              return (
-                <button
-                  key={filter}
-                  type="button"
-                  onClick={() => onChangeFilter(filter)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
-                    active
-                      ? 'snipt-accent-bg snipt-accent-on-solid'
-                      : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                  }`}
-                >
-                  {filter === 'RCS' ? 'RCS Chats' : filter}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Mobile / Tablet Dual-SIM filter (appearance lives in Settings) */}
-          <div className="flex lg:hidden items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg">
-              {(
-                [
-                  { id: 'all', label: 'All SIMs' },
-                  { id: 0, label: 'SIM 1' },
-                  { id: 1, label: 'SIM 2' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={String(item.id)}
-                  type="button"
-                  onClick={() => onChangeSimFilter(item.id)}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
-                    simFilter === item.id
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              {companionMode ? 'RCS Companion' : 'Default SMS'}
-            </span>
-          </div>
+        <div className="flex items-center gap-1 px-3 py-2 overflow-x-auto border-b border-slate-200 dark:border-slate-800" aria-label="Inbox categories">
+          {visibleTabs.map((tab) => (
+            <button key={tab} type="button" onClick={() => onChangeFilter(tab)} aria-pressed={activeFilter === tab}
+              className={`px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap ${activeFilter === tab ? 'snipt-accent-bg snipt-accent-on-solid' : 'text-slate-700 bg-slate-100/90 dark:bg-slate-800 dark:text-slate-200'}`}>
+              {tab}{tab !== 'All' && tab !== 'Vault' && <span className="ml-1 tabular-nums">{counts?.tabs?.[tab]}</span>}
+            </button>
+          ))}
         </div>
+
+        <div className="flex items-center justify-between px-3 py-1.5 gap-2">
+          <select aria-label="Inbox collections" value={collection ?? 'All'}
+            onChange={(e) => onChangeFilter(e.target.value as InboxViewFilter)}
+            className="rounded-lg px-1.5 py-1 bg-transparent font-semibold text-xs">
+            <option value="All">Collections</option>
+            {COLLECTIONS.map((entry) => <option key={entry} value={entry}>{entry === 'RCS' ? 'RCS Chats' : entry}</option>)}
+          </select>
+          {onOpenSimulate && <button type="button" className="lg:hidden rounded-lg px-2 py-1 text-xs font-semibold" onClick={onOpenSimulate}>Simulate SMS</button>}
+        </div>
+
+        <div className={`inbox-search relative shrink-0 mx-3 my-2 rounded-2xl focus-within:ring-2 focus-within:ring-blue-600 ${preferences['inbox.searchPosition'] === 'bottom' ? 'order-last' : ''}`}>
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+          <input type="search" aria-label="Search messages" value={searchQuery} onChange={(e) => onChangeSearch(e.target.value)}
+            placeholder="Search messages" className="w-full bg-transparent pl-9 pr-8 py-2.5 text-sm font-medium rounded-2xl outline-none" />
+          {searchQuery && <button type="button" onClick={() => onChangeSearch('')} aria-label="Clear search"
+            className="absolute right-2 top-1/2 -translate-y-1/2 p-1"><X size={16} /></button>}
+        </div>
+        {pinned}
 
         {/* Thread rows (virtualized, keyset-paged) */}
         <div
           ref={listRef}
           data-pinch-text
-          className="flex-1 overflow-y-auto smooth-scroll-layer pb-20 md:pb-4"
+          className="flex-1 overflow-y-auto smooth-scroll-layer pb-2"
         >
           {error ? (
             <div className="p-8 text-center text-xs text-red-700 dark:text-red-300" role="alert">
@@ -790,7 +558,11 @@ export function InboxView({
               selectedId={selectedThread?.threadId ?? null}
               autoTranslate={autoTranslateToEnglish}
               nowMs={nowMs}
-              onSelect={onSelectThread}
+              onSelect={selectedRows.length ? onToggleSelected : onSelectThread}
+              selectedRows={selectedRows}
+              onMenu={setMenu}
+              onAction={onAction}
+              swipe={[preferences['inbox.swipeLeftToRight'], preferences['inbox.swipeRightToLeft']]}
               scrollRef={listRef}
               textScale={textScale}
               contacts={contacts}
@@ -818,6 +590,7 @@ export function InboxView({
             <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
+                disabled={!caps.canSend}
                 onClick={onOpenNewMessage}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl snipt-accent-bg snipt-accent-on-solid hover:opacity-90 transition-opacity whitespace-nowrap"
               >
@@ -859,9 +632,18 @@ export function InboxView({
             resolvedContactName={selectedResolvedName}
             isUnsavedNumber={selectedIsUnsavedNumber}
             onSaveContact={onSaveContact}
+            preferences={preferences}
+            replyFocus={replyFocus}
+            companionReplyAvailable={companionReplyAvailable}
+            companionKey={companionKey}
           />
         )}
       </section>
+      {menu && <InboxActionMenu name={menu.displayName} close={() => setMenu(null)}
+        select={() => { onToggleSelected(menu); setMenu(null); }}
+        selectAll={() => { onSelectAll(); setMenu(null); }}
+        action={(action) => { onAction(action, [menu]); setMenu(null); }}
+        disabled={(action) => !canAct(action, [menu])} />}
     </div>
   );
 }

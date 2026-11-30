@@ -1,8 +1,7 @@
+import { tabPage, tabSearch, type InboxTab } from '../api/inboxTabs';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   messagesPage,
-  searchThreads,
-  threadsPage,
   translateText,
   type InboxFilter,
   type MessageCursor,
@@ -13,6 +12,7 @@ import {
   type TranslationResult,
 } from '../api';
 
+const EMPTY_THREADS: ThreadRow[] = [];
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
 /** Keyset-paged thread list. `version` bumps refetch in place (same depth). */
@@ -20,9 +20,12 @@ export function useThreadList(
   filter: InboxFilter,
   sim: SimFilter,
   query: string,
-  version: number
+  version: number,
+  tab?: InboxTab,
+  enabled = true
 ) {
   const [threads, setThreads] = useState<ThreadRow[]>([]);
+  const [loadedKey, setLoadedKey] = useState('');
   const [next, setNext] = useState<ThreadCursor | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -31,19 +34,22 @@ export function useThreadList(
   const keyRef = useRef('');
   const moreBusy = useRef(false);
   const q = query.trim();
+  const key = `${filter}|${tab}|${sim}|${q}`;
 
   useEffect(() => {
-    const key = `${filter}|${sim}|${q}`;
+    if (!enabled) return;
+    setError(null);
     const sameView = keyRef.current === key;
     keyRef.current = key;
     const id = ++req.current;
     const limit = sameView ? clamp(lenRef.current, 50, 500) : 50;
     setLoading(true);
     const p = q
-      ? searchThreads(filter, sim, q, 100).then((rows) => ({ threads: rows, next: null }))
-      : threadsPage(filter, sim, null, limit);
+      ? tabSearch(filter, sim, q, 100, tab).then((rows) => ({ threads: rows, next: null }))
+      : tabPage(filter, sim, null, limit, tab);
     p.then((page) => {
       if (id !== req.current) return;
+      setLoadedKey(key);
       lenRef.current = page.threads.length;
       setThreads(page.threads);
       setNext(page.next);
@@ -51,13 +57,14 @@ export function useThreadList(
     })
       .catch((e: Error) => id === req.current && setError(e.message))
       .finally(() => id === req.current && setLoading(false));
-  }, [filter, sim, q, version]);
+    return () => { req.current += 1; };
+  }, [filter, sim, q, version, tab, enabled, key]);
 
   const loadMore = useCallback(() => {
-    if (!next || moreBusy.current || q) return;
+    if (loadedKey !== key || !enabled || !next || moreBusy.current || q) return;
     moreBusy.current = true;
     const id = req.current;
-    threadsPage(filter, sim, next, 50)
+    tabPage(filter, sim, next, 50, tab)
       .then((page) => {
         if (id !== req.current) return;
         setThreads((prev) => {
@@ -72,9 +79,9 @@ export function useThreadList(
       .finally(() => {
         moreBusy.current = false;
       });
-  }, [next, filter, sim, q]);
+  }, [next, filter, sim, q, tab, loadedKey, key, enabled]);
 
-  return { threads, hasMore: next !== null, loading, error, loadMore };
+  return { threads: loadedKey === key ? threads : EMPTY_THREADS, hasMore: loadedKey === key && next !== null, loading, error, loadMore };
 }
 
 /** Messages of one thread, ascending (oldest first) for chat display. */
