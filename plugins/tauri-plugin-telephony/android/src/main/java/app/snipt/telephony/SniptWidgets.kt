@@ -45,6 +45,17 @@ object SniptWidgets {
         return true
     }
 
+    /**
+     * Drops the message previews at once (synchronous write) when a conversation moves into the vault; the next
+     * snapshot from the UI, which leaves vaulted conversations out, fills them again.
+     */
+    fun clearPreviews(ctx: Context) {
+        val snap = load(ctx) ?: return
+        snap.remove("latest")
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, snap.toString()).commit()
+        refreshAll(ctx)
+    }
+
     /** Called by the SMS receiver after a successful ingest (no UI running). */
     fun noteIncoming(ctx: Context, title: String, body: String, hasOtp: Boolean, ts: Long) {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

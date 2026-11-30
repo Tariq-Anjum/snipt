@@ -27,6 +27,8 @@ export class VaultError extends Error {
 }
 
 export const KEY_INVALIDATED = 'vault_key_invalidated';
+/** Reset on a phone with no screen lock needs the vault PIN. */
+export const PIN_REQUIRED = 'vault_pin_required';
 
 export function configureVault(platform: VaultPlatform, mode: VaultMode, pin = '') {
   return mode === 'pin'
@@ -143,12 +145,16 @@ export async function removeFromVault(platform: VaultPlatform, entries: VaultCon
 
 /**
  * After the device key was lost or replaced: native erases the key (after its own confirmation dialog) and the
- * saved copy is deleted here. Native asks for the screen lock first. The messages were never deleted, so every
+ * saved copy is deleted here. Native asks for the screen lock first (on a phone with no screen lock: the vault PIN). The messages were never deleted, so every
  * vault conversation goes back to the inbox.
  */
-export async function resetVault(platform: VaultPlatform): Promise<boolean> {
-  const result = await vaultReset(platform);
-  if (!result.ok) return false;
+export async function resetVault(platform: VaultPlatform, pin = ''): Promise<boolean> {
+  const result = await vaultReset(platform, pin);
+  if (!result.ok) {
+    // A refusal (PIN needed, wrong PIN, no screen lock) carries a message; a dismissed dialog does not.
+    if (result.error) throw new VaultError(result.error, result.errorCode);
+    return false;
+  }
   localStorage.removeItem(STORAGE_KEY);
   try {
     // Native opened the core's vault session for a minute because the screen lock was just confirmed.

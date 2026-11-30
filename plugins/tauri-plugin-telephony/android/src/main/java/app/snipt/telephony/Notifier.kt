@@ -294,6 +294,18 @@ object Notifier {
         if (group != null) updateSummary(ctx, manager, group, notifId)
     }
 
+    /** Removes every notification of these conversations: the messages, the group summary and any reply state. */
+    @Synchronized
+    fun cancelThreads(ctx: Context, threadIds: List<Long>) {
+        val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val ids = threadIds.map { (it and 0x7FFFFFFF).toInt() }.toSet()
+        val groups = threadIds.map(::group).toSet()
+        for (n in manager.activeNotifications) {
+            // Message notifications are tagged with the message id; the summary carries the group name.
+            if (n.notification.group in groups || (n.id in ids && n.tag?.toLongOrNull() != null)) manager.cancel(n.tag, n.id)
+        }
+    }
+
     private fun launchIntent(ctx: Context, tab: String? = null): PendingIntent? {
         val i = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return null
         i.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

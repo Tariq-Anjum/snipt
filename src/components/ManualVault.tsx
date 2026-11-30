@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { LockKeyhole } from 'lucide-react';
 import { acquireVaultSecure } from '../api/telephony';
 import {
-  KEY_INVALIDATED, VaultError, lockNativeVault, openVault, removeFromVault, resetVault, saveToVault, unlockVault,
+  KEY_INVALIDATED, PIN_REQUIRED, VaultError, lockNativeVault, openVault, removeFromVault, resetVault, saveToVault, unlockVault,
   type VaultConversation,
 } from '../api/manualVault';
 import type { Capabilities } from '../api/types';
@@ -23,6 +23,7 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [keyLost, setKeyLost] = useState(false);
+  const [resetPin, setResetPin] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [screenProtected, setScreenProtected] = useState(false);
   const generation = useRef(0);
@@ -107,11 +108,14 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
     setBusy(true);
     setError('');
     try {
-      if (await resetVault(platform)) {
+      if (await resetVault(platform, resetPin ?? '')) {
         setKeyLost(false);
+        setResetPin(null);
         onChanged();
       }
     } catch (err) {
+      // No screen lock on this phone: the vault PIN stands in for it.
+      if (resetPin !== null || (err instanceof VaultError && err.code === PIN_REQUIRED)) setResetPin('');
       setError((err as Error).message);
     } finally {
       setBusy(false);
@@ -148,7 +152,10 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
         ) : keyLost ? (
           <div className="space-y-2">
             <p>The vault key is no longer valid, usually because the phone's screen lock or fingerprints changed. Your saved conversations are still on this phone, hidden from the inbox.</p>
-            <button type="button" disabled={busy} onClick={() => void reset()} className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-2 disabled:opacity-50">
+            {resetPin !== null && <input autoComplete="off" aria-label="Vault PIN" type="password" inputMode="numeric" pattern="[0-9]{6,32}"
+              maxLength={32} value={resetPin} onChange={(event) => setResetPin(event.target.value)}
+              className="block w-28 rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-2" />}
+            <button type="button" disabled={busy || (resetPin !== null && resetPin.length < 6)} onClick={() => void reset()} className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-2 disabled:opacity-50">
               Reset the vault and return the conversations to the inbox
             </button>
           </div>

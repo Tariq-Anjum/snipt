@@ -717,3 +717,44 @@ fn delete_reservation_blocks_send_start_and_busy_sends_block_delete() {
     assert_eq!((reserved, busy), (vec![], vec![b]));
     assert!(phone.begin_send_attempt(a, 1).is_ok());
 }
+
+fn incoming_at(sender: &str, body: &str, ts: i64) -> IncomingSms {
+    IncomingSms {
+        sender: sender.into(),
+        contact_name: None,
+        body: body.into(),
+        is_known_contact: false,
+        sim_slot: 0,
+        protocol: None,
+        timestamp_ms: Some(ts),
+    }
+}
+
+#[test]
+fn notification_mark_read_covers_the_conversation_up_to_that_message() {
+    let mut c = Core::with_capabilities(Store::open_in_memory(330).unwrap(), phone_caps());
+    let base = now() - 60_000;
+    let ids: Vec<i64> = (0..3)
+        .map(|i| {
+            c.ingest_incoming(&incoming_at("AX-HDFCBK", &format!("Alert number {i}"), base + i * 1000), Some(i + 1))
+                .unwrap()
+                .notification
+                .message
+                .sms
+                .id
+        })
+        .collect();
+    // Reading the middle one covers it and the older one; the newest stays unread.
+    let targets = c.read_targets(ids[1]).unwrap();
+    assert_eq!(targets.iter().map(|t| t.msg_id).collect::<Vec<_>>(), vec![ids[0], ids[1]]);
+    assert!(c.mark_read_through(ids[1]).unwrap());
+    let unread = |c: &Core| c.threads_page("All", None, None, None).unwrap().threads[0].unread_count;
+    assert_eq!(unread(&c), 1);
+    assert_eq!(c.thread_if_read(ids[1]).unwrap(), None);
+    // Reading the newest finishes the conversation, and nothing is listed any more.
+    assert!(c.mark_read_through(ids[2]).unwrap());
+    assert_eq!(unread(&c), 0);
+    assert!(c.thread_if_read(ids[2]).unwrap().is_some());
+    assert!(c.read_targets(ids[2]).unwrap().is_empty());
+    assert!(!c.mark_read_through(-5).unwrap());
+}

@@ -184,7 +184,7 @@ export function TransactionDetailModal({
                   Date
                 </span>
                 <span className="font-mono text-xs font-medium text-slate-900 dark:text-slate-100">
-                  {formatFullDateTime(item.timestampMs)}
+                  {item.locked ? 'Hidden while the Vault is locked' : formatFullDateTime(item.timestampMs)}
                 </span>
               </div>
 

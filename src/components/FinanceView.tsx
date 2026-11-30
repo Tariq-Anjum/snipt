@@ -657,7 +657,7 @@ export function FinanceView({
                               )}
                             </p>
                             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {item.kind ? `${TXN_KIND_LABEL[item.kind]} · ` : item.locked ? 'Locked in Vault · ' : ''}{item.category} · {item.accountLabel} · {formatFullDateTime(item.timestampMs)}
+                              {item.kind ? `${TXN_KIND_LABEL[item.kind]} · ` : item.locked ? 'Locked in Vault · ' : ''}{item.category} · {item.accountLabel}{item.locked ? '' : ` · ${formatFullDateTime(item.timestampMs)}`}
                             </p>
                           </div>
                           <div className="text-right shrink-0">

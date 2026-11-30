@@ -9,7 +9,7 @@
   "Citibank": ["CITIBK", "CITIAT", "CITIBA", "CITIBN"],
   "DBS": ["DBSBNK", "DIGIBK", "DBSLVB"],
   "Federal Bank": ["FEDBNK", "FEDFIB"],
-  "HDFC Bank": ["HDFCBK", "HDFCMP", "TXNALE", "5676712", "HDFC"],
+  "HDFC Bank": ["HDFCBK", "HDFCMP", "HDFCCC", "TXNALE", "5676712", "HDFC"],
   "ICICI Bank": ["ICICIB", "ICIBNK", "ICICIT", "ICICI"],
   "IDBI Bank": ["IDBIBK"],
   "IDFC FIRST Bank": ["IDFCBK", "IDFCFB", "IDFCTS"],

@@ -71,6 +71,11 @@ impl<R: Runtime> Telephony<R> {
         self.call("powerState", ())
     }
 
+    /// Cancels the posted notifications (and group summary) of these conversations; also blanks the widget previews.
+    pub fn cancel_notifications(&self, ids: ThreadIds) -> crate::Result<Done> {
+        self.call("cancelNotifications", ids)
+    }
+
     pub fn provider_mark_read(&self, ids: ProviderIds) -> crate::Result<ProviderResults> {
         self.call("providerMarkRead", ids)
     }

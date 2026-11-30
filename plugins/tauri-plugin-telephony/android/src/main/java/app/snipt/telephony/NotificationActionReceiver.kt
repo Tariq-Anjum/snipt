@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.RemoteInput
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -21,6 +22,8 @@ import org.json.JSONObject
  *
  * Mark read / Delete verify provider writes when Snipt holds the SMS role.
  * In companion mode they change Snipt’s copy. A failed action is retryable.
+ * Mark read covers the whole conversation up to the notified message (the notification shows only the newest
+ * one) and clears the conversation's notifications; Delete removes just its own message.
  */
 class NotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -71,8 +74,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val row = if (mmsId >= 0) Row(mmsId, true) else Row(providerId, false)
         when (intent.action) {
             Notifier.ACTION_MARK_READ -> {
-                if (markRead(ctx, msgId, row)) {
-                    Notifier.cancel(ctx, notifId, tag)
+                if (markThreadRead(ctx, msgId)) {
+                    Notifier.cancelThreads(ctx, listOf(threadId))
                 } else {
                     toast(ctx, R.string.snipt_action_failed)
                 }
@@ -124,18 +127,29 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 )
                 if (!handedOff) Notifier.replied(ctx, notifId, tag, title, text, Notifier.ReplyState.FAILED)
                 // Replying reads the conversation (best-effort; failure keeps it unread).
-                markRead(ctx, msgId, row)
+                markThreadRead(ctx, msgId)
             }
         }
     }
 
-    /** Verify the provider write when Snipt holds the role, then update the core. */
-    private fun markRead(ctx: Context, msgId: Long, row: Row): Boolean {
-        val ok = row.id < 0 || ProviderSync.markRead(ctx, listOf(row.id), row.mms, localWhenNotDefault = true).all { it.second }
-        if (!ok) return false
-        // The local write must succeed too (false = the message is gone or
-        // the core failed): the action stays retryable instead of "done".
-        return NativeCore.markRead(msgId)
+    /**
+     * Marks every unread incoming message of the conversation up to [msgId]: the provider rows first (verified
+     * when Snipt holds the role), then the core. The local write must succeed too (false = the message is gone
+     * or the core failed): the action stays retryable instead of "done".
+     */
+    private fun markThreadRead(ctx: Context, msgId: Long): Boolean {
+        val targets = JSONArray(NativeCore.readTargets(msgId) ?: return false)
+        val sms = ArrayList<Long>()
+        val mms = ArrayList<Long>()
+        for (i in 0 until targets.length()) {
+            val t = targets.getJSONObject(i)
+            val mmsId = if (t.isNull("mmsId")) -1L else t.optLong("mmsId", -1L)
+            val providerId = if (t.isNull("providerId")) -1L else t.optLong("providerId", -1L)
+            if (mmsId >= 0) mms.add(mmsId) else if (providerId >= 0) sms.add(providerId)
+        }
+        val ok = ProviderSync.markRead(ctx, sms, false, localWhenNotDefault = true).all { it.second } &&
+            ProviderSync.markRead(ctx, mms, true, localWhenNotDefault = true).all { it.second }
+        return ok && NativeCore.markRead(msgId)
     }
 
     /** A provider row: id in content://sms (mms=false) or content://mms. */

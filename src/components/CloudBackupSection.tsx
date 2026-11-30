@@ -42,6 +42,12 @@ export interface CloudBackupSectionProps {
 
 const MAX_BACKUP_FILE_BYTES = 64 * 1024 * 1024;
 
+/** Said after every backup: a locked Vault stays out of the file (the passphrase is yours, not the Vault's). */
+export const vaultBackupNote = (excluded = 0) =>
+  excluded > 0
+    ? ` ${excluded.toLocaleString('en-IN')} messages in the Vault were left out because the Vault is locked. Unlock the Vault, then back up again to include them.`
+    : '';
+
 export function CloudBackupSection({
   preferredProvider,
   onChangeProvider,
@@ -86,7 +92,7 @@ export function CloudBackupSection({
         } else {
           onBackupSuccess(Date.now());
           setStatusMessage(
-            `Encrypted ${saved.messageCount.toLocaleString('en-IN')} messages with AES-256-GCM and saved ${saved.filename}.`
+            `Encrypted ${saved.messageCount.toLocaleString('en-IN')} messages with AES-256-GCM and saved ${saved.filename}.${vaultBackupNote(saved.vaultExcluded)}`
           );
         }
       } else {
@@ -94,7 +100,7 @@ export function CloudBackupSection({
         downloadText(file.filename, file.content);
         onBackupSuccess(Date.now());
         setStatusMessage(
-          `Encrypted ${file.messageCount.toLocaleString('en-IN')} messages with AES-256-GCM into ${file.filename} (ready for ${selectedProviderMeta.label}).`
+          `Encrypted ${file.messageCount.toLocaleString('en-IN')} messages with AES-256-GCM into ${file.filename} (ready for ${selectedProviderMeta.label}).${vaultBackupNote(file.vaultExcluded)}`
         );
       }
     } catch (err) {
@@ -314,6 +320,9 @@ export function CloudBackupSection({
                 {selectedProviderMeta.androidSafHint}
               </span>{' '}
               · Zero cloud servers or accounts required.
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Conversations in the Vault are saved in a backup only while the Vault is unlocked. A locked Vault stays out of the file.
             </p>
           </div>
 

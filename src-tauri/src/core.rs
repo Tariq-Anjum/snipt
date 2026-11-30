@@ -276,6 +276,19 @@ pub struct BackupFile {
     pub filename: String,
     pub content: String,
     pub message_count: usize,
+    /// Messages of vaulted conversations left out because the vault was locked.
+    #[serde(default)]
+    pub vault_excluded: usize,
+}
+
+/// One message a notification's "Mark as read" covers, with its system-store rows (if any).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadTarget {
+    pub msg_id: i64,
+    pub provider_id: Option<i64>,
+    /// `content://mms` row of an MMS (separate id namespace).
+    pub mms_id: Option<i64>,
 }
 
 /// A notification action's validated source message.
@@ -748,6 +761,41 @@ impl Core {
         Ok(self.store.mark_read(sms_id)?)
     }
 
+    /// The conversation of `sms_id` when nothing in it is unread any more (its notifications can go).
+    pub fn thread_if_read(&self, sms_id: i64) -> CmdResult<Option<i64>> {
+        let Some(m) = self.store.message(sms_id)? else {
+            return Ok(None);
+        };
+        let thread = self.store.thread(m.sms.thread_id)?;
+        Ok(thread.filter(|t| t.unread_count == 0).map(|t| t.thread_id))
+    }
+
+    /// Notification "Mark as read": every unread incoming message of the conversation up to `sms_id`, with the
+    /// system-store rows to mark. Nothing changes yet (the provider is written first).
+    pub fn read_targets(&self, sms_id: i64) -> CmdResult<Vec<ReadTarget>> {
+        let ids = self.store.unread_through(sms_id)?;
+        let sms = self.store.provider_refs(&ids)?;
+        let mms = self.store.mms_refs(&ids)?;
+        let row = |refs: &[ProviderRef], id: i64| refs.iter().find(|r| r.id == id).map(|r| r.provider_id);
+        Ok(ids
+            .into_iter()
+            .map(|msg_id| ReadTarget {
+                msg_id,
+                provider_id: row(&sms, msg_id),
+                mms_id: row(&mms, msg_id),
+            })
+            .collect())
+    }
+
+    /// Marks what [`Core::read_targets`] listed; true when the message still exists.
+    pub fn mark_read_through(&mut self, sms_id: i64) -> CmdResult<bool> {
+        if self.store.message(sms_id)?.is_none() {
+            return Ok(false);
+        }
+        self.store.mark_read_through(sms_id)?;
+        Ok(true)
+    }
+
     pub fn star(&mut self, sms_id: i64, starred: bool) -> CmdResult<bool> {
         Ok(self.store.set_starred(sms_id, starred)?)
     }
@@ -1034,6 +1082,10 @@ impl Core {
         if want.is_empty() || m.sms.sender.to_lowercase() != want {
             return Ok(None);
         }
+        // A notification posted before the conversation moved into the vault may not act on it (open or locked).
+        if self.is_vaulted(m.sms.thread_id)? {
+            return Ok(None);
+        }
         let provider_id = self
             .store
             .provider_refs(&[sms_id])?
@@ -1115,8 +1167,48 @@ impl Core {
 
     // ---- finance -------------------------------------------------------
 
+    /// Message ids whose text must stay out of the UI and the backup right now: those of vaulted threads
+    /// while the vault is locked (empty when it is open).
+    fn locked_vault_messages(&self) -> CmdResult<std::collections::HashSet<i64>> {
+        if self.vault_session_open() {
+            return Ok(Default::default());
+        }
+        let threads: std::collections::HashSet<i64> = self.store.vault_thread_ids()?.into_iter().collect();
+        if threads.is_empty() {
+            return Ok(Default::default());
+        }
+        let mut ids = std::collections::HashSet::new();
+        let mut stmt = self
+            .store
+            .connection()
+            .prepare_cached("SELECT id, thread_id FROM messages")
+            .map_err(sms_store::StoreError::from)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(sms_store::StoreError::from)?;
+        for row in rows {
+            let (id, thread) = row.map_err(sms_store::StoreError::from)?;
+            if threads.contains(&thread) {
+                ids.insert(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Stock trades parsed from a vaulted message lose the raw SMS text while the vault is locked.
     pub fn portfolio_data(&self) -> CmdResult<sms_types::portfolio_data::PortfolioData> {
-        Ok(self.store.portfolio_data()?)
+        let mut data = self.store.portfolio_data()?;
+        let hidden = self.locked_vault_messages()?;
+        if !hidden.is_empty() {
+            for trade in data
+                .stock_trades
+                .iter_mut()
+                .filter(|t| t.source_sms_id.is_some_and(|id| hidden.contains(&id)))
+            {
+                trade.source_body = None;
+            }
+        }
+        Ok(data)
     }
 
     pub fn update_portfolio_data(
@@ -1168,21 +1260,27 @@ impl Core {
         let cfg = self.cycle_config()?;
         let now = now_ms();
         let floor = self.reset_floor(&self.budget_period()?, now);
+        // Amounts stay in every total. While the vault is locked its rows keep only the amount and kind: no
+        // text, sender, merchant, account digits, reference or balance, and the row cannot open its thread.
+        let vaulted: std::collections::HashSet<i64> = if self.vault_session_open() {
+            Default::default()
+        } else {
+            self.store.vault_thread_ids()?.into_iter().collect()
+        };
         let mut summary = self
             .store
-            .finance_summary_since(&cfg, now, only_active_cycle, floor)?;
-        // Amounts stay; the message text of a vaulted thread does not, and the row cannot open its thread.
-        if !self.vault_session_open() {
-            let vaulted: std::collections::HashSet<i64> =
-                self.store.vault_thread_ids()?.into_iter().collect();
-            for t in summary
-                .transactions
-                .iter_mut()
-                .filter(|t| vaulted.contains(&t.thread_id))
-            {
-                t.body.clear();
-                t.sender = VAULT_LABEL.into();
-            }
+            .finance_summary_hiding(&cfg, now, only_active_cycle, floor, &vaulted)?;
+        for t in summary
+            .transactions
+            .iter_mut()
+            .filter(|t| vaulted.contains(&t.thread_id))
+        {
+            t.body.clear();
+            t.sender = VAULT_LABEL.into();
+            t.txn.merchant_or_vpa = None;
+            t.txn.account_last4 = None;
+            t.txn.reference_id = None;
+            t.txn.available_balance = None;
         }
         Ok(summary)
     }
@@ -1274,6 +1372,26 @@ impl Core {
 
     // ---- backup --------------------------------------------------------
 
+    /// A locked vault stays out of the file (the backup passphrase is the user's own, not the vault credential):
+    /// its messages, membership, archive flags and the trades parsed from them. Returns the messages left out.
+    fn leave_out_locked_vault(&self, payload: &mut sms_crypto::MySmsBackupPayload) -> CmdResult<usize> {
+        if self.vault_session_open() {
+            return Ok(0);
+        }
+        let locked: std::collections::HashSet<i64> = self.store.vault_thread_ids()?.into_iter().collect();
+        let hidden = self.locked_vault_messages()?;
+        let before = payload.messages.len();
+        payload.messages.retain(|m| !locked.contains(&m.thread_id));
+        payload.archived_thread_ids.retain(|id| !locked.contains(id));
+        payload.vault_thread_ids.clear();
+        if let Some(portfolio) = &mut payload.portfolio {
+            portfolio
+                .stock_trades
+                .retain(|t| !t.source_sms_id.is_some_and(|id| hidden.contains(&id)));
+        }
+        Ok(before - payload.messages.len())
+    }
+
     pub fn backup_create(&self, passphrase: &str) -> CmdResult<BackupFile> {
         let now = now_ms();
         let conn = self.store.connection();
@@ -1289,7 +1407,7 @@ impl Core {
                 .map_err(sms_store::StoreError::from)?;
             Ok(v)
         };
-        let payload = sms_crypto::MySmsBackupPayload {
+        let mut payload = sms_crypto::MySmsBackupPayload {
             schema_version: 2,
             app: "mySMS".into(),
             created_at_ms: now,
@@ -1305,6 +1423,7 @@ impl Core {
             auto_translate_to_english: false,
             portfolio: Some(self.store.portfolio_data()?),
         };
+        let vault_excluded = self.leave_out_locked_vault(&mut payload)?;
         snapshot.commit().map_err(sms_store::StoreError::from)?;
         let message_count = payload.messages.len();
         let (_, content) = sms_crypto::create_encrypted_backup(
@@ -1316,6 +1435,7 @@ impl Core {
             filename: sms_crypto::build_backup_filename(now, self.store.tz_offset_min),
             content,
             message_count,
+            vault_excluded,
         })
     }
 

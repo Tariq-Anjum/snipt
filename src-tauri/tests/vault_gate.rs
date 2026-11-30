@@ -267,3 +267,76 @@ fn cleanup_and_otp_purge_skip_vaulted_threads() {
     );
     assert_eq!(c.purge_expired_otps().unwrap(), 1);
 }
+
+fn trade_sms(c: &mut Core, ts: i64) -> i64 {
+    let body = "NSE trade executed. BOUGHT 5 shares of INFY on NSE at avg price INR 1500 via Zerodha.";
+    c.ingest_incoming(&sms("AX-ZERDHA-T", body, Some(ts)), Some(30)).unwrap().thread.thread_id
+}
+
+#[test]
+fn backup_leaves_out_a_locked_vault_and_includes_it_once_unlocked() {
+    let (mut c, b, o) = setup();
+    let locked_file = c.backup_create("pass-phrase-1").unwrap();
+    assert_eq!(locked_file.vault_excluded, 1);
+    let plain = sms_crypto::restore_encrypted_backup(&locked_file.content, "pass-phrase-1").unwrap();
+    assert!(plain.messages.iter().all(|m| m.body != BANK), "no vaulted text in the file");
+    assert!(plain.vault_thread_ids.is_empty());
+    assert_eq!(plain.messages.len(), 1);
+    assert!(c.get_thread(o).unwrap().is_some());
+
+    c.set_vault_session(60_000);
+    let open_file = c.backup_create("pass-phrase-2").unwrap();
+    assert_eq!(open_file.vault_excluded, 0);
+    let plain = sms_crypto::restore_encrypted_backup(&open_file.content, "pass-phrase-2").unwrap();
+    assert!(plain.messages.iter().any(|m| m.body == BANK));
+    assert_eq!(plain.vault_thread_ids, vec![b]);
+}
+
+#[test]
+fn portfolio_trades_from_a_vaulted_message_lose_the_raw_text_while_locked() {
+    let mut c = phone();
+    let t = trade_sms(&mut c, now());
+    assert!(c.portfolio_data().unwrap().stock_trades[0].source_body.is_some());
+    c.set_threads_vaulted(&[t], true).unwrap();
+    let hidden = c.portfolio_data().unwrap();
+    assert_eq!(hidden.stock_trades.len(), 1, "the holding stays");
+    assert!(hidden.stock_trades[0].source_body.is_none());
+    assert_eq!(hidden.stock_trades[0].quantity, 5.0);
+    let file = c.backup_create("pass-phrase-3").unwrap();
+    let plain = sms_crypto::restore_encrypted_backup(&file.content, "pass-phrase-3").unwrap();
+    assert!(plain.portfolio.unwrap().stock_trades.is_empty());
+    c.set_vault_session(60_000);
+    assert!(c.portfolio_data().unwrap().stock_trades[0].source_body.is_some());
+}
+
+#[test]
+fn locked_finance_rows_show_the_amount_only() {
+    let (mut c, b, _) = setup();
+    let hidden = c.finance_summary(false).unwrap();
+    let row = hidden.transactions.iter().find(|t| t.thread_id == b).unwrap();
+    assert_eq!(row.txn.amount, 4321.0);
+    assert!(row.txn.merchant_or_vpa.is_none());
+    assert!(row.txn.account_last4.is_none());
+    assert!(row.txn.reference_id.is_none());
+    assert!(row.txn.available_balance.is_none());
+    assert!(hidden.top_merchants.is_empty(), "the vaulted merchant is not listed");
+    assert!(hidden.account_balances.is_empty());
+    c.set_vault_session(60_000);
+    let shown = c.finance_summary(false).unwrap();
+    let row = shown.transactions.iter().find(|t| t.thread_id == b).unwrap();
+    assert!(row.txn.merchant_or_vpa.is_some());
+    assert_eq!(row.txn.account_last4.as_deref(), Some("1234"));
+    assert_eq!(shown.total_debits, hidden.total_debits);
+}
+
+#[test]
+fn notification_actions_on_a_vaulted_message_are_rejected() {
+    let mut c = phone();
+    let r = c.ingest_incoming(&sms("AX-HDFCBK", BANK, None), Some(1)).unwrap();
+    let (id, t) = (r.notification.message.sms.id, r.thread.thread_id);
+    assert!(c.action_target(id, "AX-HDFCBK").unwrap().is_some());
+    c.set_threads_vaulted(&[t], true).unwrap();
+    assert!(c.action_target(id, "AX-HDFCBK").unwrap().is_none());
+    c.set_vault_session(60_000);
+    assert!(c.action_target(id, "AX-HDFCBK").unwrap().is_none(), "open or locked");
+}

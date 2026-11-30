@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_telephony::TelephonyExt;
 
-use tauri_plugin_telephony::models::{BackRequest, PowerState, ProviderIds, SendRequest};
+use tauri_plugin_telephony::models::{BackRequest, PowerState, ProviderIds, SendRequest, ThreadIds};
 use zeroize::Zeroizing;
 
 use crate::core::{
@@ -137,7 +137,14 @@ pub async fn mark_read<R: Runtime>(
             }
         }
     }
-    state.run(move |c| c.mark_read(sms_id)).await
+    let read = state.run(move |c| c.mark_read(sms_id)).await?;
+    // A conversation that is read now has nothing left to notify about.
+    if read && cfg!(target_os = "android") {
+        if let Ok(Some(thread_id)) = state.run(move |c| c.thread_if_read(sms_id)).await {
+            native(&app, move |a| a.telephony().cancel_notifications(ThreadIds { thread_ids: vec![thread_id], vaulted: false })).await;
+        }
+    }
+    Ok(read)
 }
 
 #[tauri::command]
@@ -151,14 +158,22 @@ pub async fn archive(state: State<'_, AppState>, thread_id: i64, archived: bool)
 }
 
 #[tauri::command]
-pub async fn set_threads_vaulted(
+pub async fn set_threads_vaulted<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     thread_ids: Vec<i64>,
     vaulted: bool,
 ) -> CmdResult<()> {
+    let moved = thread_ids.clone();
     state
         .run(move |c| c.set_threads_vaulted(&thread_ids, vaulted))
-        .await
+        .await?;
+    // Notifications already posted for a conversation that just went into the vault, and the widget preview that
+    // may show it, go before this call returns.
+    if vaulted && cfg!(target_os = "android") {
+        native(&app, move |a| a.telephony().cancel_notifications(ThreadIds { thread_ids: moved, vaulted: true })).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -499,6 +514,8 @@ pub struct BackupSaved {
     pub cancelled: bool,
     pub filename: String,
     pub message_count: usize,
+    /// Messages of vaulted conversations left out because the vault was locked.
+    pub vault_excluded: usize,
 }
 
 /// Outcome of the native "restore backup" flow.
@@ -521,7 +538,7 @@ pub async fn backup_save<R: Runtime>(
 ) -> CmdResult<BackupSaved> {
     let passphrase = Zeroizing::new(passphrase);
     let file = state.run(move |c| c.backup_create(&passphrase)).await?;
-    let (name, count) = (file.filename.clone(), file.message_count);
+    let (name, count, excluded) = (file.filename.clone(), file.message_count, file.vault_excluded);
     let content = Zeroizing::new(file.content);
     let written = native(&app, move |a| picker::save(a, &file.filename, &content))
         .await
@@ -530,6 +547,7 @@ pub async fn backup_save<R: Runtime>(
         cancelled: !written,
         filename: name,
         message_count: count,
+        vault_excluded: excluded,
     })
 }
 

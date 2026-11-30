@@ -223,17 +223,49 @@ class MessageVault(private val activity: Activity) {
     }
 
     /**
-     * Erasing the vault key puts every vault conversation back in the inbox (the app does that right after
-     * this returns ok), so it needs the same proof as opening the vault: the screen lock. The app calls
-     * this only after its own confirmation dialog. A device with no screen lock has nothing to ask for,
-     * and anyone holding it can already open the app, so it goes ahead after the dialog.
+     * Why a reset cannot start, or null. A phone with no screen lock has no lock to prove, and anyone holding
+     * it can open the app, so the vault credential is the only proof left: the vault PIN (PIN mode). A vault
+     * locked by the screen lock (biometric mode) cannot be reset until the phone has one again.
      */
-    fun reset(done: (JSObject) -> Unit) {
+    @Synchronized
+    fun resetBlocked(pin: CharArray): JSObject? {
+        if (deviceSecured()) return null
+        if (prefs.getString("mode", null) != PIN) {
+            return failure("Set a screen lock on this phone first, then reset the vault")
+                .put("errorCode", "vault_lock_required")
+        }
+        return if (pin.isEmpty()) {
+            failure("Enter your vault PIN to reset the vault").put("errorCode", "vault_pin_required")
+        } else null
+    }
+
+    /**
+     * Erasing the vault key puts every vault conversation back in the inbox (the app does that right after
+     * this returns ok), so it needs the same proof as opening the vault: the screen lock, or on a phone with
+     * no screen lock the vault PIN ([resetBlocked]). The app calls this only after its own confirmation dialog.
+     */
+    fun reset(pin: CharArray, done: (JSObject) -> Unit) {
         if (promptInFlight) {
+            pin.fill('\u0000')
             done(failure("Close the unlock prompt before resetting the vault"))
         } else if (!deviceSecured()) {
-            done(finishReset())
+            val blocked = resetBlocked(pin)
+            if (blocked != null) {
+                pin.fill('\u0000')
+                done(blocked)
+                return
+            }
+            // The PIN check runs the slow key derivation and the wrong-PIN back-off: not on the UI thread.
+            Thread {
+                try {
+                    val checked = pin(pin, false)
+                    done(if (checked.optBoolean("ok")) finishReset() else checked)
+                } finally {
+                    pin.fill('\u0000')
+                }
+            }.start()
         } else {
+            pin.fill('\u0000')
             authenticate(activity.getString(R.string.snipt_vault_reset), true, done) { finishReset() }
         }
     }

@@ -68,6 +68,10 @@ impl<R: Runtime> Telephony<R> {
         Ok(PowerState::default())
     }
 
+    pub fn cancel_notifications(&self, _ids: ThreadIds) -> crate::Result<Done> {
+        Ok(Done { ok: false })
+    }
+
     pub fn provider_mark_read(&self, _ids: ProviderIds) -> crate::Result<ProviderResults> {
         Err(Error::Unsupported)
     }

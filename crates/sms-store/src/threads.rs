@@ -231,6 +231,29 @@ pub(crate) fn query_rows(
 pub(crate) const DELETE_UNLESS_HANDOFF: &str = "DELETE FROM messages WHERE id = ?1
      AND NOT EXISTS (SELECT 1 FROM send_attempts WHERE msg_id = ?1 AND handoff = 0)";
 
+fn unread_through_ids(conn: &Connection, sms_id: i64) -> Result<Vec<i64>> {
+    let Some((thread_id, ts, seq)): Option<(i64, i64, i64)> = conn
+        .query_row(
+            "SELECT thread_id, ts_ms, ins_seq FROM messages WHERE id = ?1",
+            [sms_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM messages
+         WHERE thread_id = ?1 AND is_outgoing = 0 AND COALESCE(is_read, 0) = 0
+           AND (ts_ms < ?2 OR (ts_ms = ?2 AND ins_seq <= ?3))
+         ORDER BY ts_ms, ins_seq",
+    )?;
+    let ids = stmt
+        .query_map(params![thread_id, ts, seq], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
 pub(crate) fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> {
     let mut stmt = conn.prepare_cached(
         "SELECT category, confidence, scores_json, reason FROM messages WHERE thread_id = ?1
@@ -260,7 +283,7 @@ pub(crate) fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> 
         )?;
         return Ok(());
     }
-    let tab = latest_inbox_tab(conn, thread_id, &recent[0])?;
+    let tab = latest_inbox_tab(conn, thread_id)?;
     recent.reverse();
 
     let (latest_id, latest_ts, sender, sender_lc, sim_slot, known): (
@@ -362,24 +385,40 @@ pub(crate) fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> 
     Ok(())
 }
 
-fn latest_inbox_tab(
-    conn: &Connection,
-    thread_id: i64,
-    classification: &Classification,
-) -> Result<InboxTab> {
-    let (sender, kind, body, known, has_otp, txn): (String, String, String, bool, bool, Option<String>) = conn
+/// A thread that received an OTP in the last 15 minutes (the OTP tab window, OTP_TAB_WINDOW_MS in the UI) is listed
+/// in the OTP tab; once the window ends it goes back to the tab of its latest non-OTP message (a bank thread
+/// returns to Banking). Threads that only ever received OTPs stay in the OTP tab.
+pub(crate) const FRESH_OTP: &str = "EXISTS (SELECT 1 FROM messages o
+     WHERE o.thread_id = threads.thread_id AND o.is_outgoing = 0 AND o.otp_json IS NOT NULL
+       AND o.ts_ms >= (CAST(strftime('%s', 'now') AS INTEGER) - 900) * 1000)";
+
+/// The stored tab: from the latest incoming message that is not an OTP (the latest one when all are OTPs).
+///
+/// The classification is that message's own: the user's reply (always "Personal") must not move a spam or
+/// bank thread to another tab.
+fn latest_inbox_tab(conn: &Connection, thread_id: i64) -> Result<InboxTab> {
+    let (sender, kind, body, known, has_otp, txn, category, confidence, scores, reason): (
+        String, String, String, bool, bool, Option<String>, String, f64, String, String,
+    ) = conn
         .prepare_cached(
-            "SELECT sender, sender_kind_json, body, is_known_contact, otp_json IS NOT NULL, txn_json
+            "SELECT sender, sender_kind_json, body, is_known_contact, otp_json IS NOT NULL, txn_json,
+                    category, confidence, scores_json, reason
              FROM messages WHERE thread_id = ?1
-             ORDER BY is_outgoing, ts_ms DESC, ins_seq DESC LIMIT 1",
+             ORDER BY is_outgoing, otp_json IS NOT NULL, ts_ms DESC, ins_seq DESC LIMIT 1",
         )?
-        .query_row([thread_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?;
+        .query_row([thread_id], |r| {
+            Ok((
+                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
+                r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?,
+            ))
+        })?;
+    let classification = classification_from(&category, confidence, &scores, &reason)?;
     let txn = txn.map(|json| serde_json::from_str(&json)).transpose()?;
     Ok(inbox_tab(InboxTabInput {
         sender: &sender,
         sender_kind: &serde_json::from_str(&kind)?,
         body: &body,
-        classification,
+        classification: &classification,
         finance_parsed: txn.as_ref(),
         is_saved_contact: known,
         has_otp,
@@ -408,8 +447,9 @@ pub(crate) fn filter_sql(
                     match tab {
                         InboxTab::All => {}
                         InboxTab::Vault => clauses.push("0".into()),
+                        InboxTab::Otp => clauses.push(format!("(inbox_tab = 'OTP' OR {FRESH_OTP})")),
                         _ => {
-                            clauses.push(format!("inbox_tab = ?{}", args.len() + 1));
+                            clauses.push(format!("(inbox_tab = ?{} AND NOT {FRESH_OTP})", args.len() + 1));
                             args.push(V::Text(tab.as_str().into()));
                         }
                     }
@@ -566,6 +606,30 @@ impl Store {
 
     pub fn mark_read(&mut self, sms_id: i64) -> Result<bool> {
         self.update_flag("UPDATE messages SET is_read = 1 WHERE id = ?1", sms_id)
+    }
+
+    /// Unread incoming messages of the same conversation up to and including `sms_id` (its own timestamp and
+    /// insertion order), oldest first. This is what a notification's "Mark as read" covers: the notification shows
+    /// the newest of these, so reading only that one would leave the conversation unread.
+    pub fn unread_through(&self, sms_id: i64) -> Result<Vec<i64>> {
+        unread_through_ids(&self.conn, sms_id)
+    }
+
+    /// Marks [`Store::unread_through`] read in one transaction; returns the ids that changed.
+    pub fn mark_read_through(&mut self, sms_id: i64) -> Result<Vec<i64>> {
+        let tx = crate::write_tx(&mut self.conn)?;
+        let ids = unread_through_ids(&tx, sms_id)?;
+        if let Some(thread_id) = tx
+            .query_row("SELECT thread_id FROM messages WHERE id = ?1", [sms_id], |r| r.get::<_, i64>(0))
+            .optional()?
+        {
+            for id in &ids {
+                tx.execute("UPDATE messages SET is_read = 1 WHERE id = ?1", [id])?;
+            }
+            recompute_thread(&tx, thread_id)?;
+        }
+        tx.commit()?;
+        Ok(ids)
     }
 
     pub fn set_starred(&mut self, sms_id: i64, starred: bool) -> Result<bool> {

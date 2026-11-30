@@ -894,10 +894,13 @@ impl Store {
             .map(|tab| (tab, 0))
             .collect::<std::collections::BTreeMap<_, _>>();
         let mut stmt = self.conn.prepare_cached(
-            "SELECT inbox_tab, COUNT(*) FROM threads
-             WHERE is_archived = 0 AND is_blocked = 0 AND (?1 IS NULL OR sim_slot = ?1)
-               AND thread_id NOT IN (SELECT thread_id FROM vault_threads)
-             GROUP BY inbox_tab",
+            &format!(
+                "SELECT CASE WHEN {fresh_otp} THEN 'OTP' ELSE inbox_tab END AS tab, COUNT(*) FROM threads
+                 WHERE is_archived = 0 AND is_blocked = 0 AND (?1 IS NULL OR sim_slot = ?1)
+                   AND thread_id NOT IN (SELECT thread_id FROM vault_threads)
+                 GROUP BY tab",
+                fresh_otp = crate::threads::FRESH_OTP
+            ),
         )?;
         let groups = stmt.query_map([sim], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))

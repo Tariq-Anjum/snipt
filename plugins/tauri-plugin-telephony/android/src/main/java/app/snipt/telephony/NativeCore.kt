@@ -105,6 +105,9 @@ object NativeCore {
     @JvmStatic external fun failSend(id: Long): String?
     /** Notification action source check -> {msgId, threadId, providerId?, isRead} or null if stale. */
     @JvmStatic external fun actionTarget(id: Long, address: String): String?
+    /** Notification "Mark read": [{msgId, providerId?, mmsId?}] for the unread incoming messages up to [id]; null on error. */
+    @JvmStatic external fun readTargets(id: Long): String?
+    /** Marks the messages [readTargets] listed (the conversation up to [id]); false when [id] is gone. */
     @JvmStatic external fun markRead(id: Long): Boolean
     @JvmStatic external fun deleteMessage(id: Long): Boolean
     @JvmStatic external fun otpCode(id: Long): String?

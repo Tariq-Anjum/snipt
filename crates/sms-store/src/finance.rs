@@ -5,6 +5,8 @@ use sms_engine::{
     budget::{BudgetPlannerSummary, compute_budget_stats, get_cycle_window},
     inbox::{FinanceMessage, FinanceThread, compute_finance_summary_since},
 };
+use std::collections::HashSet;
+
 use sms_types::{BudgetLimits, ExtractedTransaction, FinanceSummary, PaymentCycleConfig};
 
 use crate::{Result, Store};
@@ -117,6 +119,19 @@ impl Store {
         only_active_cycle: bool,
         since_ms: Option<i64>,
     ) -> Result<FinanceSummary> {
+        self.finance_summary_hiding(cycle_config, now_ms, only_active_cycle, since_ms, &HashSet::new())
+    }
+
+    /// Same totals and rows as [`Store::finance_summary_since`], but the merchant list and the account balances
+    /// leave out what only the `hidden` threads (a locked vault) would reveal: their amounts stay in every total.
+    pub fn finance_summary_hiding(
+        &self,
+        cycle_config: &PaymentCycleConfig,
+        now_ms: i64,
+        only_active_cycle: bool,
+        since_ms: Option<i64>,
+        hidden: &HashSet<i64>,
+    ) -> Result<FinanceSummary> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT t.thread_id, t.display_name, t.is_blocked, m.id, m.ts_ms, m.sim_slot, m.body, m.txn_json, m.sender
              FROM transactions x
@@ -166,40 +181,49 @@ impl Store {
             .collect::<Result<_>>()?;
 
         let dups = duplicate_rows(&rows);
-        let mut threads: Vec<FinanceThread<'_>> = Vec::new();
-        for (idx, r) in rows.iter().enumerate() {
-            if dups.contains(&idx) {
-                continue;
+        let summarize = |skip: &HashSet<i64>| {
+            let mut threads: Vec<FinanceThread<'_>> = Vec::new();
+            for (idx, r) in rows.iter().enumerate() {
+                if dups.contains(&idx) || skip.contains(&r.thread_id) {
+                    continue;
+                }
+                if threads.last().is_none_or(|t| t.thread_id != r.thread_id) {
+                    threads.push(FinanceThread {
+                        thread_id: r.thread_id,
+                        display_name: &r.display_name,
+                        is_blocked: r.is_blocked,
+                        messages: Vec::new(),
+                    });
+                }
+                threads
+                    .last_mut()
+                    .expect("pushed")
+                    .messages
+                    .push(FinanceMessage {
+                        sms_id: r.sms_id,
+                        timestamp_ms: r.ts,
+                        sim_slot: r.sim_slot,
+                        body: &r.body,
+                        sender: &r.sender,
+                        txn: &r.txn,
+                    });
             }
-            if threads.last().is_none_or(|t| t.thread_id != r.thread_id) {
-                threads.push(FinanceThread {
-                    thread_id: r.thread_id,
-                    display_name: &r.display_name,
-                    is_blocked: r.is_blocked,
-                    messages: Vec::new(),
-                });
-            }
-            threads
-                .last_mut()
-                .expect("pushed")
-                .messages
-                .push(FinanceMessage {
-                    sms_id: r.sms_id,
-                    timestamp_ms: r.ts,
-                    sim_slot: r.sim_slot,
-                    body: &r.body,
-                    sender: &r.sender,
-                    txn: &r.txn,
-                });
+            compute_finance_summary_since(
+                &threads,
+                cycle_config,
+                now_ms,
+                only_active_cycle,
+                self.tz_offset_min,
+                since_ms,
+            )
+        };
+        let mut summary = summarize(&HashSet::new());
+        if !hidden.is_empty() {
+            let visible = summarize(hidden);
+            summary.top_merchants = visible.top_merchants;
+            summary.account_balances = visible.account_balances;
         }
-        Ok(compute_finance_summary_since(
-            &threads,
-            cycle_config,
-            now_ms,
-            only_active_cycle,
-            self.tz_offset_min,
-            since_ms,
-        ))
+        Ok(summary)
     }
 
     pub fn budget_stats(

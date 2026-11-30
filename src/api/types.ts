@@ -145,6 +145,8 @@ export interface BackupFile {
   filename: string;
   content: string;
   messageCount: number;
+  /** Messages of Vault conversations left out because the Vault was locked. */
+  vaultExcluded?: number;
 }
 
 export interface IngestReport {

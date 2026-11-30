@@ -275,7 +275,8 @@ export const vaultCrypt = (p: Capabilities['platform'], value: string, decrypt =
   vaultCommand(p, 'vault_crypt', { value, decrypt });
 export const vaultLock = (p: Capabilities['platform']) => vaultCommand(p, 'vault_lock');
 /**
- * Erases the device vault key after an explicit native confirmation dialog.
+ * Erases the device vault key after an explicit native confirmation dialog. On a phone with no screen lock the
+ * vault PIN is required (`vault_pin_required` asks for it, `vault_lock_required` when no PIN exists either).
  * On `{ok: true}` the caller must also delete the vault items it stored (they can no longer be decrypted).
  */
-export const vaultReset = (p: Capabilities['platform']) => vaultCommand(p, 'vault_reset');
+export const vaultReset = (p: Capabilities['platform'], pin = '') => vaultCommand(p, 'vault_reset', { pin });

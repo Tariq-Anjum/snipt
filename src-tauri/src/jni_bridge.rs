@@ -500,7 +500,18 @@ pub extern "system" fn Java_app_snipt_telephony_NativeCore_actionTarget<'l>(
     })
 }
 
-/// Notification "Mark read" (after the provider row was marked).
+/// Notification "Mark read": the unread incoming messages of the conversation up to `id`, with their system-store
+/// rows (a JSON array of msgId, providerId and mmsId). Nothing changes yet.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_snipt_telephony_NativeCore_readTargets<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    id: jlong,
+) -> jstring {
+    json_call(&mut env, |_| state()?.with_core(|c| c.read_targets(id)))
+}
+
+/// Notification "Mark read" (after the provider rows of `readTargets` were marked): marks the same messages.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_snipt_telephony_NativeCore_markRead<'l>(
     mut env: JNIEnv<'l>,
@@ -508,7 +519,7 @@ pub extern "system" fn Java_app_snipt_telephony_NativeCore_markRead<'l>(
     id: jlong,
 ) -> jboolean {
     bool_call(&mut env, |_| {
-        let ok = state()?.with_core(|c| c.mark_read(id))?;
+        let ok = state()?.with_core(|c| c.mark_read_through(id))?;
         emit("sms-changed", serde_json::json!({}));
         Ok(ok)
     })

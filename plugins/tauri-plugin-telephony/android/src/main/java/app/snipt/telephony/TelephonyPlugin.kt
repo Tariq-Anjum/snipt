@@ -76,6 +76,17 @@ class BackArgs {
 }
 
 @InvokeArg
+class ThreadIdsArgs {
+    var threadIds: LongArray = LongArray(0)
+    var vaulted: Boolean = false
+}
+
+@InvokeArg
+class VaultResetArgs {
+    var pin: String = ""
+}
+
+@InvokeArg
 class ProviderIdsArgs {
     var providerIds: LongArray = LongArray(0)
     /** Ids are content://mms rows (S15). */
@@ -440,16 +451,25 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun vaultReset(invoke: Invoke) {
+        val args = invoke.parseArgs(VaultResetArgs::class.java)
+        val pin = args.pin.toCharArray()
+        args.pin = ""
+        // On a phone with no screen lock the vault credential is the only proof; ask before the dialog.
+        vault.resetBlocked(pin)?.let {
+            pin.fill('\u0000')
+            invoke.resolve(it)
+            return
+        }
         activity.runOnUiThread {
             android.app.AlertDialog.Builder(activity)
                 .setTitle(R.string.snipt_vault_reset)
                 .setMessage(R.string.snipt_vault_reset_warning)
                 .setPositiveButton(R.string.snipt_vault_reset) { _, _ ->
                     // The screen lock is asked for next (MessageVault.reset), on the UI thread.
-                    activity.runOnUiThread { vault.reset { invoke.resolve(it) } }
+                    activity.runOnUiThread { vault.reset(pin) { invoke.resolve(it) } }
                 }
-                .setNegativeButton(android.R.string.cancel) { _, _ -> invoke.resolve(JSObject().put("ok", false)) }
-                .setOnCancelListener { invoke.resolve(JSObject().put("ok", false)) }
+                .setNegativeButton(android.R.string.cancel) { _, _ -> pin.fill('\u0000'); invoke.resolve(JSObject().put("ok", false)) }
+                .setOnCancelListener { pin.fill('\u0000'); invoke.resolve(JSObject().put("ok", false)) }
                 .show()
         }
     }
@@ -526,6 +546,18 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         val arr = JSArray()
         for ((id, ok) in r) arr.put(JSObject().put("providerId", id).put("ok", ok))
         return JSObject().put("results", arr)
+    }
+
+    /** The core marked these conversations read or moved them into the vault: their notifications go. */
+    @Command
+    fun cancelNotifications(invoke: Invoke) {
+        val a = invoke.parseArgs(ThreadIdsArgs::class.java)
+        val ctx = activity.applicationContext
+        Thread {
+            Notifier.cancelThreads(ctx, a.threadIds.toList())
+            if (a.vaulted) SniptWidgets.clearPreviews(ctx)
+            invoke.resolve(JSObject().put("ok", true))
+        }.start()
     }
 
     /** Per-row results (`ok` = verified read / gone); failures are kept by Rust. */

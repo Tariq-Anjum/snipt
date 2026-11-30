@@ -114,6 +114,16 @@ pub struct PowerState {
     pub thermal: i32,
 }
 
+/// Conversations whose posted notifications must go.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadIds {
+    pub thread_ids: Vec<i64>,
+    /// The conversations just went into the vault: the widget previews (which may show them) are blanked too.
+    #[serde(default)]
+    pub vaulted: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderIds {

@@ -263,8 +263,12 @@ pub(crate) async fn vault_lock<R: Runtime>(app: AppHandle<R>) -> Result<Done> {
 }
 
 #[command]
-pub(crate) async fn vault_reset<R: Runtime>(app: AppHandle<R>) -> Result<VaultResult> {
-    blocking(app, move |app| app.telephony().call("vaultReset", ())).await
+pub(crate) async fn vault_reset<R: Runtime>(app: AppHandle<R>, pin: Option<String>) -> Result<VaultResult> {
+    blocking(app, move |app| {
+        app.telephony()
+            .call("vaultReset", serde_json::json!({"pin": pin.unwrap_or_default()}))
+    })
+    .await
 }
 
 #[cfg(test)]
