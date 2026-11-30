@@ -7,6 +7,8 @@ pub enum Error {
     /// Desktop builds (Linux backup viewer) have no radio.
     #[error("telephony is not available on this device")]
     Unsupported,
+    #[error("only plain https links can be opened")]
+    InvalidUrl,
     #[cfg(target_os = "android")]
     #[error(transparent)]
     PluginInvoke(#[from] tauri::plugin::mobile::PluginInvokeError),

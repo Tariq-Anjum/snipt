@@ -23,3 +23,10 @@ test('the inbox header includes All SIMs and the selection actions', () => {
   assert.match(html, /aria-label="Delete"/);
   assert.match(html, /aria-label="Save to Vault"/);
 });
+
+test('the Inbox tab shows the unread count where it is always visible', () => {
+  const render = (unreadCount) => renderToStaticMarkup(createElement(BottomNav, { activeTab: 'finance', showStocks: false, unreadCount }));
+  assert.match(render(7), /aria-label="7 unread"/);
+  assert.match(render(250), />99\+</);
+  assert.doesNotMatch(render(0), /unread/);
+});

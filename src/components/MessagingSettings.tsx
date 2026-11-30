@@ -15,6 +15,8 @@ export interface MessagingSettingsProps {
   onOpenVault: () => void;
   onOpenBackup: () => void;
   onOpenBudget: () => void;
+  /** Whether the Android build applies the SMS/MMS settings (null: not known yet, treated as yes). */
+  nativePrefsSupported?: boolean | null;
 }
 
 const rowClass = 'flex min-h-12 items-center justify-between gap-2 px-4 py-2 text-sm font-medium';
@@ -37,6 +39,7 @@ function PreferenceToggle({ name, label, settings, disabled = false }: {
 
 export function InboxMessagingFields({ settings, defaultSms }: { settings: MessagingSettingsProps; defaultSms: boolean }) {
   const { preferences, setPreference } = settings;
+  const nativeOff = settings.nativePrefsSupported === false;
   return (
     <>
       <label className={rowClass}>Search bar
@@ -59,16 +62,20 @@ export function InboxMessagingFields({ settings, defaultSms }: { settings: Messa
       <PreferenceToggle name="messaging.rcs.companion" label="RCS Companion" settings={settings} disabled={defaultSms} />
       <fieldset disabled={!defaultSms} className="divide-y divide-slate-200 dark:divide-slate-800 disabled:opacity-55">
         <legend className="px-4 pt-3 text-xs font-semibold">{defaultSms ? 'SMS and MMS' : 'SMS and MMS settings require Snipt as the default app.'}</legend>
-        <PreferenceToggle name="messaging.sms.deliveryReports" label="SMS delivery reports" settings={settings} disabled={!defaultSms} />
-        <PreferenceToggle name="messaging.mms.autoDownload" label="Automatically download MMS" settings={settings} disabled={!defaultSms} />
-        <label className={rowClass}>MMS size limit (KB)
-          <input type="number" min={1} max={10240} step={1} value={preferences['messaging.mms.maxSizeKb']} className={`${fieldClass} w-24`}
-            onChange={(e) => {
-              const value = e.currentTarget.valueAsNumber;
-              if (Number.isInteger(value) && value >= 1 && value <= 10240) setPreference('messaging.mms.maxSizeKb', value);
-            }} />
-        </label>
-        <PreferenceToggle name="messaging.groupMms" label="Group MMS" settings={settings} disabled={!defaultSms} />
+        {/* These four are applied by the Android app itself; without that support they would only look like they work. */}
+        <fieldset disabled={nativeOff} className="divide-y divide-slate-200 dark:divide-slate-800 disabled:opacity-55">
+          {defaultSms && nativeOff && <p className="px-4 py-2 text-xs">This Android build cannot apply these settings yet, so they are switched off.</p>}
+          <PreferenceToggle name="messaging.sms.deliveryReports" label="SMS delivery reports" settings={settings} disabled={!defaultSms || nativeOff} />
+          <PreferenceToggle name="messaging.mms.autoDownload" label="Automatically download MMS" settings={settings} disabled={!defaultSms || nativeOff} />
+          <label className={rowClass}>MMS size limit (KB)
+            <input type="number" min={1} max={10240} step={1} value={preferences['messaging.mms.maxSizeKb']} className={`${fieldClass} w-24`}
+              onChange={(e) => {
+                const value = e.currentTarget.valueAsNumber;
+                if (Number.isInteger(value) && value >= 1 && value <= 10240) setPreference('messaging.mms.maxSizeKb', value);
+              }} />
+          </label>
+          <PreferenceToggle name="messaging.groupMms" label="Group MMS" settings={settings} disabled={!defaultSms || nativeOff} />
+        </fieldset>
         <PreferenceToggle name="messaging.charCounter" label="Character counter" settings={settings} disabled={!defaultSms} />
         <label className={rowClass}>SMS signature
           <input type="text" maxLength={120} value={preferences['messaging.signature']} className={`${fieldClass} w-32`}
@@ -82,16 +89,25 @@ export function InboxMessagingFields({ settings, defaultSms }: { settings: Messa
 
 export function NotificationSettings({ settings, defaultSms }: { settings: MessagingSettingsProps; defaultSms: boolean }) {
   return <>
-    <PreferenceToggle settings={settings} name="messaging.notifications" label="Messaging notifications" disabled={!defaultSms} />
-    {!defaultSms && <p className="px-4 py-2 text-xs text-slate-600 dark:text-slate-300">Messaging alerts are handled by your default SMS app.</p>}
+    <PreferenceToggle settings={settings} name="messaging.notifications" label="Messaging notifications" />
+    <p className="px-4 py-2 text-xs text-slate-600 dark:text-slate-300">
+      {defaultSms ? 'On by default while Snipt is your default SMS app.'
+        : 'Off while another app is your default SMS app, which shows its own alerts. Turn this on to get Snipt alerts as well.'}
+    </p>
     <PreferenceToggle settings={settings} name="finance.notifications" label="Finance notifications" />
     <PreferenceToggle settings={settings} name="budget.notifications" label="Budget notifications" />
     <PreferenceToggle settings={settings} name="reminders.payment" label="Payment reminder notifications" />
   </>;
 }
 
-export function PaymentReminderSetting({ settings }: { settings: MessagingSettingsProps }) {
-  return <PreferenceToggle settings={settings} name="reminders.payment" label="Payment reminders" />;
+export function ReminderSettings({ settings }: { settings: MessagingSettingsProps }) {
+  return <>
+    <PreferenceToggle settings={settings} name="reminders.showCards" label="Show bill reminder cards in the inbox" />
+    <div className={rowClass}>
+      <span>Reminders, OTP codes and backup</span>
+      <button type="button" className={buttonClass} onClick={settings.onOpenBackup}>Open</button>
+    </div>
+  </>;
 }
 
 export function PermissionSettings({ settings }: { settings: MessagingSettingsProps }) {

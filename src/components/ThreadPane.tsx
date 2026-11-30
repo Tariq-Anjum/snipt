@@ -1,4 +1,4 @@
-import { androidCommand, type MessagingPreferences } from '../api/messagingPreferences';
+import type { MessagingPreferences } from '../api/messagingPreferences';
 import {
   Archive,
   ArchiveRestore,
@@ -38,7 +38,7 @@ import {
   type SendStatus,
   type ThreadRow,
 } from '../api';
-import { acquireVaultSecure } from '../api/telephony';
+import { acquireVaultSecure, companionReply } from '../api/telephony';
 import { MmsAttachments } from './MmsAttachments';
 import { OtpCopyLabel } from './OtpCopyLabel';
 import { useThreadMessages, useTranslation } from '../hooks/data';
@@ -429,7 +429,9 @@ export function ThreadPane({
   const scrollRef = useRef<HTMLDivElement>(null);
   const done = new Set(completedReminderIds);
   const viaCompanion = caps.platform === 'android' && companionMode && thread.isRcsCapable && companionReplyAvailable && preferences['messaging.rcs.companion'];
-  const repliesAvailable = (caps.canSend || viaCompanion) && canReply(thread);
+  // A reply can go out as an SMS (SMS permission or default app) or, for an RCS chat, through Google Messages.
+  const canWrite = caps.canSend || viaCompanion;
+  const repliesAvailable = canWrite && canReply(thread);
   const replyInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (replyFocus && repliesAvailable) replyInput.current?.focus();
@@ -493,7 +495,7 @@ export function ThreadPane({
     setSendError(null);
     try {
       if (viaCompanion) {
-        const result = await androidCommand<{ sent: boolean; reason?: string }>(caps.platform, 'companion_reply', {
+        const result = await companionReply(caps.platform, {
           conversationKey: companionKey ?? '',
           address: thread.sender, body,
         });
@@ -813,17 +815,17 @@ export function ThreadPane({
           {actionError}
         </p>
       )}
-      {caps.canSend && !repliesAvailable ? (
+      {canWrite && !repliesAvailable ? (
         <div className="bg-white dark:bg-slate-900 glass-chrome border-t border-slate-200 dark:border-slate-800 px-4 md:px-6 py-2.5 text-[11px] text-slate-500 dark:text-slate-400">
           {effectiveName} is a business sender ID: it cannot receive replies.
         </div>
-      ) : caps.canSend ? (
+      ) : canWrite ? (
         <form
           onSubmit={handleSend}
           className="bg-white dark:bg-slate-900 glass-chrome border-t border-slate-200 dark:border-slate-800 px-4 md:px-6 py-3"
         >
           <div className="flex items-center gap-2">
-            {caps.simSlots > 1 && (
+            {caps.simSlots > 1 && !viaCompanion && (
               <button
                 type="button"
                 onClick={() => setReplySim((s) => (s === 0 ? 1 : 0))}
@@ -870,7 +872,9 @@ export function ThreadPane({
         </form>
       ) : (
         <div className="bg-white dark:bg-slate-900 glass-chrome border-t border-slate-200 dark:border-slate-800 px-4 md:px-6 py-2.5 text-[11px] text-slate-500 dark:text-slate-400">
-          Read-only here: this device shows your phone&apos;s backup. Reply from Snipt on your phone.
+          {caps.platform === 'android'
+            ? 'Replies need SMS permission, Snipt as the default SMS app, or RCS Companion with notification access. Turn one on in Settings.'
+            : 'Read-only here: this device shows your phone\u2019s backup. Reply from Snipt on your phone.'}
         </div>
       )}
     </>

@@ -18,6 +18,7 @@ Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECU
 - `allow-open-notification-listener-settings`
 - `allow-open-default-sms-app-settings`
 - `allow-open-app-notification-settings`
+- `allow-open-url`
 - `allow-companion-reply`
 - `allow-set-notification-settings`
 - `allow-set-messaging-prefs`
@@ -267,6 +268,32 @@ Enables the open_notification_listener_settings command without any pre-configur
 <td>
 
 Denies the open_notification_listener_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-open-url`
+
+</td>
+<td>
+
+Enables the open_url command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-open-url`
+
+</td>
+<td>
+
+Denies the open_url command without any pre-configured scope.
 
 </td>
 </tr>

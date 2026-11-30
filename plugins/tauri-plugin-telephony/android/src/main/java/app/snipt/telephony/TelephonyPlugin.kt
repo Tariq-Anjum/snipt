@@ -106,6 +106,11 @@ class AppNotificationArgs {
 }
 
 @InvokeArg
+class OpenUrlArgs {
+    var url: String = ""
+}
+
+@InvokeArg
 class NotificationSettingsArgs {
     var settings: Map<String, Boolean> = emptyMap()
 }
@@ -355,6 +360,17 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
     fun openAppNotificationSettings(invoke: Invoke) {
         val pkg = invoke.parseArgs(AppNotificationArgs::class.java).packageName
         openSettings(invoke, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
+    }
+
+    /** Opens a plain https link in the phone's browser; the UI decides which sites are trusted. */
+    @Command
+    fun openUrl(invoke: Invoke) {
+        val uri = Uri.parse(invoke.parseArgs(OpenUrlArgs::class.java).url)
+        if (uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null) {
+            invoke.reject("Only plain https links can be opened")
+            return
+        }
+        openSettings(invoke, Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
     }
 
     private fun openSettings(invoke: Invoke, intent: Intent) {

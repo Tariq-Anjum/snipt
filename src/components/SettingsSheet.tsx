@@ -8,7 +8,7 @@ import {
   useTextScale,
 } from '../utils/textScale';
 import type { ColorPalette, DesignStyle } from './TopBar';
-import { InboxMessagingFields, NotificationSettings, PaymentReminderSetting, PermissionSettings, VaultSettings, type MessagingSettingsProps } from './MessagingSettings';
+import { InboxMessagingFields, NotificationSettings, PermissionSettings, ReminderSettings, VaultSettings, type MessagingSettingsProps } from './MessagingSettings';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type OperatingMode = 'companion' | 'default_sms';
@@ -262,7 +262,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
           <Section title="Inbox & Messaging"><InboxMessagingFields settings={p} defaultSms={p.defaultSmsRole === true} /></Section>
           <Section title="Notifications"><NotificationSettings settings={p} defaultSms={p.defaultSmsRole === true} /></Section>
           <Section title="Permissions"><PermissionSettings settings={p} /></Section>
-          <Section title="Reminders"><PaymentReminderSetting settings={p} /></Section>
+          <Section title="Reminders"><ReminderSettings settings={p} /></Section>
 
           <Section title="Themes">
             <div className="px-4 py-3 space-y-2.5">

@@ -61,17 +61,27 @@ export function TopBar({
   );
 }
 
-export function BottomNav({ activeTab, onSelectTab, showStocks }: {
+export function BottomNav({ activeTab, onSelectTab, showStocks, unreadCount = 0 }: {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
   showStocks: boolean;
+  /** Unread messages, shown as a badge on Inbox. */
+  unreadCount?: number;
 }) {
   return (
     <nav aria-label="Primary navigation" className="z-30 shrink-0 min-h-14 safe-bottom bg-white dark:bg-slate-900 glass-chrome glass-dock border-t border-slate-200 dark:border-slate-800 flex justify-center">
       {NAV_ITEMS.filter(({ id }) => id !== 'stocks' || showStocks).map(({ id, label, icon: Icon }) => (
         <button key={id} type="button" onClick={() => onSelectTab(id)} aria-current={activeTab === id ? 'page' : undefined}
           className={`min-h-14 flex-1 max-w-32 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold ${activeTab === id ? 'snipt-accent-text' : 'text-slate-600 dark:text-slate-400'}`}>
-          <Icon size={20} aria-hidden="true" />
+          <span className="relative">
+            <Icon size={20} aria-hidden="true" />
+            {id === 'inbox' && unreadCount > 0 && (
+              <span aria-label={`${unreadCount} unread`}
+                className="absolute -top-1.5 left-3 min-w-4 rounded-full px-1 text-center text-[10px] font-bold leading-4 snipt-accent-bg snipt-accent-on-solid">
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
+          </span>
           {label}
         </button>
       ))}

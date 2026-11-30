@@ -53,6 +53,7 @@ import {
   copySensitive,
   importMissing,
   onNativeEvents,
+  openUrl,
   requestDefaultSmsRole,
   setSecure,
   setSystemBars,
@@ -375,17 +376,19 @@ export default function App() {
   useEffect(refreshCaps, [refreshCaps]);
 
   const android = useAndroidMessaging(platform, refreshCaps, bump);
-  const contactsGranted = platform === 'android' ? !!android.status?.contactsGranted : localContactsGranted;
+  const phoneContactsGranted = platform === 'android' ? !!android.status?.contactsGranted : localContactsGranted;
+  // Contacts saved inside Snipt stay visible when the phone's contacts permission is denied; the phone's own
+  // contacts join them only when it is granted. Name lookups therefore use the merged list (always "readable").
+  const contactsGranted = platform === 'android' || localContactsGranted;
   const contacts = useMemo(() => {
-    if (!contactsGranted) return [];
-    if (platform !== 'android') return localContacts;
-    const byNumber = new Map(android.phoneContacts.map((contact) => [contact.normalizedPhone, contact]));
+    if (platform !== 'android') return localContactsGranted ? localContacts : [];
+    const byNumber = new Map((phoneContactsGranted ? android.phoneContacts : []).map((contact) => [contact.normalizedPhone, contact]));
     for (const contact of localContacts) {
       if (!/^c[1-7]$/.test(contact.id)) byNumber.set(contact.normalizedPhone, contact);
     }
     return [...byNumber.values()];
-  }, [platform, contactsGranted, localContacts, android.phoneContacts]);
-  const { preferences, setPreference } = useMessagingPreferences(platform, caps.defaultSmsRole, prefs.colorPalette, themeMode);
+  }, [platform, phoneContactsGranted, localContactsGranted, localContacts, android.phoneContacts]);
+  const { preferences, setPreference, nativePrefsSupported } = useMessagingPreferences(platform, caps.defaultSmsRole, prefs.colorPalette, themeMode);
   const { counts } = useInboxTabs(simFilter, version);
   const anySim = useInboxTabs('all', version, simFilter !== 'all');
   const otpExpires = otpTabExpires(counts?.newestOtpMs ?? 0);
@@ -814,6 +817,15 @@ export default function App() {
     return true;
   };
 
+  // Links from reminder cards open in the phone's browser through the native intent (a WebView link would load
+  // inside the app or do nothing); other platforms use the browser's own opener.
+  const handleOpenLink = (href: string) => {
+    const opened = platform === 'android'
+      ? openUrl(platform, href)
+      : Promise.resolve(void window.open(href, '_blank', 'noopener,noreferrer'));
+    opened.catch(() => setNotice('Could not open that link.'));
+  };
+
   const handleMarkRead = (id: number) =>
     markRead(id)
       .then(bump)
@@ -965,7 +977,7 @@ export default function App() {
       saveContacts(next);
       return next;
     });
-    if (platform === 'web' && !contactsGranted) {
+    if (platform === 'web' && !localContactsGranted) {
       setContactsGranted(true);
       saveContactsPermission(true);
     }
@@ -1135,8 +1147,9 @@ export default function App() {
                 companionReplyAvailable={!!android.status?.notificationListenerEnabled}
                 companionKey={selectedThread ? android.replyKey(selectedThread.threadId) : undefined}
                 pinned={inboxFilter === 'Vault' ? null : <PinnedReminders reminders={reminders}
-                  enabled={preferences['reminders.payment']} nowMs={nowMs}
-                  onDone={handleToggleReminderDone} onOpen={handleJumpToThread} onAll={() => navigate('reminders')} />}
+                  enabled={preferences['reminders.showCards']} nowMs={nowMs}
+                  onDone={handleToggleReminderDone} onOpen={handleJumpToThread} onAll={() => navigate('reminders')}
+                  onOpenLink={handleOpenLink} />}
                 simFilter={simFilter}
                 onChangeSimFilter={setSimFilter}
                 searchQuery={searchQuery}
@@ -1264,7 +1277,7 @@ export default function App() {
               />
             )}
           </m.div>
-          <BottomNav activeTab={settingsOpen ? 'settings' : activeTab} onSelectTab={navigate} showStocks={showStocks} />
+          <BottomNav activeTab={settingsOpen ? 'settings' : activeTab} onSelectTab={navigate} showStocks={showStocks} unreadCount={counts?.unread ?? 0} />
 
           {import.meta.env.DEV && SimulateSmsModal && simulateOpen && (
             <Suspense fallback={null}>
@@ -1282,7 +1295,7 @@ export default function App() {
             preferences={preferences}
             onClose={() => { setNewMessageOpen(false); setForwardText(''); }}
             contacts={contacts}
-            contactsGranted={contactsGranted}
+            contactsGranted={platform === 'android' ? phoneContactsGranted || contacts.length > 0 : contactsGranted}
             onGrantContacts={() => {
               if (platform === 'android') { void grantPermissions(['contacts']); return; }
               setContactsGranted(true);
@@ -1334,6 +1347,7 @@ export default function App() {
               nativeStatus={android.status}
               preferences={preferences}
               setPreference={setPreference}
+              nativePrefsSupported={nativePrefsSupported}
               onGrant={grantPermissions}
               onOpenAndroidSettings={openAndroidSettings}
               onOpenVault={() => { setSettingsOpen(false); setSelectedThread(null); setInboxFilter('Vault'); setActiveTab('inbox'); }}
@@ -1370,7 +1384,7 @@ export default function App() {
                     : 'Default SMS Mode selected. Google Messages RCS will turn off until switched back.'
                 );
               }}
-              contactsGranted={contactsGranted}
+              contactsGranted={localContactsGranted}
               onToggleContactsGranted={handleToggleContactsGranted}
               secureScreen={platform === 'android' ? prefs.secureScreen : undefined}
               onToggleSecureScreen={() => patchPrefs({ secureScreen: !prefs.secureScreen })}

@@ -1,18 +1,22 @@
 import { useEffect, useState } from 'react';
 import { Bell, Check, Clock, ExternalLink, X } from 'lucide-react';
 import type { ReminderItem } from '../api';
+import { trustedBillerLink } from '../engine/billerLinks';
 
 const SNOOZE_KEY = 'snipt-reminder-snooze-v1';
 const ONE_HOUR = 60 * 60_000;
 
-export function PinnedReminders({ reminders, enabled, nowMs, onDone, onOpen, onAll }: {
+export function PinnedReminders({ reminders, enabled, nowMs, onDone, onOpen, onAll, onOpenLink }: {
   reminders: ReminderItem[];
   enabled: boolean;
   nowMs: number;
   onDone: (smsId: number) => void;
   onOpen: (threadId: number) => void;
   onAll: () => void;
+  /** Opens a link in the phone's browser (platform opener). Only links to known biller domains reach it. */
+  onOpenLink: (href: string) => void;
 }) {
+  const [confirming, setConfirming] = useState<number | null>(null);
   const [hidden, setHidden] = useState<Record<number, number | null>>(() => {
     try { return JSON.parse(localStorage.getItem(SNOOZE_KEY) ?? '{}') ?? {}; }
     catch { return {}; }
@@ -26,7 +30,7 @@ export function PinnedReminders({ reminders, enabled, nowMs, onDone, onOpen, onA
   );
   if (!pending.length) return null;
   const item = pending[0];
-  const link = reminderSite(item.body);
+  const link = trustedBillerLink(item.body);
   return (
     <section aria-label="Pinned reminders" className="mx-3 mb-2 max-h-[27vh] overflow-y-auto rounded-2xl bg-amber-100/85 text-amber-950 dark:bg-amber-950/70 dark:text-amber-100 px-3 py-2">
       <div className="flex items-start gap-2">
@@ -44,21 +48,21 @@ export function PinnedReminders({ reminders, enabled, nowMs, onDone, onOpen, onA
         <button type="button" className="inline-flex items-center gap-1 min-h-8" onClick={() => setHidden({ ...hidden, [item.smsId]: Date.now() + ONE_HOUR })}>
           <Clock size={14} />Snooze 1h
         </button>
-        {link ? <a href={link.href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 min-h-8 break-all"><ExternalLink size={14} />{link.hostname}</a> :
-          <button type="button" onClick={() => onOpen(item.threadId)} className="min-h-8">Open message</button>}
+        {link && confirming === item.smsId ? (
+          <span className="inline-flex flex-wrap items-center gap-2 min-h-8">
+            <span className="break-all">Open {link.hostname}?</span>
+            <button type="button" className="min-h-8 underline" onClick={() => { setConfirming(null); onOpenLink(link.href); }}>Open</button>
+            <button type="button" className="min-h-8" onClick={() => setConfirming(null)}>Cancel</button>
+          </span>
+        ) : link ? (
+          <button type="button" className="inline-flex items-center gap-1 min-h-8 break-all" onClick={() => setConfirming(item.smsId)}>
+            <ExternalLink size={14} />{link.hostname}
+          </button>
+        ) : null}
+        <button type="button" onClick={() => onOpen(item.threadId)} className="min-h-8">Open message</button>
         {pending.length > 1 && <button type="button" className="min-h-8" onClick={onAll}>{pending.length - 1} more</button>}
       </div>
     </section>
   );
 }
 
-function reminderSite(body: string) {
-  const match = body.match(/https:\/\/[^\s<>"']+/i)?.[0]?.replace(/[).,;]+$/, '');
-  if (!match) return null;
-  try {
-    const url = new URL(match);
-    return url.protocol === 'https:' && !url.username && !url.password ? url : null;
-  } catch {
-    return null;
-  }
-}

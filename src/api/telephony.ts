@@ -239,6 +239,12 @@ export async function openAppNotificationSettings(platform: Capabilities['platfo
   if (onAndroid(platform)) await call('plugin:telephony|open_app_notification_settings', { package: packageName });
 }
 
+/** Opens an https link in the phone's browser (native intent). Throws when it cannot. */
+export async function openUrl(platform: Capabilities['platform'], url: string): Promise<void> {
+  if (!onAndroid(platform)) throw new Error('Opening links requires the Android app.');
+  await call('plugin:telephony|open_url', { url });
+}
+
 export async function setNotificationSettings(
   platform: Capabilities['platform'],
   settings: NativeNotificationSettings,

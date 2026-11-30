@@ -55,6 +55,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::open_notification_listener_settings,
             commands::open_default_sms_app_settings,
             commands::open_app_notification_settings,
+            commands::open_url,
             commands::companion_reply,
             commands::set_notification_settings,
             commands::set_messaging_prefs,

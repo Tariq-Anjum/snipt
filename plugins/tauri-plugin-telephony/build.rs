@@ -16,6 +16,7 @@ const COMMANDS: &[&str] = &[
     "open_notification_listener_settings",
     "open_default_sms_app_settings",
     "open_app_notification_settings",
+    "open_url",
     "companion_reply",
     "set_notification_settings",
     "set_messaging_prefs",

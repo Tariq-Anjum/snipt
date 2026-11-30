@@ -146,6 +146,29 @@ pub(crate) async fn open_app_notification_settings<R: Runtime>(
     .await
 }
 
+/// Opens an https link in the phone's browser. Which sites are trusted is the UI's allow-list; this only
+/// refuses anything that is not a plain https URL (no other scheme, no credentials in it, no control characters).
+pub(crate) fn plain_https_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    url.len() <= 2048
+        && !authority.is_empty()
+        && !authority.contains('@')
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+#[command]
+pub(crate) async fn open_url<R: Runtime>(app: AppHandle<R>, url: String) -> Result<Done> {
+    if !plain_https_url(&url) {
+        return Err(Error::InvalidUrl);
+    }
+    blocking(app, move |app| {
+        app.telephony()
+            .call("openUrl", serde_json::json!({"url": url}))
+    })
+    .await
+}
+
 #[command]
 pub(crate) async fn companion_reply<R: Runtime>(
     app: AppHandle<R>,
@@ -242,4 +265,21 @@ pub(crate) async fn vault_lock<R: Runtime>(app: AppHandle<R>) -> Result<Done> {
 #[command]
 pub(crate) async fn vault_reset<R: Runtime>(app: AppHandle<R>) -> Result<VaultResult> {
     blocking(app, move |app| app.telephony().call("vaultReset", ())).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_https_url;
+
+    #[test]
+    fn only_plain_https_links_open() {
+        assert!(plain_https_url("https://www.hdfcbank.com/pay?id=1#top"));
+        assert!(!plain_https_url("http://www.hdfcbank.com"));
+        assert!(!plain_https_url("intent://x#Intent;scheme=https;end"));
+        assert!(!plain_https_url("javascript:alert(1)"));
+        assert!(!plain_https_url("https://"));
+        assert!(!plain_https_url("https://bank.com@evil.example/"));
+        assert!(!plain_https_url("https://bank.com/a b"));
+        assert!(!plain_https_url(&format!("https://a.com/{}", "x".repeat(2100))));
+    }
 }

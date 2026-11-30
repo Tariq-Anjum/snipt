@@ -17,6 +17,7 @@ permissions = [
   "allow-open-notification-listener-settings",
   "allow-open-default-sms-app-settings",
   "allow-open-app-notification-settings",
+  "allow-open-url",
   "allow-companion-reply",
   "allow-set-notification-settings",
   "allow-set-messaging-prefs",

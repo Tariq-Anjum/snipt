@@ -1,4 +1,5 @@
 import { call, isTauri } from './core';
+import { setMessagingPrefs, setNotificationSettings } from './telephony';
 import type { Capabilities } from './types';
 
 export const SWIPE_ACTIONS = ['delete', 'reply', 'vault', 'forward', 'none'] as const;
@@ -12,11 +13,13 @@ export const DEFAULT_PREFERENCES = {
   'messaging.groupMms': false,
   'messaging.charCounter': true,
   'messaging.signature': '',
-  'messaging.sendOnEnter': false,
+  'messaging.sendOnEnter': true,
   'messaging.rcs.companion': true,
   'finance.notifications': true,
   'budget.notifications': true,
   'reminders.payment': true,
+  /** Show bill reminder cards above the first conversation; separate from the reminder notifications. */
+  'reminders.showCards': true,
   'inbox.searchPosition': 'bottom' as 'top' | 'bottom',
   'inbox.swipeLeftToRight': 'delete' as SwipeAction,
   'inbox.swipeRightToLeft': 'reply' as SwipeAction,
@@ -63,13 +66,30 @@ export function androidCommand<T>(platform: Capabilities['platform'], command: s
   return call<T>(`plugin:telephony|${command}`, args);
 }
 
-export function syncNativePreferences(platform: Capabilities['platform'], preferences: MessagingPreferences) {
-  const { 'messaging.notifications': messaging, 'messaging.rcs.companion': companion } = preferences;
-  return androidCommand<void>(platform, 'set_notification_settings', { settings: {
-    'messaging.notifications': messaging,
-    'messaging.rcs.companion': companion,
+/**
+ * Sends the preferences the Android side reads (notification switches plus the SMS/MMS settings). Resolves true when
+ * `set_messaging_prefs` took them, false when this build only has the older notification command (then the SMS/MMS
+ * settings cannot take effect and the UI says so).
+ */
+export async function syncNativePreferences(platform: Capabilities['platform'], preferences: MessagingPreferences): Promise<boolean> {
+  const notifications = {
+    'messaging.notifications': preferences['messaging.notifications'],
+    'messaging.rcs.companion': preferences['messaging.rcs.companion'],
     'finance.notifications': preferences['finance.notifications'],
     'budget.notifications': preferences['budget.notifications'],
     'reminders.payment': preferences['reminders.payment'],
-  } });
+  };
+  try {
+    await setMessagingPrefs(platform, {
+      ...notifications,
+      'messaging.sms.deliveryReports': preferences['messaging.sms.deliveryReports'],
+      'messaging.mms.autoDownload': preferences['messaging.mms.autoDownload'],
+      'messaging.mms.maxSizeKb': preferences['messaging.mms.maxSizeKb'],
+      'messaging.groupMms': preferences['messaging.groupMms'],
+    });
+    return true;
+  } catch {
+    await setNotificationSettings(platform, notifications);
+    return false;
+  }
 }
