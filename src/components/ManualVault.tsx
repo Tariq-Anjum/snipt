@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { LockKeyhole } from 'lucide-react';
-import { acquireVaultSecure } from '../api/telephony';
+import { acquireVaultSecure, openSmsConversation } from '../api/telephony';
+import { vaultMigrationPending } from '../api/threads';
+import { MmsAttachments } from './MmsAttachments';
 import {
   KEY_INVALIDATED, PIN_REQUIRED, VaultError, lockNativeVault, openVault, removeFromVault, resetVault, saveToVault, unlockVault,
   type VaultConversation,
@@ -25,6 +27,7 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
   const [keyLost, setKeyLost] = useState(false);
   const [resetPin, setResetPin] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [migrationPending, setMigrationPending] = useState(false);
   const [screenProtected, setScreenProtected] = useState(false);
   const generation = useRef(0);
   const lockVault = useCallback(() => {
@@ -45,6 +48,9 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
       setScreenProtected(!!protectedScreen);
       if (!protectedScreen) setError('Screen protection is unavailable.');
     });
+    void vaultMigrationPending().then((pending) => {
+      if (live) setMigrationPending(pending);
+    }).catch((err) => { if (live) setError(String(err)); });
     const onVisibility = () => { if (document.hidden) lockVault(); };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', lockVault);
@@ -76,8 +82,11 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
         await lockNativeVault(platform);
         return;
       }
-      const saved = await openVault(platform);
-      if (attempt === generation.current && !document.hidden) setEntries(saved);
+      const saved = await openVault();
+      if (attempt === generation.current && !document.hidden) {
+        setMigrationPending(false);
+        setEntries(saved);
+      }
     } catch (err) {
       lockVault();
       if (err instanceof VaultError && err.code === KEY_INVALIDATED) setKeyLost(true);
@@ -111,6 +120,7 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
       if (await resetVault(platform, resetPin ?? '')) {
         setKeyLost(false);
         setResetPin(null);
+        setMigrationPending(false);
         onChanged();
       }
     } catch (err) {
@@ -130,33 +140,46 @@ export function ManualVault({ platform, lock, pending, onChanged, onLocked, onSe
           <h2 className="flex items-center gap-2 text-lg font-bold"><LockKeyhole size={18} />Vault</h2>
           {entries && <button type="button" onClick={lockVault} className="text-xs font-semibold">Lock</button>}
         </div>
+        {migrationPending && <p role="status">Unlock the vault once to encrypt conversations saved before this update.</p>}
         {platform !== 'android' ? (
           <p>Unlocking the manual vault requires the Android app.</p>
         ) : entries ? (
           <>
             {pending.length > 0 && <button type="button" className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-2 disabled:opacity-50"
-              disabled={busy} onClick={() => void update(() => saveToVault(platform, entries, pending, setError), onLocked)}>
+              disabled={busy} onClick={() => void update(() => saveToVault(pending, setError), onLocked)}>
               Move {pending.length} {pending.length === 1 ? 'conversation' : 'conversations'} to the vault
             </button>}
-            <p className="text-slate-600 dark:text-slate-300">Saved conversations are hidden from the inbox, search, counts and widgets. Remove one from the vault to put it back.</p>
+            <p className="text-slate-600 dark:text-slate-300">Snipt encrypts saved messages. Google Messages and the Android SMS store can still have copies. Open the conversation in your default SMS app to delete its copies.</p>
             {entries.length === 0 && <p>No saved conversations.</p>}
             {entries.map((entry) => (
               <details key={entry.id} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3">
                 <summary className="cursor-pointer font-semibold">{entry.title}</summary>
-                {entry.messages.map((message) => <p key={message.id} className="mt-2 whitespace-pre-wrap break-words">{message.outgoing ? 'You: ' : ''}{message.body}</p>)}
-                <button type="button" disabled={busy} onClick={() => void update(() => removeFromVault(platform, entries, entry.id))}
-                  className="mt-3 font-semibold text-red-700 dark:text-red-300">Remove from vault</button>
+                {entry.unavailable && <p className="mt-2">These messages need the vault key from the original Snipt installation.</p>}
+                {entry.messages.map((message) => (
+                  <div key={message.id} className="mt-2">
+                    <p className="whitespace-pre-wrap break-words">{message.outgoing ? 'You: ' : ''}{message.body}</p>
+                    {message.attachments.length > 0 && <MmsAttachments attachments={message.attachments} />}
+                  </div>
+                ))}
+                <div className="mt-3 flex flex-wrap gap-3">
+                  <button type="button" className="font-semibold"
+                    onClick={() => void openSmsConversation(platform, entry.address).catch((err) => setError(String(err)))}>
+                    {entry.address && !entry.address.startsWith('companion:') ? 'Open in default SMS app' : 'Open default SMS app'}
+                  </button>
+                  {!entry.unavailable && <button type="button" disabled={busy} onClick={() => void update(() => removeFromVault(entries, entry.id))}
+                    className="font-semibold text-red-700 dark:text-red-300">Remove from vault</button>}
+                </div>
               </details>
             ))}
           </>
         ) : keyLost ? (
           <div className="space-y-2">
-            <p>The vault key is no longer valid, usually because the phone's screen lock or fingerprints changed. Your saved conversations are still on this phone, hidden from the inbox.</p>
+            <p>The vault key is no longer valid. Resetting the vault permanently erases its key and saved conversations. Backups protected by this vault key will become unreadable.</p>
             {resetPin !== null && <input autoComplete="off" aria-label="Vault PIN" type="password" inputMode="numeric" pattern="[0-9]{6,32}"
               maxLength={32} value={resetPin} onChange={(event) => setResetPin(event.target.value)}
               className="block w-28 rounded-lg border border-slate-300 dark:border-slate-600 px-2 py-2" />}
             <button type="button" disabled={busy || (resetPin !== null && resetPin.length < 6)} onClick={() => void reset()} className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-2 disabled:opacity-50">
-              Reset the vault and return the conversations to the inbox
+              Reset and erase the vault
             </button>
           </div>
         ) : screenProtected ? (

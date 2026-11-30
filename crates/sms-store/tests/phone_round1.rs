@@ -1,6 +1,9 @@
 //! Phone round 1 (real-device review): v5 re-analysis of stored messages and
 //! the budget period / manual reset floor.
 
+#[path = "support/pre_vault_schema.rs"]
+mod pre_vault_schema;
+
 use sms_store::Store;
 use sms_types::{PaymentCycleConfig, RawSms};
 
@@ -42,6 +45,7 @@ fn v5_reanalyses_rows_stored_by_older_rules() {
             .unwrap();
         // Simulate a v6 database written by older finance rules: ₹95,221 debit.
         let c = s.connection();
+        pre_vault_schema::remove_v14(c);
         c.execute_batch(
             r#"UPDATE messages SET txn_json = '{"amount":95221.0,"currency":"INR","direction":"Debit","paymentMethod":"Credit Card","accountLast4":"1111","merchantOrVpa":null,"referenceId":null,"availableBalance":null,"isUpi":false}' WHERE id = 1;
                UPDATE transactions SET amount = 95221.0 WHERE msg_id = 1;

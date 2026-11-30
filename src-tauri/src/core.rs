@@ -4,10 +4,10 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use sms_crypto::{EncryptedOtpPayload, OtpVault};
+use sms_crypto::{EncryptedOtpPayload, OtpVault, message_vault::Key};
+use zeroize::Zeroizing;
 use sms_engine::budget::BudgetPlannerSummary;
 use sms_engine::cleanup::{CleanupBucketId, WeeklyScanReport};
 use sms_engine::inbox::{ActiveOtpItem, InboxFilter, ReminderItem};
@@ -22,6 +22,8 @@ use sms_types::{BudgetLimits, FinanceSummary, ParsedSms, PaymentCycleConfig};
 use crate::error::{CmdError, CmdResult};
 
 mod mms;
+mod vault_session;
+use vault_session::VaultSession;
 pub use mms::{MmsImage, MmsIngestOut, MmsNoticeOut, MmsRetrieved, TRUNCATED_NOTE};
 /// MMS wire types (JNI / tests).
 pub mod mms_types {
@@ -43,7 +45,6 @@ const KEY_PERIOD: &str = "budget_period";
 
 /// Longest a native vault session can stay open without being renewed (matches the Kotlin key timeout).
 const VAULT_SESSION_MAX_MS: u64 = 5 * 60_000;
-/// Shown in place of a vaulted sender in lists that may not reveal it.
 
 pub struct Core {
     store: Store,
@@ -57,7 +58,7 @@ pub struct Core {
     /// Open while the user has unlocked the message vault. Only native code sets it
     /// ([`Core::set_vault_session`], from the Keystore/PIN unlock); no command lets the webview open it.
     /// Message bodies of vaulted threads are refused or redacted while it is closed.
-    vault_session_until: Option<Instant>,
+    vault_session: Option<VaultSession>,
     /// Messages whose deletion is in progress (provider row first, then the
     /// store). A send cannot start on them meanwhile (R5 #3).
     deleting: std::collections::HashSet<i64>,
@@ -275,7 +276,7 @@ pub struct BackupFile {
     pub filename: String,
     pub content: String,
     pub message_count: usize,
-    /// Messages of vaulted conversations left out because the vault was locked.
+    /// Legacy vault messages left out until encrypted on first unlock.
     #[serde(default)]
     pub vault_excluded: usize,
 }
@@ -432,7 +433,7 @@ impl Core {
             vault: OtpVault::new_random(),
             vault_ready: caps.platform != "android",
             caps,
-            vault_session_until: None,
+            vault_session: None,
             deleting: std::collections::HashSet::new(),
         }
     }
@@ -472,15 +473,41 @@ impl Core {
         self.vault_ready
     }
 
-    /// Native side of the message vault: `ttl_ms` > 0 opens (or renews) the session for at most five
-    /// minutes, 0 closes it. Called only from the JNI bridge after a successful unlock, lock, pause or reset.
-    pub fn set_vault_session(&mut self, ttl_ms: u64) {
-        self.vault_session_until = (ttl_ms > 0)
-            .then(|| Instant::now() + Duration::from_millis(ttl_ms.min(VAULT_SESSION_MAX_MS)));
+    /// Only the native credential path supplies the conversation data key.
+    pub fn set_vault_session(&mut self, ttl_ms: u64, key: Option<Zeroizing<Key>>) -> CmdResult<()> {
+        self.set_vault_session_with_wrap(ttl_ms, key, None)
+    }
+
+    pub fn set_vault_session_with_wrap(
+        &mut self, ttl_ms: u64, key: Option<Zeroizing<Key>>, native_wrap: Option<&str>,
+    ) -> CmdResult<()> {
+        self.vault_session = None;
+        if ttl_ms > 0 {
+            let key = key.ok_or_else(CmdError::vault_locked)?;
+            self.store.unlock_vault_with_wrap(&key, native_wrap)?;
+            self.vault_session = Some(
+                VaultSession::new(key, ttl_ms.min(VAULT_SESSION_MAX_MS))
+                    .map_err(|_| CmdError("Could not start the vault session".into()))?,
+            );
+        }
+        Ok(())
+    }
+
+    fn message_vault_key(&self) -> Option<Zeroizing<Key>> {
+        self.vault_session.as_ref().and_then(VaultSession::key)
     }
 
     pub fn vault_session_open(&self) -> bool {
-        self.vault_session_until.is_some_and(|t| Instant::now() < t)
+        self.message_vault_key().is_some()
+    }
+
+    pub fn reset_message_vault(&mut self) -> CmdResult<()> {
+        self.set_vault_session(0, None)?;
+        Ok(self.store.reset_vault()?)
+    }
+
+    pub fn vault_migration_pending(&self) -> CmdResult<bool> {
+        Ok(self.store.vault_migration_pending()?)
     }
 
     fn is_vaulted(&self, thread_id: i64) -> CmdResult<bool> {
@@ -534,12 +561,16 @@ impl Core {
     /// Plaintext OTP of one stored message, for the native "Copy OTP"
     /// notification action only (never sent over IPC).
     pub fn otp_code(&self, sms_id: i64) -> CmdResult<Option<String>> {
-        let Some(m) = self.store.message(sms_id)? else {
+        let Some(mut m) = self.store.message(sms_id)? else {
             return Ok(None);
         };
         // A stale notification action must not copy a code out of a locked vault thread.
         if self.guard_thread(m.sms.thread_id).is_err() {
             return Ok(None);
+        }
+        if self.is_vaulted(m.sms.thread_id)? {
+            let Some(key) = self.message_vault_key() else { return Ok(None) };
+            self.store.reveal_message(&mut m, &key)?;
         }
         Ok(m.otp.map(|o| o.code))
     }
@@ -674,16 +705,25 @@ impl Core {
         limit: Option<usize>,
     ) -> CmdResult<MessagesPage> {
         self.guard_thread(thread_id)?;
-        let (messages, next) = self
-            .store
-            .messages_page(thread_id, before, page_limit(limit))?;
+        let (mut messages, next) = self.store.messages_page(thread_id, before, page_limit(limit))?;
+        let vaulted = self.is_vaulted(thread_id)?;
+        if vaulted {
+            let key = self.message_vault_key().ok_or_else(CmdError::vault_locked)?;
+            for message in &mut messages {
+                self.store.reveal_message(message, &key).map_err(|err| match err {
+                    sms_store::StoreError::VaultCipher(_) =>
+                        CmdError("This message requires the original vault key. (vault_original_key_needed)".into()),
+                    other => other.into(),
+                })?;
+            }
+        }
         Ok(MessagesPage {
-            messages: self.with_send_status(messages)?,
+            messages: self.with_send_status(messages, vaulted)?,
             next,
         })
     }
 
-    fn with_send_status(&self, messages: Vec<ParsedSms>) -> CmdResult<Vec<MessageView>> {
+    fn with_send_status(&self, messages: Vec<ParsedSms>, vaulted: bool) -> CmdResult<Vec<MessageView>> {
         let outgoing: Vec<i64> = messages
             .iter()
             .filter(|m| m.sms.is_outgoing)
@@ -701,7 +741,9 @@ impl Core {
                     .as_ref()
                     .filter(|_| self.vault_ready)
                     .map(|o| self.vault.encrypt_otp(&o.code));
-                redact_parsed(&mut parsed);
+                if !vaulted {
+                    redact_parsed(&mut parsed);
+                }
                 MessageView {
                     send_status: status.get(&parsed.sms.id).copied(),
                     otp_vault,
@@ -760,13 +802,8 @@ impl Core {
         Ok(self.store.mark_read(sms_id)?)
     }
 
-    /// The conversation of `sms_id` when nothing in it is unread any more (its notifications can go).
-    pub fn thread_if_read(&self, sms_id: i64) -> CmdResult<Option<i64>> {
-        let Some(m) = self.store.message(sms_id)? else {
-            return Ok(None);
-        };
-        let thread = self.store.thread(m.sms.thread_id)?;
-        Ok(thread.filter(|t| t.unread_count == 0).map(|t| t.thread_id))
+    pub fn mark_read_notification(&mut self, sms_id: i64) -> CmdResult<(bool, Option<i64>)> {
+        Ok(self.store.mark_read_notification(sms_id)?)
     }
 
     /// Notification "Mark as read": every unread incoming message of the conversation up to `sms_id`, with the
@@ -808,11 +845,8 @@ impl Core {
         if thread_ids.len() > 10_000 {
             return Err(CmdError::invalid("too many threads"));
         }
-        // Moving a conversation out of the vault shows it again, so it needs the vault open.
-        if !vaulted && !self.vault_session_open() {
-            return Err(CmdError::vault_locked());
-        }
-        Ok(self.store.set_vaulted(thread_ids, vaulted)?)
+        let key = self.message_vault_key().ok_or_else(CmdError::vault_locked)?;
+        Ok(self.store.set_vaulted(thread_ids, vaulted, &key)?)
     }
 
     pub fn vault_thread_ids(&self) -> CmdResult<Vec<i64>> {
@@ -970,10 +1004,9 @@ impl Core {
             check_text(a, MAX_SENDER_CHARS, "address")?;
         }
         let raw = self.store.queue_outgoing(out, now_ms())?;
-        let parsed = self
-            .store
-            .message(raw.id)?
+        let mut parsed = self.store.message(raw.id)?
             .ok_or_else(|| CmdError("message missing after queue".into()))?;
+        parsed.sms.body = raw.body;
         let thread = self
             .store
             .thread(raw.thread_id)?
@@ -1166,45 +1199,27 @@ impl Core {
 
     // ---- finance -------------------------------------------------------
 
-    /// Message ids whose text must stay out of the UI and the backup right now: those of vaulted threads
-    /// while the vault is locked (empty when it is open).
-    fn locked_vault_messages(&self) -> CmdResult<std::collections::HashSet<i64>> {
-        if self.vault_session_open() {
-            return Ok(Default::default());
-        }
-        let threads: std::collections::HashSet<i64> = self.store.vault_thread_ids()?.into_iter().collect();
-        if threads.is_empty() {
-            return Ok(Default::default());
-        }
-        let mut ids = std::collections::HashSet::new();
-        let mut stmt = self
-            .store
-            .connection()
-            .prepare_cached("SELECT id, thread_id FROM messages")
-            .map_err(sms_store::StoreError::from)?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
-            .map_err(sms_store::StoreError::from)?;
-        for row in rows {
-            let (id, thread) = row.map_err(sms_store::StoreError::from)?;
-            if threads.contains(&thread) {
-                ids.insert(id);
-            }
-        }
+    fn vaulted_message_ids(&self) -> CmdResult<std::collections::HashSet<i64>> {
+        use sms_store::StoreError;
+        let mut stmt = self.store.connection().prepare_cached(
+            "SELECT m.id FROM messages m JOIN vault_threads v USING(thread_id)",
+        ).map_err(StoreError::from)?;
+        let ids = stmt.query_map([], |r| r.get(0)).map_err(StoreError::from)?
+            .collect::<Result<_, _>>().map_err(StoreError::from)?;
         Ok(ids)
     }
 
-    /// Stock trades parsed from a vaulted message lose the raw SMS text while the vault is locked.
     pub fn portfolio_data(&self) -> CmdResult<sms_types::portfolio_data::PortfolioData> {
         let mut data = self.store.portfolio_data()?;
-        let hidden = self.locked_vault_messages()?;
-        if !hidden.is_empty() {
-            for trade in data
-                .stock_trades
-                .iter_mut()
-                .filter(|t| t.source_sms_id.is_some_and(|id| hidden.contains(&id)))
-            {
-                trade.source_body = None;
+        let protected = self.vaulted_message_ids()?;
+        let key = self.message_vault_key();
+        for trade in &mut data.stock_trades {
+            if let Some(id) = trade.source_sms_id.filter(|id| protected.contains(id)) {
+                trade.source_body = match key.as_ref() {
+                    Some(key) => self.store.vault_source_body(id, &trade.id, key)
+                        .or_else(|e| match e { sms_store::StoreError::VaultCipher(_) => Ok(None), other => Err(other) })?,
+                    None => None,
+                };
             }
         }
         Ok(data)
@@ -1262,14 +1277,14 @@ impl Core {
         // Amounts stay in every total. While the vault is locked its transactions are not returned one by one:
         // they leave `transactions` and come back as one aggregate (`vault_locked`), so no text, sender,
         // merchant, account digits, reference, balance, date or single amount of theirs is visible.
-        let vaulted: std::collections::HashSet<i64> = if self.vault_session_open() {
-            Default::default()
-        } else {
-            self.store.vault_thread_ids()?.into_iter().collect()
-        };
+        let key = self.message_vault_key();
+        let vaulted: std::collections::HashSet<i64> = match key.as_ref() {
+            Some(key) => self.store.vault_unreadable_threads(key)?,
+            None => self.store.vault_thread_ids()?,
+        }.into_iter().collect();
         let mut summary = self
             .store
-            .finance_summary_hiding(&cfg, now, only_active_cycle, floor, &vaulted)?;
+            .finance_summary_hiding(&cfg, now, only_active_cycle, floor, &vaulted, key.as_deref())?;
         if !vaulted.is_empty() {
             let (hidden, shown) = std::mem::take(&mut summary.transactions)
                 .into_iter()
@@ -1367,26 +1382,6 @@ impl Core {
 
     // ---- backup --------------------------------------------------------
 
-    /// A locked vault stays out of the file (the backup passphrase is the user's own, not the vault credential):
-    /// its messages, membership, archive flags and the trades parsed from them. Returns the messages left out.
-    fn leave_out_locked_vault(&self, payload: &mut sms_crypto::MySmsBackupPayload) -> CmdResult<usize> {
-        if self.vault_session_open() {
-            return Ok(0);
-        }
-        let locked: std::collections::HashSet<i64> = self.store.vault_thread_ids()?.into_iter().collect();
-        let hidden = self.locked_vault_messages()?;
-        let before = payload.messages.len();
-        payload.messages.retain(|m| !locked.contains(&m.thread_id));
-        payload.archived_thread_ids.retain(|id| !locked.contains(id));
-        payload.vault_thread_ids.clear();
-        if let Some(portfolio) = &mut payload.portfolio {
-            portfolio
-                .stock_trades
-                .retain(|t| !t.source_sms_id.is_some_and(|id| hidden.contains(&id)));
-        }
-        Ok(before - payload.messages.len())
-    }
-
     pub fn backup_create(&self, passphrase: &str) -> CmdResult<BackupFile> {
         let now = now_ms();
         let conn = self.store.connection();
@@ -1402,14 +1397,17 @@ impl Core {
                 .map_err(sms_store::StoreError::from)?;
             Ok(v)
         };
+        let archive = self.store.vault_archive()?;
+        let vaulted = self.vaulted_message_ids()?;
         let mut payload = sms_crypto::MySmsBackupPayload {
-            schema_version: 2,
+            schema_version: if archive.records.is_empty() { 2 } else { 3 },
             app: "mySMS".into(),
             created_at_ms: now,
             provider: sms_crypto::CloudBackupProvider::default(),
             messages: self.store.all_messages()?,
             archived_thread_ids: ids("SELECT thread_id FROM archived_threads ORDER BY thread_id")?,
             vault_thread_ids: self.store.vault_thread_ids()?,
+            vault: None,
             blocked_senders: self.store.blocked_senders()?,
             completed_reminder_sms_ids: ids("SELECT msg_id FROM reminders_done ORDER BY msg_id")?,
             cycle_config: self.cycle_config()?,
@@ -1418,7 +1416,18 @@ impl Core {
             auto_translate_to_english: false,
             portfolio: Some(self.store.portfolio_data()?),
         };
-        let vault_excluded = self.leave_out_locked_vault(&mut payload)?;
+        let legacy = |id| vaulted.contains(&id) && !archive.records.contains_key(&id);
+        let before = payload.messages.len();
+        payload.messages.retain(|m| !legacy(m.id));
+        let vault_excluded = before - payload.messages.len();
+        if let Some(portfolio) = &mut payload.portfolio {
+            portfolio.stock_trades.retain(|t| !t.source_sms_id.is_some_and(legacy));
+        }
+        let present: std::collections::HashSet<_> = payload.messages.iter().map(|m| m.thread_id).collect();
+        payload.vault_thread_ids.retain(|id| present.contains(id));
+        if !archive.records.is_empty() {
+            payload.vault = Some(archive);
+        }
         snapshot.commit().map_err(sms_store::StoreError::from)?;
         let message_count = payload.messages.len();
         let (_, content) = sms_crypto::create_encrypted_backup(
@@ -1451,7 +1460,7 @@ impl Core {
         }
         // One atomic merge: validated first, id collisions remapped, nothing
         // written if anything is invalid.
-        let o = self.store.restore_merge_with_portfolio(
+        let o = self.store.restore_merge_with_vault(
             &sms_store::RestoreInput {
                 messages: &p.messages,
                 archived_thread_ids: &p.archived_thread_ids,
@@ -1461,6 +1470,7 @@ impl Core {
                 vault_thread_ids: &p.vault_thread_ids,
             },
             p.portfolio.as_ref(),
+            p.vault.as_ref(),
         )?;
         Ok(RestoreReport {
             ingest: o.ingest,
@@ -1512,15 +1522,18 @@ fn locked_vault_finance(
         items: hidden.len() as i64,
         ..Default::default()
     };
-    for t in hidden.iter().filter(|t| t.txn.kind.is_none()) {
-        let totals: [&mut PeriodTotals; 5] = [
+    for t in hidden.iter().filter(|t| t.txn.kind.is_none() && t.txn.currency == "INR") {
+        let (year, month, _) = local_date(t.timestamp_ms, tz_offset_min);
+        let bucket = out.months.entry(format!("{year:04}-{month:02}")).or_default();
+        let totals: [&mut PeriodTotals; 6] = [
             &mut out.today,
             &mut out.week,
             &mut out.month,
             &mut out.year,
             &mut out.all,
+            bucket,
         ];
-        for (period, start) in totals.into_iter().zip(starts) {
+        for (period, start) in totals.into_iter().zip(starts.into_iter().chain([i64::MIN])) {
             if t.timestamp_ms < start {
                 continue;
             }

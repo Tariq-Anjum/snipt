@@ -188,9 +188,9 @@ export function FinanceView({
         id: 'vault-locked',
         direction: 'Debit',
         amount: vault.all.debit,
-        merchant: `Vault — ${vault.items} ${vault.items === 1 ? 'item' : 'items'}, ${formatInr(vault.all.debit)}`,
+        merchant: `Vault · ${vault.items} ${vault.items === 1 ? 'item' : 'items'}`,
         category: 'Vault',
-        subcategory: '',
+        subcategory: `${formatInr(vault.all.debit)} debits · ${formatInr(vault.all.credit)} credits`,
         timestampMs: 0,
         accountLabel: '',
         isManual: false,
@@ -214,13 +214,13 @@ export function FinanceView({
     });
 
     return [...smsRows, ...manualRows].sort((a, b) => b.timestampMs - a.timestampMs);
-  }, [summary.transactions, manualTransactions, onlyActiveCycle, txnOverrides]);
+  }, [summary.transactions, summary.vaultLocked, manualTransactions, onlyActiveCycle, txnOverrides]);
 
   const filteredLedger = useMemo(() => {
     const q = query.trim().toLowerCase();
     return unifiedLedger.filter((item) => {
-      if (filter === 'debit' && item.direction !== 'Debit') return false;
-      if (filter === 'credit' && item.direction !== 'Credit') return false;
+      if (filter === 'debit' && (item.locked ? !summary.vaultLocked?.all.debit : item.direction !== 'Debit')) return false;
+      if (filter === 'credit' && (item.locked ? !summary.vaultLocked?.all.credit : item.direction !== 'Credit')) return false;
       if (filter === 'manual' && !item.isManual) return false;
       if (
         (filter === 'UPI' || filter === 'Credit Card' || filter === 'Savings Account') &&
@@ -234,7 +234,7 @@ export function FinanceView({
       }
       return true;
     });
-  }, [unifiedLedger, filter, query]);
+  }, [unifiedLedger, filter, query, summary.vaultLocked]);
 
   const manualSpendTotal = manualTransactions
     .filter((m) => m.direction === 'Debit')

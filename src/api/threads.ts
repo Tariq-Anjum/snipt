@@ -44,6 +44,10 @@ export function vaultThreadIds(): Promise<number[]> {
   return call('vault_thread_ids');
 }
 
+export function vaultMigrationPending(): Promise<boolean> {
+  return call('vault_migration_pending');
+}
+
 export function getThread(threadId: number): Promise<ThreadRow | null> {
   return call('get_thread', { threadId });
 }

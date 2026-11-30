@@ -271,6 +271,11 @@ describe('Personal Finance goals & analytics engine', () => {
       month: { debit: 400, credit: 25 },
       year: { debit: 900, credit: 25 },
       all: { debit: 1500, credit: 75 },
+      months: {
+        '2025-08': { debit: 600, credit: 50 },
+        '2026-09': { debit: 500, credit: 0 },
+        '2026-10': { debit: 400, credit: 25 },
+      },
     };
     const nowMs = Date.UTC(2026, 9, 25, 14, 0, 0);
     const summary: FinanceSummary = {
@@ -284,7 +289,13 @@ describe('Personal Finance goals & analytics engine', () => {
     assert.equal(month.totalSpend, 400);
     assert.equal(month.totalIncome, 25);
     assert.equal(month.series[5].spend, 400, 'the current month bar includes it');
-    assert.equal(computeAnalyticsOverview(summary, [], 'year', nowMs).totalSpend, 900);
-    assert.equal(computeAnalyticsOverview(summary, [], 'lifetime', nowMs).totalSpend, 1500);
+    assert.equal(month.series[4].spend, 500, 'an earlier month retains its own bar');
+    assert.equal(month.monthlyAverageSpend, 450);
+    const year = computeAnalyticsOverview(summary, [], 'year', nowMs);
+    assert.equal(year.totalSpend, 900);
+    assert.equal(year.monthlyAverageSpend, 450);
+    const lifetime = computeAnalyticsOverview(summary, [], 'lifetime', nowMs);
+    assert.equal(lifetime.totalSpend, 1500);
+    assert.equal(lifetime.series[7].income, 50);
   });
 });

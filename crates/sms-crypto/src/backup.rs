@@ -59,10 +59,11 @@ pub struct MySmsBackupPayload {
     pub messages: Vec<RawSms>,
     #[serde(default)]
     pub archived_thread_ids: Vec<i64>,
-    /// Threads moved to the vault. The messages are in `messages`; the vault's encrypted copy is
-    /// device-bound and is rebuilt from them after a restore.
+    /// Vault membership. Version 3 stores only metadata in `messages` for sealed rows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vault_thread_ids: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<crate::message_vault::VaultArchive>,
     #[serde(default)]
     pub blocked_senders: Vec<String>,
     #[serde(default)]
@@ -217,7 +218,8 @@ pub fn restore_encrypted_backup(
     let payload: MySmsBackupPayload =
         serde_json::from_value(decoded).map_err(|_| BackupError::NotAnArchive)?;
     // Restore boundary: reject timestamps a JS Date cannot represent.
-    if !matches!(payload.schema_version, 1 | 2)
+    if !matches!(payload.schema_version, 1..=3)
+        || (payload.schema_version == 3) != payload.vault.is_some()
         || !is_valid_timestamp_ms(payload.created_at_ms)
         || !payload
             .messages

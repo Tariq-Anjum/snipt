@@ -62,23 +62,19 @@ while default), `messaging.sms.deliveryReports`, `messaging.mms.autoDownload`, `
   `companionReply({conversationKey, address, body}) -> {sent: boolean, reason?}`;
   `openDefaultSmsAppSettings()`, `openAppNotificationSettings({package})` (for turning off Google Messages notifications);
   `biometricUnlock({reason}) -> {ok, error?}` (BiometricPrompt, DEVICE_CREDENTIAL fallback);
-  `vaultKey()` (Keystore-wrapped random key, user-auth-bound when lock=biometric).
+  `vaultKey()` reports vault status. Native code unwraps the data key after authentication.
 - Event `companion-message` → ingested through the same core ingest path with `protocol: 'RCS'|'SMS'` and
   `source: 'companion'`, de-duplicated against provider rows (address + body + 2-minute window).
 - Role change (`onResume` / role result): emit `default-role-changed {held}`; UI applies C2 messaging defaults.
 
-### C4 Vault (integration, UI correction 1)
-- Saving to the vault MOVES the conversation: store table `vault_threads` (migration v12) hides the thread from threads_page,
-  search, inbox_counts (tabs, unread, latest OTP), otp_items and reminders; a new message does not bring it back. Messages stay in
-  the database, so the encrypted copy in the app (localStorage `snipt-manual-vault-v1`, device-bound key) is only a cache that
-  is rebuilt on unlock when missing, stale or unreadable. Commands: `set_threads_vaulted({threadIds, vaulted})`,
-  `vault_thread_ids()`; `search` takes an optional `offset` (select-all pages through every match).
-- Backup: `vaultThreadIds` joins the payload (optional, absent in older archives); the messages are already in it. Restore maps the ids
-  like archived threads. The vault's lock and copy are per phone: a restored vault is rebuilt after the first unlock.
-- Native `vault_reset` ok:true => the UI deletes its copy and moves every vault conversation back to the inbox. Error code
-  `vault_key_invalidated` shows the reset prompt.
-- Known gap: native notifications for a vaulted thread still post (native has no vault knowledge).
-- `plugin:telephony|open_url({url})`: https only (checked in Rust and Kotlin); the UI's allow-list is src/engine/billerLinks.ts.
+### C4 Vault (owner decision on 2026-12-01)
+
+- Moving a conversation into the vault encrypts its bodies, MMS content, extracted codes and copied transaction text with AES-256-GCM. Each sealed record has a fresh nonce and authenticates its original message and thread IDs. Snipt removes the searchable text and keeps the amounts, dates and directions that finance totals need.
+- Android Keystore protects the data key through the configured PIN or device authentication. The core receives it only during an unlocked session and clears it on lock or expiry. New arrivals use the vault's X25519 public key for delivery while locked. The private key is wrapped with the data key.
+- Opening the vault decrypts in memory. Moving a conversation out after unlock restores the stored text and search index. The first unlock after upgrading also encrypts older vault conversations. Until then, older vault messages stay hidden and the screen shows the migration notice.
+- A backup contains the sealed vault records and wrapped keys under the backup passphrase. Restore preserves the ciphertext and original authenticated IDs, including when local IDs change. Reading those records still requires the original Snipt installation and Vault key. Re-authenticating to reset destroys that key and the local vault records.
+- Android and Google Messages can keep their own copies. The vault screen links to the default SMS app so the user can open the conversation and delete those copies.
+- The vault suppresses message contents in Snipt notifications and clears existing notifications and widget previews after a move. Search supports an optional offset so select-all can page through every match.
 
 ## Slices
 

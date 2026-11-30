@@ -52,14 +52,19 @@ test('a conversation moved into the vault loses its notifications and widget pre
   assert.match(widgets, /fun clearPreviews\(ctx: Context\): Boolean[\s\S]*snap\.remove\("latest"\)[\s\S]*val written = [^\n]*\.commit\(\)[\s\S]*refreshAll\(ctx, snap\)[\s\S]*return written/);
 });
 
-test('the PIN wait keeps only the remaining time and restarts it after a suspected reboot', () => {
+test('the PIN wait trusts uptime only on the same boot or continuing process and carries legacy waits forward', () => {
   const vault = native('MessageVault');
   const backoff = native('PinBackoff');
-  assert.match(vault, /putLong\("remaining", delay\)[\s\S]*putLong\("lastElapsed"[\s\S]*putLong\("lastWall"/);
+  assert.match(vault, /putLong\("remaining", state.remaining\)[\s\S]*putLong\("lastElapsed"[\s\S]*putString\("waitProcess"/);
+  assert.match(vault, /prefs\.contains\("remaining"\)[\s\S]*PinBackoff\.legacyWait/);
   assert.match(vault, /PinBackoff\.observe\(/);
-  assert.match(backoff, /nowElapsed < prev\.elapsed/);
-  assert.match(backoff, /if \(nowBoot >= 0\) prev\.boot != nowBoot[\s\S]*abs\(\(nowWall - prev\.wall\) - \(nowElapsed - prev\.elapsed\)\) > CLOCK_TOLERANCE_MS/);
-  assert.match(backoff, /val passed = if \(rebooted\) 0L else nowElapsed - prev\.elapsed/);
+  assert.match(backoff, /prev\.boot == nowBoot[\s\S]*prev\.process == process/);
+  assert.match(backoff, /if \(sameBoot && prev\.elapsed in 0\.\.nowElapsed\) nowElapsed - prev\.elapsed else 0L/);
+  assert.doesNotMatch(backoff, /CLOCK_TOLERANCE|nowWall/);
+});
+
+test('the in-app path cancels only the read message notification', () => {
+  assert.match(native('TelephonyPlugin'), /fun cancelReadNotification[\s\S]*Notifier\.cancelMessages\(ctx, a.threadId, setOf\(a.smsId\)\)/);
 });
 
 test('vault reset on a phone with no screen lock needs the vault PIN before the dialog and before anything is revealed', () => {
@@ -67,6 +72,6 @@ test('vault reset on a phone with no screen lock needs the vault PIN before the 
   const vault = native('MessageVault');
   assert.match(plugin, /vault\.resetBlocked\(pin\)\?\.let \{[\s\S]*invoke\.resolve\(it\)[\s\S]*return[\s\S]*AlertDialog/);
   assert.match(vault, /fun resetBlocked\(pin: CharArray\): JSObject\?[\s\S]*vault_lock_required[\s\S]*vault_pin_required/);
-  assert.match(vault, /else if \(!deviceSecured\(\)\) \{[\s\S]*resetBlocked\(pin\)[\s\S]*val checked = pin\(pin, false\)[\s\S]*finishReset\(\)/);
+  assert.match(vault, /else if \(!deviceSecured\(\)\) \{[\s\S]*resetBlocked\(pin\)[\s\S]*val checked = synchronized\(this\)[\s\S]*unlockPin\(pin, installSession = false\)[\s\S]*finishReset\(\)/);
   assert.doesNotMatch(vault, /else if \(!deviceSecured\(\)\) \{\s*done\(finishReset\(\)\)/);
 });

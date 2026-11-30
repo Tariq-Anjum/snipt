@@ -72,7 +72,8 @@ class SniptNotificationListenerService : NotificationListenerService() {
             if (isOwnPerson(person, style.user) || body.isBlank() || isRedacted(body)) return@mapNotNull null
             val timestamp = message.timestamp.takeIf { it > 0 } ?: sbn.postTime
             if (timestamp !in (sbn.postTime - WINDOW_MS)..(sbn.postTime + WINDOW_MS)) return@mapNotNull null
-            val tuple = ProviderSync.identity(key, timestamp, identity, body)
+            val tuple = ProviderSync.receiptIdentity("notification", key, timestamp, identity, body)
+                ?: return@mapNotNull null
             val occurrence = occurrences.getOrDefault(tuple, 0)
             occurrences[tuple] = occurrence + 1
             val address = if (style.isGroupConversation) null

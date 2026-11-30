@@ -332,3 +332,53 @@ CREATE TABLE savings_goals (
     target_date TEXT NOT NULL
 );
 "#;
+
+pub const SCHEMA_V14: &str = r#"
+ALTER TABLE messages ADD COLUMN vault_record TEXT;
+ALTER TABLE messages ADD COLUMN vault_origin_msg INTEGER;
+ALTER TABLE messages ADD COLUMN vault_origin_thread INTEGER;
+ALTER TABLE mms_parts ADD COLUMN vault_record TEXT;
+ALTER TABLE mms_parts ADD COLUMN vault_thumb TEXT;
+CREATE TABLE vault_keys (
+    public BLOB PRIMARY KEY NOT NULL,
+    wrapped_private BLOB NOT NULL,
+    wrapped_data_key TEXT,
+    active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1))
+);
+CREATE UNIQUE INDEX vault_active_key ON vault_keys(active) WHERE active = 1;
+CREATE INDEX vault_messages ON messages(thread_id, id) WHERE vault_record IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS native_receipts (
+    id INTEGER PRIMARY KEY,
+    message_id INTEGER NOT NULL,
+    source TEXT,
+    notification_id TEXT UNIQUE,
+    sms_fingerprint TEXT,
+    provider_id INTEGER,
+    received_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS native_receipts_sms ON native_receipts(sms_fingerprint);
+DELETE FROM native_receipts WHERE message_id NOT IN (SELECT id FROM messages)
+    AND (notification_id NOT LIKE 'v2:%' OR sms_fingerprint NOT LIKE 'v2:%');
+
+INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 1);
+INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');
+DROP TRIGGER messages_ai;
+DROP TRIGGER messages_ad;
+DROP TRIGGER messages_au;
+CREATE TRIGGER messages_ai AFTER INSERT ON messages
+WHEN new.vault_record IS NULL BEGIN
+    INSERT INTO messages_fts(rowid, body, search_extra) VALUES (new.id, new.body, new.search_extra);
+END;
+CREATE TRIGGER messages_ad AFTER DELETE ON messages
+WHEN old.vault_record IS NULL BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, body, search_extra)
+        VALUES ('delete', old.id, old.body, old.search_extra);
+END;
+CREATE TRIGGER messages_au AFTER UPDATE OF body, search_extra, vault_record ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, body, search_extra)
+        SELECT 'delete', old.id, old.body, old.search_extra WHERE old.vault_record IS NULL;
+    INSERT INTO messages_fts(rowid, body, search_extra)
+        SELECT new.id, new.body, new.search_extra WHERE new.vault_record IS NULL;
+END;
+"#;

@@ -63,19 +63,14 @@ class MessageVault(private val activity: Activity) {
     }
 
     @Synchronized
-    fun lock() {
+    fun lock(waitForCore: Boolean = false) {
         handler.removeCallbacks(expire)
         unlocked?.fill(0)
         unlocked = null
         unlockDeadline = 0L
-        session(0)
-    }
-
-    /** Mirrors the vault state into the Rust core, which refuses vaulted threads while it is closed. */
-    private fun session(ttlMs: Long) {
-        if (ttlMs == 0L && !sessionOpen) return
-        sessionOpen = ttlMs > 0
-        NativeCore.setVaultSession(activity.applicationContext, ttlMs)
+        val wasOpen = sessionOpen
+        sessionOpen = false
+        if (wasOpen || waitForCore) NativeCore.closeVaultSession(waitForCore)
     }
 
     private fun currentKey(): ByteArray? {
@@ -90,10 +85,16 @@ class MessageVault(private val activity: Activity) {
 
     private fun install(key: ByteArray) {
         lock()
+        val wrapped = checkNotNull(prefs.getString("wrapped", null))
+        check(NativeCore.openVaultSession(activity.applicationContext, UNLOCK_MS, key, wrapped))
+        sessionOpen = true
+        if (!foreground) {
+            lock()
+            error("Vault no longer in foreground")
+        }
         unlocked = key.copyOf()
         unlockDeadline = SystemClock.elapsedRealtime() + UNLOCK_MS
         handler.postDelayed(expire, UNLOCK_MS)
-        session(UNLOCK_MS)
     }
 
     fun biometric(reason: String, configure: Boolean, done: (JSObject) -> Unit) {
@@ -156,9 +157,14 @@ class MessageVault(private val activity: Activity) {
     }
 
     private fun authenticated(done: (JSObject) -> Unit, finish: () -> JSObject) {
-        val complete = {
-            promptInFlight = false
-            done(finish())
+        val complete: () -> Unit = {
+            Thread {
+                val result = finish()
+                handler.post {
+                    promptInFlight = false
+                    done(result)
+                }
+            }.start()
         }
         if (foreground) {
             complete()
@@ -239,11 +245,7 @@ class MessageVault(private val activity: Activity) {
         } else null
     }
 
-    /**
-     * Erasing the vault key puts every vault conversation back in the inbox (the app does that right after
-     * this returns ok), so it needs the same proof as opening the vault: the screen lock, or on a phone with
-     * no screen lock the vault PIN ([resetBlocked]). The app calls this only after its own confirmation dialog.
-     */
+    /** Reset requires the device credential, or the vault PIN on a phone without a screen lock. */
     fun reset(pin: CharArray, done: (JSObject) -> Unit) {
         if (promptInFlight) {
             pin.fill('\u0000')
@@ -258,7 +260,7 @@ class MessageVault(private val activity: Activity) {
             // The PIN check runs the slow key derivation and the wrong-PIN back-off: not on the UI thread.
             Thread {
                 try {
-                    val checked = pin(pin, false)
+                    val checked = synchronized(this) { operation { unlockPin(pin, installSession = false) } }
                     done(if (checked.optBoolean("ok")) finishReset() else checked)
                 } finally {
                     pin.fill('\u0000')
@@ -273,24 +275,20 @@ class MessageVault(private val activity: Activity) {
     @Synchronized
     private fun finishReset(): JSObject = operation {
         lock()
+        check(NativeCore.eraseMessageVault(activity.applicationContext))
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         store.deleteEntry(alias(BIOMETRIC))
         store.deleteEntry(alias(PIN))
         check(prefs.edit().clear().commit())
-        // The user just proved the screen lock: open the core's vault session briefly so the app can move
-        // the conversations back to the inbox; it closes when the app locks the vault or after a minute.
-        session(RESET_SESSION_MS)
         JSObject().put("ok", true)
     }
 
-    private fun unlockPin(pin: CharArray): JSObject {
+    private fun unlockPin(pin: CharArray, installSession: Boolean = true): JSObject {
         if (prefs.getString("mode", null) != PIN) return failure("A vault PIN is not configured")
         if (backoffRemaining() > 0) return failure("Wait before trying your PIN again")
         val attempts = (prefs.getInt("attempts", 0) + 1).coerceAtMost(20)
-        val delay = if (attempts < 3) 0L else (1_000L shl (attempts - 3)).coerceAtMost(MAX_BACKOFF_MS)
-        check(prefs.edit().putInt("attempts", attempts).putLong("remaining", delay)
-            .putLong("lastElapsed", SystemClock.elapsedRealtime()).putLong("lastWall", System.currentTimeMillis())
-            .putInt("boot", bootCount()).commit())
+        val delay = if (attempts < 3) 0L else (1_000L shl (attempts - 3)).coerceAtMost(PinBackoff.MAX_WAIT_MS)
+        saveBackoff(attempts, PinBackoff.State(delay, SystemClock.elapsedRealtime(), bootCount(), PROCESS_TOKEN))
         val derived = derive(pin, read("salt"))
         val wrapped = try {
             open(keystoreKey(PIN), read("wrapped"))
@@ -305,6 +303,7 @@ class MessageVault(private val activity: Activity) {
             val key = open(pinKey(derived), wrapped.copyOfRange(32, wrapped.size))
             try {
                 check(clearBackoff(prefs.edit()).commit())
+                if (!installSession) return JSObject().put("ok", true)
                 install(key)
                 return status()
             } finally {
@@ -316,55 +315,34 @@ class MessageVault(private val activity: Activity) {
         }
     }
 
-    @Synchronized
-    fun crypt(decrypt: Boolean, value: String): JSObject = operation {
-        val key = currentKey() ?: return@operation failure("Unlock the vault first")
-        if (value.length > MAX_ENCODED) return@operation failure("Vault data is too large")
-        val cipherKey = SecretKeySpec(key, "AES")
-        val output = if (decrypt) {
-            val plaintext = open(cipherKey, decode(value))
-            try {
-                plaintext.toString(Charsets.UTF_8)
-            } finally {
-                plaintext.fill(0)
-            }
-        } else {
-            val plaintext = value.toByteArray(Charsets.UTF_8)
-            try {
-                if (plaintext.size > MAX_PLAINTEXT) return@operation failure("Vault data is too large")
-                encode(seal(cipherKey, plaintext))
-            } finally {
-                plaintext.fill(0)
-            }
-        }
-        JSObject().put("ok", true).put("value", output)
-    }
-
     private fun save(mode: String, wrapped: ByteArray, salt: ByteArray? = null) {
         check(prefs.edit().putString("mode", mode).putString("wrapped", encode(wrapped))
             .putString("salt", salt?.let(::encode)).also(::clearBackoff).commit())
     }
 
     private fun clearBackoff(edit: android.content.SharedPreferences.Editor) =
-        edit.remove("attempts").remove("remaining").remove("lastElapsed").remove("lastWall").remove("boot")
-            .remove("delay").remove("baseElapsed").remove("nextWall").remove("nextElapsed")
+        clearLegacyBackoff(edit).remove("attempts").remove("remaining").remove("lastElapsed")
+            .remove("boot").remove("waitProcess")
 
-    /**
-     * Milliseconds left of the wrong-PIN wait ([PinBackoff]). Only the remaining wait is stored, with the uptime
-     * and wall clock of the last look. Elapsed time counts only on the same boot with a consistent clock; after a
-     * reboot (boot count changed, uptime lower than stored, or - without a boot count - a wall clock that moved
-     * by more than the uptime) the remaining wait starts again from now. A reboot or clock change therefore never
-     * shortens the wait and never makes it longer than five minutes.
-     */
+    private fun clearLegacyBackoff(edit: android.content.SharedPreferences.Editor) =
+        edit.remove("delay").remove("baseElapsed").remove("nextWall").remove("nextElapsed").remove("lastWall")
+
+    private fun saveBackoff(attempts: Int, state: PinBackoff.State) {
+        check(clearLegacyBackoff(prefs.edit()).putInt("attempts", attempts)
+            .putLong("remaining", state.remaining).putLong("lastElapsed", state.elapsed)
+            .putInt("boot", state.boot).putString("waitProcess", state.process).commit())
+    }
+
     private fun backoffRemaining(): Long {
-        val stored = prefs.getLong("remaining", 0)
-        if (stored <= 0) return 0
-        val next = PinBackoff.observe(
-            PinBackoff.State(stored, prefs.getLong("lastElapsed", -1), prefs.getLong("lastWall", 0), prefs.getInt("boot", -1)),
-            SystemClock.elapsedRealtime(), System.currentTimeMillis(), bootCount(),
-        )
-        check(prefs.edit().putLong("remaining", next.remaining).putLong("lastElapsed", next.elapsed)
-            .putLong("lastWall", next.wall).putInt("boot", next.boot).commit())
+        val attempts = prefs.getInt("attempts", 0)
+        val remaining = if (prefs.contains("remaining")) prefs.getLong("remaining", 0)
+            else PinBackoff.legacyWait(prefs.getLong("delay", 0), prefs.getLong("baseElapsed", -1),
+                prefs.getLong("nextElapsed", -1), attempts)
+        if (remaining <= 0) return 0
+        val prev = PinBackoff.State(remaining, prefs.getLong("lastElapsed", -1),
+            prefs.getInt("boot", -1), prefs.getString("waitProcess", null).orEmpty())
+        val next = PinBackoff.observe(prev, SystemClock.elapsedRealtime(), bootCount(), PROCESS_TOKEN)
+        saveBackoff(attempts, next)
         return next.remaining
     }
 
@@ -448,11 +426,8 @@ class MessageVault(private val activity: Activity) {
     private fun failure(reason: String) = JSObject().put("ok", false).put("error", reason)
 
     companion object {
-        private const val MAX_PLAINTEXT = 2_000_000
         private const val UNLOCK_MS = 5 * 60_000L
-        private const val RESET_SESSION_MS = 60_000L
-        private const val MAX_BACKOFF_MS = 300_000L
-        private const val MAX_ENCODED = ((MAX_PLAINTEXT + 28 + 2) / 3) * 4
+        private val PROCESS_TOKEN = java.util.UUID.randomUUID().toString()
         private const val BIOMETRIC = "biometric"
         private const val PIN = "pin"
         private const val TRANSFORM = "AES/GCM/NoPadding"

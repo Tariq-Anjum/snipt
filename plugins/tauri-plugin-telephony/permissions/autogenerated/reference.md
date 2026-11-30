@@ -19,13 +19,13 @@ Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECU
 - `allow-open-default-sms-app-settings`
 - `allow-open-app-notification-settings`
 - `allow-open-url`
+- `allow-open-sms-conversation`
 - `allow-companion-reply`
 - `allow-set-notification-settings`
 - `allow-set-messaging-prefs`
 - `allow-biometric-unlock`
 - `allow-vault-key`
 - `allow-vault-pin`
-- `allow-vault-crypt`
 - `allow-vault-lock`
 - `allow-vault-reset`
 
@@ -268,6 +268,32 @@ Enables the open_notification_listener_settings command without any pre-configur
 <td>
 
 Denies the open_notification_listener_settings command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-open-sms-conversation`
+
+</td>
+<td>
+
+Enables the open_sms_conversation command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-open-sms-conversation`
+
+</td>
+<td>
+
+Denies the open_sms_conversation command without any pre-configured scope.
 
 </td>
 </tr>
@@ -528,32 +554,6 @@ Enables the update_widgets command without any pre-configured scope.
 <td>
 
 Denies the update_widgets command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`telephony:allow-vault-crypt`
-
-</td>
-<td>
-
-Enables the vault_crypt command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`telephony:deny-vault-crypt`
-
-</td>
-<td>
-
-Denies the vault_crypt command without any pre-configured scope.
 
 </td>
 </tr>

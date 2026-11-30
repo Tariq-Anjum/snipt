@@ -9,6 +9,9 @@ publish.workspace = true
 
 [dependencies]
 sms-types.workspace = true
+sms-crypto.workspace = true
+zeroize.workspace = true
+base64.workspace = true
 sms-engine.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

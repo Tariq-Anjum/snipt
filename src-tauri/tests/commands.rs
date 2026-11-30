@@ -731,6 +731,18 @@ fn incoming_at(sender: &str, body: &str, ts: i64) -> IncomingSms {
 }
 
 #[test]
+fn in_app_mark_read_reports_only_the_changed_message_for_cancellation() {
+    let mut c = Core::with_capabilities(Store::open_in_memory(330).unwrap(), phone_caps());
+    let older = c.ingest_incoming(&incoming_at("AX-HDFCBK", "older", now() - 2000), Some(1)).unwrap();
+    let newer = c.ingest_incoming(&incoming_at("AX-HDFCBK", "newer", now()), Some(2)).unwrap();
+    let id = older.notification.message.sms.id;
+    let thread = older.thread.thread_id;
+    assert_eq!(c.mark_read_notification(id).unwrap(), (true, Some(thread)));
+    assert_eq!(c.mark_read_notification(id).unwrap(), (true, None));
+    assert!(!c.store().message(newer.notification.message.sms.id).unwrap().unwrap().sms.is_read.unwrap());
+}
+
+#[test]
 fn notification_mark_read_covers_the_conversation_up_to_that_message() {
     let mut c = Core::with_capabilities(Store::open_in_memory(330).unwrap(), phone_caps());
     let base = now() - 60_000;
@@ -750,11 +762,11 @@ fn notification_mark_read_covers_the_conversation_up_to_that_message() {
     assert!(c.mark_read_through(ids[1]).unwrap());
     let unread = |c: &Core| c.threads_page("All", None, None, None).unwrap().threads[0].unread_count;
     assert_eq!(unread(&c), 1);
-    assert_eq!(c.thread_if_read(ids[1]).unwrap(), None);
+    assert_eq!(c.mark_read_notification(ids[1]).unwrap(), (true, None));
     // Reading the newest finishes the conversation, and nothing is listed any more.
     assert!(c.mark_read_through(ids[2]).unwrap());
     assert_eq!(unread(&c), 0);
-    assert!(c.thread_if_read(ids[2]).unwrap().is_some());
+    assert_eq!(c.mark_read_notification(ids[2]).unwrap(), (true, None));
     assert!(c.read_targets(ids[2]).unwrap().is_empty());
     assert!(!c.mark_read_through(-5).unwrap());
 }

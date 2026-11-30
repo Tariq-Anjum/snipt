@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ingest::{IncomingSms, ProviderLink, ingest_in_tx};
 use crate::platform::ProviderRef;
-use crate::{Result, Store, StoreError};
+use crate::{Result, Store, StoreError, vault::{self, PartContent}};
+use sms_crypto::message_vault::Key;
 use sms_types::RawSms;
 
 /// Largest image kept in the database (bytes). Larger images are stored as
@@ -330,8 +331,12 @@ impl Store {
         let (raw, inserted) = ingest_in_tx(&tx, &self.engine, input, link, now_ms)?;
         let mut images = Vec::new();
         if inserted {
+            let public = vault::write_public(&tx, raw.thread_id)?;
             let mut total = 0usize;
             for a in attachments.iter().take(MAX_ATTACHMENTS) {
+                if a.seq >= 1 << 31 {
+                    return Err(StoreError::Invalid("MMS attachment sequence out of range"));
+                }
                 let size = a.data.len();
                 let keep = a.image_type.is_some()
                     && size <= MAX_IMAGE_BYTES
@@ -346,18 +351,24 @@ impl Store {
                 } else {
                     ("unsupported", a.content_type.as_str(), None)
                 };
+                let name = a.name.as_deref().map(|n| clean(n, 128));
+                let record = public.as_ref().map(|p| {
+                    let content = PartContent { name: name.clone(), image: data.map(vault::encode_image), thumb: None };
+                    vault::record(&raw, Some(a.seq), p, None, &content)
+                }).transpose()?;
                 tx.prepare_cached(
-                    "INSERT INTO mms_parts(msg_id, seq, kind, content_type, name, size, data)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO mms_parts(msg_id, seq, kind, content_type, name, size, data, vault_record)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 )?
                 .execute(params![
                     raw.id,
                     a.seq,
                     kind,
                     clean(ct, 128),
-                    a.name.as_deref().map(|n| clean(n, 128)),
+                    name.filter(|_| record.is_none()),
                     size as i64,
-                    data
+                    data.filter(|_| record.is_none()),
+                    record
                 ])?;
                 if keep {
                     images.push(StoredImage {
@@ -386,17 +397,16 @@ impl Store {
         if thumb.is_empty() || thumb.len() > MAX_THUMB_BYTES {
             return Err(StoreError::Invalid("thumbnail size"));
         }
-        let n = self.conn.execute(
-            "UPDATE mms_parts SET thumb = ?2, display_ok = 1 WHERE part_id = ?1 AND kind = 'image'",
-            params![part_id, thumb],
-        )?;
-        Ok(n > 0)
+        let tx = crate::write_tx(&mut self.conn)?;
+        let n = vault::write_thumbnail(&tx, part_id, thumb)?;
+        tx.commit()?;
+        Ok(n)
     }
 
     /// Attachment metadata for the given messages (no bytes).
     pub fn mms_attachments(&self, msg_ids: &[i64]) -> Result<HashMap<i64, Vec<AttachmentMeta>>> {
         let mut st = self.conn.prepare_cached(
-            "SELECT part_id, kind, content_type, name, size, thumb IS NOT NULL
+            "SELECT part_id, kind, content_type, name, size, (thumb IS NOT NULL OR display_ok)
              FROM mms_parts WHERE msg_id = ?1 ORDER BY seq",
         )?;
         let mut out = HashMap::new();
@@ -426,6 +436,13 @@ impl Store {
     /// oversized raster never reaches the WebView, and the original is never
     /// a fallback for a missing thumbnail.
     pub fn mms_image(&self, part_id: i64, thumb: bool) -> Result<Option<(String, Vec<u8>)>> {
+        self.mms_image_with_vault(part_id, thumb, None)
+    }
+
+    pub fn mms_image_with_vault(&self, part_id: i64, thumb: bool, key: Option<&Key>) -> Result<Option<(String, Vec<u8>)>> {
+        if let Some(image) = self.vault_image(part_id, thumb, key)? {
+            return Ok(Some(image));
+        }
         let row: Option<PartRow> = self
             .conn
             .prepare_cached(

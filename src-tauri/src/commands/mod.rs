@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_telephony::TelephonyExt;
 
-use tauri_plugin_telephony::models::{BackRequest, PowerState, ProviderIds, SendRequest, ThreadIds};
+use tauri_plugin_telephony::models::{BackRequest, PowerState, ProviderIds, ReadNotification, SendRequest, ThreadIds};
 use zeroize::Zeroizing;
 
 use crate::core::{
@@ -137,12 +137,9 @@ pub async fn mark_read<R: Runtime>(
             }
         }
     }
-    let read = state.run(move |c| c.mark_read(sms_id)).await?;
-    // A conversation that is read now has nothing left to notify about.
-    if read && cfg!(target_os = "android") {
-        if let Ok(Some(thread_id)) = state.run(move |c| c.thread_if_read(sms_id)).await {
-            native(&app, move |a| a.telephony().cancel_notifications(ThreadIds { thread_ids: vec![thread_id], vaulted: false })).await;
-        }
+    let (read, changed) = state.run(move |c| c.mark_read_notification(sms_id)).await?;
+    if let Some(thread_id) = changed.filter(|_| cfg!(target_os = "android")) {
+        native(&app, move |a| a.telephony().cancel_read_notification(ReadNotification { thread_id, sms_id })).await;
     }
     Ok(read)
 }
@@ -206,6 +203,11 @@ pub async fn set_threads_vaulted<R: Runtime>(
         .await;
     }
     Ok(VaultMoveOutcome { cleanup_failed })
+}
+
+#[tauri::command]
+pub async fn vault_migration_pending(state: State<'_, AppState>) -> CmdResult<bool> {
+    state.run(|c| c.vault_migration_pending()).await
 }
 
 #[tauri::command]
@@ -546,7 +548,7 @@ pub struct BackupSaved {
     pub cancelled: bool,
     pub filename: String,
     pub message_count: usize,
-    /// Messages of vaulted conversations left out because the vault was locked.
+    /// Legacy vault messages left out until encrypted on first unlock.
     pub vault_excluded: usize,
 }
 
@@ -669,6 +671,7 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         archive,
         set_threads_vaulted,
         vault_thread_ids,
+        vault_migration_pending,
         block,
         delete_messages,
         get_thread,
@@ -715,6 +718,7 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         archive,
         set_threads_vaulted,
         vault_thread_ids,
+        vault_migration_pending,
         block,
         delete_messages,
         get_thread,

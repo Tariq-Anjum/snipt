@@ -76,6 +76,17 @@ class BackArgs {
 }
 
 @InvokeArg
+class ReadNotificationArgs {
+    var threadId: Long = 0
+    var smsId: Long = 0
+}
+
+@InvokeArg
+class SmsConversationArgs {
+    var address: String = ""
+}
+
+@InvokeArg
 class ThreadIdsArgs {
     var threadIds: LongArray = LongArray(0)
     var vaulted: Boolean = false
@@ -141,12 +152,6 @@ class BiometricArgs {
 class VaultPinArgs {
     var pin: String = ""
     var configure: Boolean = false
-}
-
-@InvokeArg
-class VaultCryptArgs {
-    var decrypt: Boolean = false
-    var value: String = ""
 }
 
 /**
@@ -380,6 +385,27 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         openSettings(invoke, Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
 
     @Command
+    fun openSmsConversation(invoke: Invoke) {
+        val address = invoke.parseArgs(SmsConversationArgs::class.java).address
+        if (address.length > 128 || address.any(Char::isISOControl)) {
+            invoke.reject("No SMS address is available for this conversation")
+            return
+        }
+        val target = android.provider.Telephony.Sms.getDefaultSmsPackage(activity)
+        if (target == null) {
+            invoke.reject("Choose a default SMS app first")
+            return
+        }
+        val intent = if (address.isBlank() || address.startsWith("companion:")) {
+            activity.packageManager.getLaunchIntentForPackage(target)
+        } else {
+            Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", address, null)).setPackage(target)
+        }
+        if (intent != null) openSettings(invoke, intent)
+        else invoke.reject("The default SMS app could not be opened")
+    }
+
+    @Command
     fun openAppNotificationSettings(invoke: Invoke) {
         val pkg = invoke.parseArgs(AppNotificationArgs::class.java).packageName
         openSettings(invoke, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
@@ -450,15 +476,11 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun vaultCrypt(invoke: Invoke) {
-        val args = invoke.parseArgs(VaultCryptArgs::class.java)
-        Thread { invoke.resolve(vault.crypt(args.decrypt, args.value)) }.start()
-    }
-
-    @Command
     fun vaultLock(invoke: Invoke) {
-        vault.lock()
-        invoke.resolve(JSObject().put("ok", true))
+        Thread {
+            vault.lock(waitForCore = true)
+            invoke.resolve(JSObject().put("ok", true))
+        }.start()
     }
 
     @Command
@@ -558,6 +580,16 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         val arr = JSArray()
         for ((id, ok) in r) arr.put(JSObject().put("providerId", id).put("ok", ok))
         return JSObject().put("results", arr)
+    }
+
+    @Command
+    fun cancelReadNotification(invoke: Invoke) {
+        val a = invoke.parseArgs(ReadNotificationArgs::class.java)
+        val ctx = activity.applicationContext
+        Thread {
+            Notifier.cancelMessages(ctx, a.threadId, setOf(a.smsId))
+            invoke.resolve(JSObject().put("ok", true))
+        }.start()
     }
 
     /** The core marked these conversations read or moved them into the vault: their notifications go. */

@@ -5,6 +5,7 @@
 
 pub mod backup;
 pub mod jstrim;
+pub mod message_vault;
 mod kdf;
 pub mod vault;
 

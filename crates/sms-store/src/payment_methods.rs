@@ -15,6 +15,7 @@ fn payment_alerts(conn: &Connection) -> Result<Vec<ParsedSms>> {
         "SELECT {RAW_COLS}, {PARSED_COLS} FROM messages
          WHERE is_outgoing = 0 AND otp_json IS NULL AND is_known_contact = 0
            AND thread_id IN (SELECT thread_id FROM threads WHERE is_blocked = 0)
+           AND thread_id NOT IN (SELECT thread_id FROM vault_threads)
            AND (txn_json IS NOT NULL OR lower(body) LIKE '%bal%' OR lower(body) LIKE '%lmt%'
                 OR lower(body) LIKE '%limit%' OR lower(body) LIKE '%card%'
                 OR lower(body) LIKE '%wallet%' OR lower(body) LIKE '%a/c%')

@@ -32,6 +32,7 @@ const MIGRATIONS: &[Step] = &[
     // v13: engine fix round 2 (service/finance tabs, card repayments, autopay and due reminders,
     // delivery OTPs) re-analyzes every stored message with the current rules.
     Step::SqlThen("SELECT 1;", repair_v13),
+    Step::Sql(schema::SCHEMA_V14),
 ];
 
 /// Re-analyzes every message with the current rules (inbox tab, OTP, accounts) and rebuilds the

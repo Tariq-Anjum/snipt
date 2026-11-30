@@ -27,6 +27,7 @@ pub mod restore;
 pub mod schema;
 pub mod search;
 pub mod threads;
+mod vault;
 
 pub use ingest::{IncomingSms, IngestReport};
 pub use mms::{
@@ -44,6 +45,8 @@ pub use threads::{ThreadCursor, ThreadPage, ThreadRow};
 pub enum StoreError {
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    VaultCipher(#[from] sms_crypto::message_vault::VaultCipherError),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     #[error("database schema version {0} is newer than this app supports")]
@@ -114,12 +117,11 @@ impl Store {
         enable_wal(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
         migrate::migrate(&mut conn)?;
-        Ok(Store {
-            conn,
-            engine: SmsEngine::new(),
-            tz_offset_min,
-        })
+        let store = Store { conn, engine: SmsEngine::new(), tz_offset_min };
+        store.scrub_vault_history()?;
+        Ok(store)
     }
 
     pub fn connection(&self) -> &Connection {

@@ -67,10 +67,14 @@ fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -> Result<bo
 }
 
 pub(crate) fn ingest_stock(conn: &Connection, sms: &RawSms, analysis: &Analysis) -> Result<()> {
+    ingest_stock_with_body(conn, sms, analysis, true)
+}
+
+pub(crate) fn ingest_stock_with_body(conn: &Connection, sms: &RawSms, analysis: &Analysis, keep_body: bool) -> Result<()> {
     if sms.is_outgoing || sms.is_known_contact {
         return Ok(());
     }
-    if let Some(trade) = parse_stock_sms(&sms.body, &sms.sender, sms.timestamp_ms, Some(sms.id)) {
+    if let Some(mut trade) = parse_stock_sms(&sms.body, &sms.sender, sms.timestamp_ms, Some(sms.id)) {
         if trade.side == TradeSide::Dividend {
             // Automatic dividends are posted payouts, not announcements or mutual fund scheme names.
             let text = sms.body.to_ascii_lowercase();
@@ -94,6 +98,7 @@ pub(crate) fn ingest_stock(conn: &Connection, sms: &RawSms, analysis: &Analysis)
         if tab != InboxTab::Trading || sms.body.to_ascii_lowercase().contains("folio") {
             return Ok(());
         }
+        if !keep_body { trade.source_body = None; }
         save_trade(conn, &trade, false)?;
     }
     Ok(())
@@ -388,6 +393,9 @@ pub(crate) fn merge_portfolio(
             };
             trade.id = format!("sms-{tag}-{mapped}-{}", trade.symbol.to_ascii_uppercase());
             trade.source_sms_id = Some(*mapped);
+            if conn.prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND vault_record IS NOT NULL")?.exists([mapped])? {
+                trade.source_body = None;
+            }
         }
         let hidden = trade.hidden && trade.source_sms_id.is_some();
         let id = trade.id.clone();

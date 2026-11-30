@@ -146,6 +146,11 @@ pub(crate) async fn open_app_notification_settings<R: Runtime>(
     .await
 }
 
+#[command]
+pub(crate) async fn open_sms_conversation<R: Runtime>(app: AppHandle<R>, address: String) -> Result<Done> {
+    blocking(app, move |app| app.telephony().call("openSmsConversation", serde_json::json!({"address": address}))).await
+}
+
 /// Opens an https link in the phone's browser. Which sites are trusted is the UI's allow-list; this only
 /// refuses anything that is not a plain https URL (no other scheme, no credentials in it, no control characters).
 pub(crate) fn plain_https_url(url: &str) -> bool {
@@ -237,21 +242,6 @@ pub(crate) async fn vault_pin<R: Runtime>(
         app.telephony().call(
             "vaultPin",
             serde_json::json!({"pin": pin, "configure": configure.unwrap_or(false)}),
-        )
-    })
-    .await
-}
-
-#[command]
-pub(crate) async fn vault_crypt<R: Runtime>(
-    app: AppHandle<R>,
-    decrypt: bool,
-    value: String,
-) -> Result<VaultResult> {
-    blocking(app, move |app| {
-        app.telephony().call(
-            "vaultCrypt",
-            serde_json::json!({"decrypt": decrypt, "value": value}),
         )
     })
     .await

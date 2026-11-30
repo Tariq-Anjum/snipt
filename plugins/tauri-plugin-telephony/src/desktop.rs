@@ -68,6 +68,10 @@ impl<R: Runtime> Telephony<R> {
         Ok(PowerState::default())
     }
 
+    pub fn cancel_read_notification(&self, _req: ReadNotification) -> crate::Result<Done> {
+        Ok(Done { ok: false })
+    }
+
     pub fn cancel_notifications(&self, _ids: ThreadIds) -> crate::Result<Done> {
         Ok(Done { ok: false })
     }

@@ -566,24 +566,6 @@ impl Store {
         Ok(())
     }
 
-    /// Moves threads into (`true`) or back out of (`false`) the vault. Unknown ids are ignored.
-    pub fn set_vaulted(&mut self, thread_ids: &[i64], vaulted: bool) -> Result<()> {
-        let tx = crate::write_tx(&mut self.conn)?;
-        for id in thread_ids {
-            if vaulted {
-                tx.execute(
-                    "INSERT OR IGNORE INTO vault_threads(thread_id)
-                     SELECT thread_id FROM threads WHERE thread_id = ?1",
-                    [id],
-                )?;
-            } else {
-                tx.execute("DELETE FROM vault_threads WHERE thread_id = ?1", [id])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     pub fn vault_thread_ids(&self) -> Result<Vec<i64>> {
         let mut stmt = self
             .conn
@@ -606,6 +588,23 @@ impl Store {
 
     pub fn mark_read(&mut self, sms_id: i64) -> Result<bool> {
         self.update_flag("UPDATE messages SET is_read = 1 WHERE id = ?1", sms_id)
+    }
+
+    /// Returns the thread only when this message's unread flag changed.
+    pub fn mark_read_notification(&mut self, sms_id: i64) -> Result<(bool, Option<i64>)> {
+        let tx = crate::write_tx(&mut self.conn)?;
+        let changed: Option<i64> = tx.query_row(
+            "UPDATE messages SET is_read = 1 WHERE id = ?1 AND COALESCE(is_read, 0) = 0
+             RETURNING thread_id", [sms_id], |r| r.get(0),
+        ).optional()?;
+        let exists = if let Some(thread) = changed {
+            recompute_thread(&tx, thread)?;
+            true
+        } else {
+            tx.prepare_cached("SELECT 1 FROM messages WHERE id = ?1")?.exists([sms_id])?
+        };
+        tx.commit()?;
+        Ok((exists, changed))
     }
 
     /// Unread incoming messages of the same conversation up to and including `sms_id` (its own timestamp and

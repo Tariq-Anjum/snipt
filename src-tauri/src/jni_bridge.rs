@@ -263,21 +263,41 @@ pub extern "system" fn Java_app_snipt_telephony_NativeCore_init<'l>(
     })
 }
 
-/// `vaultSession(ttlMs)`: the native message vault was unlocked (`ttlMs` > 0, at most five minutes) or
-/// locked (0). This is the only way the Rust core learns the vault state: the webview has no command
-/// for it, so a UI flag cannot open vaulted threads.
+/// Native-only credential path for the conversation vault.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_snipt_telephony_NativeCore_vaultSession<'l>(
     mut env: JNIEnv<'l>,
     _class: JClass<'l>,
     ttl_ms: jlong,
+    dek: JByteArray<'l>,
+    wrapped: JString<'l>,
 ) -> jboolean {
-    bool_call(&mut env, |_| {
+    bool_call(&mut env, |env| {
+        let key = if dek.is_null() {
+            None
+        } else {
+            let bytes = Zeroizing::new(env.convert_byte_array(&dek)
+                .map_err(|_| CmdError::invalid("message vault key"))?);
+            Some(Zeroizing::new(bytes.as_slice().try_into()
+                .map_err(|_| CmdError::invalid("message vault key length"))?))
+        };
+        let wrapped = if wrapped.is_null() { None } else { Some(jstr(env, &wrapped)?) };
         state()?.with_core(|c| {
-            c.set_vault_session(u64::try_from(ttl_ms).unwrap_or(0));
+            c.set_vault_session_with_wrap(u64::try_from(ttl_ms).unwrap_or(0), key, wrapped.as_deref())?;
             Ok(true)
         })
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_snipt_telephony_NativeCore_resetMessageVault<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+) -> jboolean {
+    bool_call(&mut env, |_| state()?.with_core(|c| {
+        c.reset_message_vault()?;
+        Ok(true)
+    }))
 }
 
 /// `ingest({message, providerId}) -> IngestOut JSON | null`.

@@ -38,9 +38,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sms_types::{RawSms, time::is_valid_timestamp_ms};
+use sms_crypto::message_vault::VaultArchive;
 
 use crate::ids::{IdKind, allocate, keepable, stored_next, valid_id};
-use crate::ingest::{IngestReport, insert_message};
+use crate::ingest::{IngestReport, insert_analyzed, insert_message};
 use crate::threads::recompute_thread;
 use crate::{Result, Store, StoreError};
 
@@ -144,8 +145,24 @@ impl Store {
         input: &RestoreInput<'_>,
         portfolio: Option<&sms_types::portfolio_data::PortfolioData>,
     ) -> Result<RestoreOutcome> {
+        self.restore_merge_with_vault(input, portfolio, None)
+    }
+
+    pub fn restore_merge_with_vault(
+        &mut self,
+        input: &RestoreInput<'_>,
+        portfolio: Option<&sms_types::portfolio_data::PortfolioData>,
+        vault: Option<&VaultArchive>,
+    ) -> Result<RestoreOutcome> {
         validate(input)?;
+        if let Some(vault) = vault {
+            crate::vault::validate_archive(vault, input.messages, input.vault_thread_ids)?;
+        }
         let tx = crate::write_tx(&mut self.conn)?;
+        if let Some(vault) = vault {
+            crate::vault::restore_archive_keys(&tx, vault)?;
+        }
+        let encrypted = |id| vault.and_then(|v| v.records.get(&id));
         let mut out = RestoreOutcome::default();
         let msg_next0 = stored_next(&tx, IdKind::Message)?;
         let thread_next0 = stored_next(&tx, IdKind::Thread)?;
@@ -165,11 +182,15 @@ impl Store {
         let mut matched_threads: HashMap<i64, BTreeSet<i64>> = HashMap::new();
         let mut cands_of: Vec<Vec<(i64, i64)>> = Vec::with_capacity(input.messages.len());
         for m in input.messages {
+            if let Some(v) = encrypted(m.id) {
+                cands_of.push(crate::vault::restored_matches(&tx, &v.record)?);
+                continue;
+            }
             let cands: Vec<(i64, i64)> = tx
                 .prepare_cached(
                     "SELECT id, thread_id FROM messages
                      WHERE sender_lc = ?1 AND ts_ms = ?2 AND body = ?3 AND is_outgoing = ?4
-                       AND sim_slot = ?5 AND COALESCE(protocol, 'SMS') = ?6
+                       AND sim_slot = ?5 AND COALESCE(protocol, 'SMS') = ?6 AND vault_record IS NULL
                      ORDER BY id",
                 )?
                 .query_map(
@@ -230,6 +251,11 @@ impl Store {
                 }
             }
         }
+        let active = crate::vault::active_public(&tx)?;
+        let foreign: HashSet<i64> = input.messages.iter()
+            .filter(|m| encrypted(m.id).is_some_and(|v| Some(v.record.public) != active))
+            .map(|m| m.thread_id)
+            .collect();
         let mut thread_map: HashMap<i64, i64> = HashMap::new();
         // Incoming ids kept verbatim are reserved up front, so a fresh id
         // handed to a remapped thread never takes one of them.
@@ -254,6 +280,12 @@ impl Store {
                     ));
                 }
                 *local.iter().next().expect("non-empty")
+            } else if foreign.contains(t) {
+                if claimed_threads.contains(t) && !targets.contains(t) {
+                    *t
+                } else {
+                    fresh(&tx, IdKind::Thread, &claimed_threads)?
+                }
             } else {
                 let local_owner: Option<String> = tx
                     .prepare_cached(
@@ -316,7 +348,10 @@ impl Store {
                 ..m.clone()
             };
             let a = self.engine.analyze(&sms);
-            if !insert_message(&tx, &sms, &a)? {
+            if let Some(v) = encrypted(m.id) {
+                insert_analyzed(&tx, &sms, &a, None, Some(v))?;
+                crate::vault::restore_archive_parts(&tx, id, &v.parts)?;
+            } else if !insert_message(&tx, &sms, &a)? {
                 return Err(StoreError::Invalid("restore id collision"));
             }
             msg_map.insert(m.id, id);
@@ -379,7 +414,9 @@ impl Store {
                 crate::portfolio::merge_portfolio(&tx, portfolio, &msg_map, false)?.skipped;
         }
         out.ingest.threads_touched = touched.len();
+        let scrub = crate::vault::seal_restored_threads(&tx, vault.is_some())?;
         tx.commit()?;
+        if scrub { self.scrub_vault_history()?; }
         Ok(out)
     }
 }

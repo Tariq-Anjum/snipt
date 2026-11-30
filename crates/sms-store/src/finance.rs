@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use sms_types::{BudgetLimits, ExtractedTransaction, FinanceSummary, PaymentCycleConfig};
 
 use crate::{Result, Store};
+use sms_crypto::message_vault::Key;
 
 /// Two alerts for the same money within this window can be one transaction.
 const DUP_WINDOW_MS: i64 = 20 * 60 * 1000;
@@ -60,7 +61,7 @@ fn duplicate_rows(rows: &[Row]) -> std::collections::HashSet<usize> {
             if rows[j].ts - rows[i].ts > DUP_WINDOW_MS {
                 break;
             }
-            if drop.contains(&j) || !same_money(&rows[i], &rows[j]) {
+            if drop.contains(&j) || rows[i].sealed || rows[j].sealed || !same_money(&rows[i], &rows[j]) {
                 continue;
             }
             let (a, b) = (&rows[i].txn, &rows[j].txn);
@@ -98,6 +99,7 @@ struct Row {
     body: String,
     sender: String,
     txn: ExtractedTransaction,
+    sealed: bool,
 }
 
 impl Store {
@@ -119,7 +121,7 @@ impl Store {
         only_active_cycle: bool,
         since_ms: Option<i64>,
     ) -> Result<FinanceSummary> {
-        self.finance_summary_hiding(cycle_config, now_ms, only_active_cycle, since_ms, &HashSet::new())
+        self.finance_summary_hiding(cycle_config, now_ms, only_active_cycle, since_ms, &HashSet::new(), None)
     }
 
     /// Same totals and rows as [`Store::finance_summary_since`], but the merchant list and the account balances
@@ -131,9 +133,10 @@ impl Store {
         only_active_cycle: bool,
         since_ms: Option<i64>,
         hidden: &HashSet<i64>,
+        key: Option<&Key>,
     ) -> Result<FinanceSummary> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT t.thread_id, t.display_name, t.is_blocked, m.id, m.ts_ms, m.sim_slot, m.body, m.txn_json, m.sender
+            "SELECT t.thread_id, t.display_name, t.is_blocked, m.id, m.ts_ms, m.sim_slot, m.body, m.txn_json, m.sender, m.vault_record IS NOT NULL
              FROM transactions x
              JOIN messages m ON m.id = x.msg_id
              JOIN threads t ON t.thread_id = m.thread_id
@@ -152,6 +155,7 @@ impl Store {
                     r.get(6)?,
                     txn_json,
                     r.get(8)?,
+                    r.get(9)?,
                 ))
             })?
             .map(|row| {
@@ -165,7 +169,17 @@ impl Store {
                     body,
                     txn_json,
                     sender,
+                    mut sealed,
                 ) = row?;
+                let mut txn = serde_json::from_str(&txn_json)?;
+                let mut body = body;
+                if let Some(key) = key.filter(|_| sealed) {
+                    if let Some((plain, detail)) = self.vault_transaction(sms_id, key)? {
+                        body = plain;
+                        txn = detail;
+                        sealed = false;
+                    }
+                }
                 Ok(Row {
                     thread_id,
                     display_name,
@@ -175,11 +189,14 @@ impl Store {
                     sim_slot,
                     body,
                     sender,
-                    txn: serde_json::from_str(&txn_json)?,
+                    txn,
+                    sealed,
                 })
             })
             .collect::<Result<_>>()?;
 
+        let mut hidden = hidden.clone();
+        hidden.extend(rows.iter().filter(|row| row.sealed).map(|row| row.thread_id));
         let dups = duplicate_rows(&rows);
         let summarize = |skip: &HashSet<i64>| {
             let mut threads: Vec<FinanceThread<'_>> = Vec::new();
@@ -219,9 +236,13 @@ impl Store {
         };
         let mut summary = summarize(&HashSet::new());
         if !hidden.is_empty() {
-            let visible = summarize(hidden);
+            let visible = summarize(&hidden);
             summary.top_merchants = visible.top_merchants;
             summary.account_balances = visible.account_balances;
+            summary.upi_debit_total = visible.upi_debit_total;
+            summary.credit_card_debit_total = visible.credit_card_debit_total;
+            summary.savings_debit_total = visible.savings_debit_total;
+            summary.card_or_bank_debit_total = visible.card_or_bank_debit_total;
         }
         Ok(summary)
     }

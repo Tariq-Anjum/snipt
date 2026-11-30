@@ -8,7 +8,7 @@ use sms_engine::{Analysis, budget::categorize_merchant_expense};
 use sms_types::{MessageProtocol, RawSms, js, time::is_valid_timestamp_ms};
 
 use crate::ids::{IdKind, MAX_EXTERNAL_ID, allocate, note_used, valid_id};
-use crate::{Result, Store, StoreError, threads::recompute_thread};
+use crate::{Result, Store, StoreError, threads::recompute_thread, vault};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -82,17 +82,38 @@ pub(crate) fn insert_message(tx: &Transaction<'_>, sms: &RawSms, a: &Analysis) -
     if exists.is_some() {
         return Ok(false);
     }
-    let seq: i64 = tx
-        .prepare_cached("SELECT COALESCE(MAX(ins_seq), 0) + 1 FROM messages")?
-        .query_row([], |r| r.get(0))?;
+    let public = vault::write_public(tx, sms.thread_id)?;
+    insert_analyzed(tx, sms, a, public.as_ref(), None)
+}
+
+/// The restore path hands in existing ciphertext so a stub is never re-encrypted.
+pub(crate) fn insert_analyzed(
+    tx: &Transaction<'_>,
+    sms: &RawSms,
+    a: &Analysis,
+    public: Option<&sms_crypto::message_vault::Key>,
+    restored: Option<&sms_crypto::message_vault::VaultMessage>,
+) -> Result<bool> {
+    let record = match (public, restored) {
+        (_, Some(v)) => Some(serde_json::to_string(&v.record)?),
+        (Some(public), None) => Some(vault::record(sms, None, public, None, &vault::Content::new(sms, a))?),
+        (None, None) => None,
+    };
+    let clear = record.is_none();
+    let txn = match restored {
+        Some(v) => v.finance.clone(),
+        None if !clear => a.transaction.as_ref().map(vault::finance_only),
+        None => a.transaction.clone(),
+    };
     let c = &a.classification;
+    let seq: i64 = tx.query_row("SELECT COALESCE(MAX(ins_seq), 0) + 1 FROM messages", [], |r| r.get(0))?;
     tx.prepare_cached(
         "INSERT INTO messages (id, ins_seq, thread_id, sender, sender_lc, contact_name, body, ts_ms,
             is_known_contact, is_outgoing, sim_slot, is_read, is_starred, protocol, rcs_status,
             rcs_card_json, category, confidence, reason, scores_json, sender_kind_json, otp_json,
-            txn_json, reminder_json, search_extra)
+            txn_json, reminder_json, search_extra, vault_record, vault_origin_msg, vault_origin_thread)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
     )?
     .execute(params![
         sms.id,
@@ -101,7 +122,7 @@ pub(crate) fn insert_message(tx: &Transaction<'_>, sms: &RawSms, a: &Analysis) -
         sms.sender,
         sms.sender.to_lowercase(),
         sms.contact_name,
-        sms.body,
+        if clear { &sms.body } else { "" },
         sms.timestamp_ms,
         sms.is_known_contact,
         sms.is_outgoing,
@@ -110,18 +131,33 @@ pub(crate) fn insert_message(tx: &Transaction<'_>, sms: &RawSms, a: &Analysis) -
         sms.is_starred,
         sms.protocol.as_ref().map(enum_str),
         sms.rcs_status.as_ref().map(enum_str),
-        opt_json(&sms.rcs_rich_card)?,
+        clear.then(|| opt_json(&sms.rcs_rich_card)).transpose()?.flatten(),
         c.category.as_str(),
         c.confidence,
         enum_str(&c.reason),
         serde_json::to_string(&c.scores)?,
         serde_json::to_string(&a.sender_kind)?,
-        opt_json(&a.otp)?,
-        opt_json(&a.transaction)?,
-        opt_json(&a.reminder)?,
-        search_extra(a),
+        clear.then(|| opt_json(&a.otp)).transpose()?.flatten(),
+        opt_json(&txn)?,
+        clear.then(|| opt_json(&a.reminder)).transpose()?.flatten(),
+        if clear { search_extra(a) } else { String::new() },
+        record,
+        restored.map(|v| v.record.message_id).filter(|id| *id != sms.id),
+        restored.map(|v| v.record.thread_id).filter(|id| *id != sms.thread_id),
     ])?;
-    if let Some(t) = &a.transaction {
+    insert_transaction(tx, sms, txn.as_ref(), clear)?;
+    if restored.is_none() {
+        crate::portfolio::ingest_stock_with_body(tx, sms, a, clear)?;
+    }
+    note_used(tx, IdKind::Message, sms.id)?;
+    note_used(tx, IdKind::Thread, sms.thread_id)?;
+    Ok(true)
+}
+
+fn insert_transaction(
+    tx: &Transaction<'_>, sms: &RawSms, txn: Option<&sms_types::ExtractedTransaction>, clear: bool,
+) -> Result<()> {
+    if let Some(t) = txn {
         tx.prepare_cached(
             "INSERT INTO transactions (msg_id, ts_ms, amount, direction, method, last4, merchant,
                 ref_id, balance, budget_category)
@@ -129,21 +165,18 @@ pub(crate) fn insert_message(tx: &Transaction<'_>, sms: &RawSms, a: &Analysis) -
         )?
         .execute(params![
             sms.id,
-            sms.timestamp_ms,
+            if clear { sms.timestamp_ms } else { vault::day_bucket(sms.timestamp_ms) },
             t.amount,
             enum_str(&t.direction),
-            t.payment_method.as_str(),
+            if clear { t.payment_method.as_str() } else { "" },
             t.account_last4,
             t.merchant_or_vpa,
             t.reference_id,
             t.available_balance,
-            categorize_merchant_expense(t.merchant_or_vpa.as_deref(), &sms.body).as_str(),
+            if clear { categorize_merchant_expense(t.merchant_or_vpa.as_deref(), &sms.body).as_str() } else { "Other" },
         ])?;
     }
-    crate::portfolio::ingest_stock(tx, sms, a)?;
-    note_used(tx, IdKind::Message, sms.id)?;
-    note_used(tx, IdKind::Thread, sms.thread_id)?;
-    Ok(true)
+    Ok(())
 }
 
 impl Store {

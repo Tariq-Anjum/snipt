@@ -286,7 +286,6 @@ export function computeAnalyticsOverview(
   }
 
   // A locked Vault comes as one aggregate instead of rows: its amounts still count in every figure below
-  // (the lifetime view, which has no per-month split of it, only adds them to the totals).
   const vault = summary.vaultLocked;
   if (vault) {
     todaySpend += vault.today.debit;
@@ -317,13 +316,18 @@ export function computeAnalyticsOverview(
 
   // Build 6-month (month view) or 12-month (year/lifetime view) income vs spend bars
   const points: MonthlyBarPoint[] = [];
+  const forMonth = (year: number, month: number) => {
+    const key = `${year}-${String(month + 1).padStart(2, '0')}`;
+    return vault?.months?.[key] ?? (year === currentYear && month === currentMonth ? vault?.month : undefined);
+  };
   if (scope === 'month') {
     for (let offset = 5; offset >= 0; offset--) {
       const d = new Date(currentYear, currentMonth - offset, 1);
       const y = d.getFullYear();
       const m = d.getMonth();
-      let inc = 0;
-      let spd = 0;
+      const locked = forMonth(y, m);
+      let inc = locked?.credit ?? 0;
+      let spd = locked?.debit ?? 0;
       for (const item of unified) {
         const id = new Date(item.timestampMs);
         if (id.getFullYear() === y && id.getMonth() === m) {
@@ -335,8 +339,10 @@ export function computeAnalyticsOverview(
     }
   } else {
     for (let m = 0; m < 12; m++) {
-      let inc = 0;
-      let spd = 0;
+      const locked = scope === 'year' ? [forMonth(currentYear, m)] :
+        Object.entries(vault?.months ?? {}).filter(([key]) => Number(key.split('-').at(-1)) === m + 1).map(([, totals]) => totals);
+      let inc = locked.reduce((total, bucket) => total + (bucket?.credit ?? 0), 0);
+      let spd = locked.reduce((total, bucket) => total + (bucket?.debit ?? 0), 0);
       for (const item of unified) {
         const id = new Date(item.timestampMs);
         if (scope === 'lifetime' || id.getFullYear() === currentYear) {
@@ -350,15 +356,17 @@ export function computeAnalyticsOverview(
     }
   }
 
-  if (vault && scope !== 'lifetime') {
-    const current = points.find((p) => p.monthIndex === currentMonth);
-    if (current) {
-      current.income += vault.month.credit;
-      current.spend += vault.month.debit;
-    }
-  }
-
-  const activeMonths = Math.max(1, points.filter((p) => p.spend > 0 || p.income > 0).length);
+  const historyMonths = new Set([
+    ...Object.keys(vault?.months ?? {}),
+    ...unified.map(({ timestampMs }) => {
+      const date = new Date(timestampMs);
+      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    }),
+  ]);
+  const activeMonths = scope === 'lifetime' && historyMonths.size > 0
+    ? historyMonths.size
+    : Math.max(1, points.filter((p) => p.spend > 0 || p.income > 0).length);
+  const spendAcrossMonths = scope === 'month' ? points.reduce((sum, point) => sum + point.spend, 0) : totalSpend;
 
   return {
     todaySpend,
@@ -366,7 +374,7 @@ export function computeAnalyticsOverview(
     totalIncome,
     totalSpend,
     netBalance: totalIncome - totalSpend,
-    monthlyAverageSpend: Math.round(totalSpend / activeMonths),
+    monthlyAverageSpend: Math.round(spendAcrossMonths / activeMonths),
     creditCardSpend,
     series: points,
   };

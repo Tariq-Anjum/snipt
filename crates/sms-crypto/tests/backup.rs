@@ -21,6 +21,7 @@ fn payload(now: i64) -> MySmsBackupPayload {
         messages: create_seed_messages(now),
         archived_thread_ids: vec![110],
         vault_thread_ids: vec![],
+        vault: None,
         blocked_senders: vec!["+918800291844".into()],
         completed_reminder_sms_ids: vec![1011],
         cycle_config: PaymentCycleConfig {

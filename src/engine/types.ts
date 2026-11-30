@@ -216,4 +216,5 @@ export interface LockedVaultFinance {
   month: PeriodTotals;
   year: PeriodTotals;
   all: PeriodTotals;
+  months?: Record<string, PeriodTotals>;
 }

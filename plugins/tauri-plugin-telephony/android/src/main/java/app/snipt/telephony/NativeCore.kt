@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 /**
  * JNI bridge into the Rust core (src-tauri/src/jni_bridge.rs, library
@@ -64,30 +63,16 @@ object NativeCore {
         Thread(r, "snipt-vault-session").apply { isDaemon = true }
     }
 
-    /**
-     * Tells the Rust core whether the user has unlocked the message vault. The core refuses vaulted
-     * threads while it is closed, and this is the only way it opens: the UI cannot set it. Pushes run on
-     * one thread so a lock can never be overtaken by an older unlock. An open waits for the core (up to
-     * 2 s) so the UI's next read already sees it; a close never blocks the caller.
-     */
-    fun setVaultSession(ctx: Context, ttlMs: Long) {
-        if (ttlMs > 0 && !ensure(ctx)) return
+    fun openVaultSession(ctx: Context, ttlMs: Long, key: ByteArray, wrapped: String): Boolean =
+        ensure(ctx) && sessionWorker.submit<Boolean> { vaultSession(ttlMs, key, wrapped) }.get()
+
+    fun closeVaultSession(wait: Boolean) {
         if (!ready) return
-        val job = sessionWorker.submit {
-            try {
-                vaultSession(ttlMs)
-            } catch (_: UnsatisfiedLinkError) {
-                // library not loaded: nothing to lock
-            }
-        }
-        if (ttlMs > 0) {
-            try {
-                job.get(2, TimeUnit.SECONDS)
-            } catch (_: Exception) {
-                // the push still runs; a late read fails closed and is retried by the user
-            }
-        }
+        val closed = sessionWorker.submit<Boolean> { vaultSession(0, null, null) }
+        if (wait) closed.get()
     }
+
+    fun eraseMessageVault(ctx: Context): Boolean = ensure(ctx) && resetMessageVault()
 
     @JvmStatic external fun init(dbPath: String, dek: ByteArray?): Boolean
     @JvmStatic external fun ingest(json: String): String?
@@ -119,7 +104,8 @@ object NativeCore {
     @JvmStatic external fun emit(event: String)
     @JvmStatic external fun defaultRoleChanged(held: Boolean)
     /** The message vault is unlocked (ttlMs > 0, the core caps it at five minutes) or locked (0). */
-    @JvmStatic external fun vaultSession(ttlMs: Long): Boolean
+    @JvmStatic external fun vaultSession(ttlMs: Long, key: ByteArray?, wrapped: String?): Boolean
+    @JvmStatic private external fun resetMessageVault(): Boolean
     @JvmStatic external fun budgetAlert(): String?
 
     // ---- MMS receive (S15); PDUs are passed as byte arrays, JSON out ----

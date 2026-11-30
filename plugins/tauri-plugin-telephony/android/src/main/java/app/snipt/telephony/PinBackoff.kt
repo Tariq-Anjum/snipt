@@ -1,29 +1,21 @@
 package app.snipt.telephony
 
-import kotlin.math.abs
-
-/**
- * Wrong-PIN wait that survives a reboot. Only what is left to wait ([State.remaining]) is stored, with the
- * monotonic clock and the wall clock seen at the same moment. A later look counts the elapsed time only when it
- * is trustworthy; otherwise the remaining wait simply starts again from now: never reset to zero, and never
- * longer than the wait that was stored (at most five minutes).
- */
 internal object PinBackoff {
-    /** Wall-clock drift against the monotonic clock that is still treated as the same boot. */
-    const val CLOCK_TOLERANCE_MS = 5_000L
+    const val MAX_WAIT_MS = 300_000L
+    data class State(val remaining: Long, val elapsed: Long, val boot: Int, val process: String)
 
-    data class State(val remaining: Long, val elapsed: Long, val wall: Long, val boot: Int)
+    // BOOT_COUNT is authoritative when present. Without it, only a continuing process proves the same boot.
+    fun observe(prev: State, nowElapsed: Long, nowBoot: Int, process: String): State {
+        val sameBoot = if (prev.boot >= 0 && nowBoot >= 0) prev.boot == nowBoot
+            else prev.process == process
+        val passed = if (sameBoot && prev.elapsed in 0..nowElapsed) nowElapsed - prev.elapsed else 0L
+        return State((prev.remaining - passed).coerceIn(0L, MAX_WAIT_MS), nowElapsed, nowBoot, process)
+    }
 
-    /**
-     * The state after looking at [nowElapsed] / [nowWall] / [nowBoot]. A reboot is a changed boot count, an
-     * uptime below the stored one, or (boot count unavailable, -1) a wall clock that moved by more than the
-     * elapsed time, forwards or backwards.
-     */
-    fun observe(prev: State, nowElapsed: Long, nowWall: Long, nowBoot: Int): State {
-        val rebooted = prev.elapsed < 0 || nowElapsed < prev.elapsed ||
-            if (nowBoot >= 0) prev.boot != nowBoot
-            else abs((nowWall - prev.wall) - (nowElapsed - prev.elapsed)) > CLOCK_TOLERANCE_MS
-        val passed = if (rebooted) 0L else nowElapsed - prev.elapsed
-        return State((prev.remaining - passed).coerceAtLeast(0L), nowElapsed, nowWall, nowBoot)
+    // The last wall-clock deadline is untrusted. Carry forward the full recorded delay once.
+    fun legacyWait(delay: Long, baseElapsed: Long, nextElapsed: Long, attempts: Int): Long {
+        val elapsedDelay = if (baseElapsed >= 0L && nextElapsed >= baseElapsed) nextElapsed - baseElapsed else 0L
+        val fallback = if (attempts < 3) 0L else 1_000L shl (attempts.coerceAtMost(20) - 3)
+        return maxOf(delay, elapsedDelay, fallback).coerceIn(0L, MAX_WAIT_MS)
     }
 }

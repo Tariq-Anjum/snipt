@@ -1,6 +1,9 @@
 //! Engine correction round 1: trade parsing guards, hidden SMS trades, SET NULL links, tolerant restore,
 //! legacy portfolio import, and tab / OTP chip following incoming messages only.
 
+#[path = "support/pre_vault_schema.rs"]
+mod pre_vault_schema;
+
 use serde_json::json;
 use sms_store::{RestoreInput, Store};
 use sms_types::portfolio_data::{PortfolioChange, PortfolioData};
@@ -106,6 +109,7 @@ fn v11_rebuilds_sms_trades_and_keeps_manual_ones() {
     {
         let mut store = Store::open(&path, TZ).unwrap();
         store.ingest_batch(&[broker(1, GOOD_TRADE)]).unwrap();
+        pre_vault_schema::remove_v14(store.connection());
         // A v10 database: CASCADE table holding a trade an older parser wrongly kept, plus a manual one.
         store
             .connection()

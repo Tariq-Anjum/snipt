@@ -449,7 +449,7 @@ pub struct PeriodTotals {
 /// What a locked Vault contributes to finance: one aggregate, no rows. `items` counts every vaulted
 /// transaction; the periods (local calendar today / month / year, the last seven days, all time) carry the amounts
 /// the Today / Week / Month totals need, so they stay correct without revealing any single transaction.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct LockedVaultFinance {
     pub items: i64,
     pub today: PeriodTotals,
@@ -457,6 +457,8 @@ pub struct LockedVaultFinance {
     pub month: PeriodTotals,
     pub year: PeriodTotals,
     pub all: PeriodTotals,
+    #[serde(default)]
+    pub months: std::collections::BTreeMap<String, PeriodTotals>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

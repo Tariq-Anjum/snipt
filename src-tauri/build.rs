@@ -12,6 +12,7 @@ const COMMANDS: &[&str] = &[
     "archive",
     "set_threads_vaulted",
     "vault_thread_ids",
+    "vault_migration_pending",
     "block",
     "delete_messages",
     "get_thread",

@@ -4,8 +4,14 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.provider.Telephony
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Log
+import java.security.KeyStore
 import java.security.MessageDigest
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
+import javax.crypto.SecretKey
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,9 +29,35 @@ object ProviderSync {
         MessageDigest.getInstance("SHA-256").digest(JSONArray(fields.toList()).toString().toByteArray())
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
+    private const val RECEIPT_ALIAS = "snipt.receipt_identity.v2"
+    private var receiptKeyHandle: SecretKey? = null
+
+    @Synchronized
+    private fun receiptKey(): SecretKey {
+        receiptKeyHandle?.let { return it }
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val key = store.getKey(RECEIPT_ALIAS, null) as? SecretKey
+            ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").run {
+                val spec = KeyGenParameterSpec.Builder(RECEIPT_ALIAS, KeyProperties.PURPOSE_SIGN)
+                    .setDigests(KeyProperties.DIGEST_SHA256).setKeySize(256).build()
+                init(spec)
+                generateKey()
+            }
+        receiptKeyHandle = key
+        return key
+    }
+
+    internal fun receiptIdentity(vararg fields: Any): String? = try {
+        val mac = Mac.getInstance("HmacSHA256").apply { init(receiptKey()) }
+        "v2:" + mac.doFinal(JSONArray(fields.toList()).toString().toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    } catch (_: Exception) {
+        null
+    }
+
     internal fun smsFingerprint(ctx: Context, address: String, body: String, sent: Long, sub: Int): String? =
         if (sent <= 0 || sub < 0) null
-        else identity(PhoneContacts.canonicalAddress(ctx, address), body.trim(), sent, sub)
+        else receiptIdentity("sms", PhoneContacts.canonicalAddress(ctx, address), body.trim(), sent, sub)
 
     internal fun uniqueSmsFingerprints(ctx: Context, timestamps: Set<Long>): Set<String> {
         val sent = timestamps.filter { it > 0 }

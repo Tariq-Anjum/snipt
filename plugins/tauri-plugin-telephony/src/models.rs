@@ -114,6 +114,13 @@ pub struct PowerState {
     pub thermal: i32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadNotification {
+    pub thread_id: i64,
+    pub sms_id: i64,
+}
+
 /// Conversations whose posted notifications must go.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

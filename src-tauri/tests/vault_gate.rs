@@ -3,6 +3,7 @@
 //! The session is opened only by `Core::set_vault_session` (the JNI bridge), never by a UI flag.
 
 use sms_store::{IncomingSms, OutgoingSms, Store};
+use zeroize::Zeroizing;
 use snipt_lib::core::{Capabilities, Core, platform_capabilities};
 
 fn now() -> i64 {
@@ -34,6 +35,18 @@ fn sms(sender: &str, body: &str, ts: Option<i64>) -> IncomingSms {
     }
 }
 
+const VAULT_KEY: [u8; 32] = [43; 32];
+
+fn unlock(c: &mut Core, ttl: u64) {
+    c.set_vault_session(ttl, Some(Zeroizing::new(VAULT_KEY))).unwrap();
+}
+
+fn move_in(c: &mut Core, thread: i64) {
+    unlock(c, 60_000);
+    c.set_threads_vaulted(&[thread], true).unwrap();
+    c.set_vault_session(0, None).unwrap();
+}
+
 const BANK: &str =
     "Rs 4,321.00 debited from A/c XX1234 on 01-12-26 to VPA shop@upi. Ref 123456789012. -HDFC Bank";
 
@@ -47,7 +60,7 @@ fn setup() -> (Core, i64, i64) {
         .ingest_incoming(&sms("+919800000001", "see you at 6", None), Some(2))
         .unwrap();
     let (b, o) = (bank.thread.thread_id, other.thread.thread_id);
-    c.set_threads_vaulted(&[b], true).unwrap();
+    move_in(&mut c, b);
     assert!(!c.vault_session_open());
     (c, b, o)
 }
@@ -65,18 +78,18 @@ fn locked_vault_refuses_thread_and_messages_and_the_session_reopens_them() {
     assert!(c.get_thread(o).unwrap().is_some());
     assert_eq!(c.messages_page(o, None, None).unwrap().messages.len(), 1);
 
-    c.set_vault_session(60_000);
+    unlock(&mut c, 60_000);
     assert!(c.get_thread(b).unwrap().is_some());
-    assert_eq!(c.messages_page(b, None, None).unwrap().messages.len(), 1);
+    assert_eq!(c.messages_page(b, None, None).unwrap().messages[0].parsed.sms.body, BANK);
 
-    c.set_vault_session(0);
+    c.set_vault_session(0, None).unwrap();
     assert!(locked(c.messages_page(b, None, None).unwrap_err()));
 }
 
 #[test]
 fn an_expired_session_is_closed() {
     let (mut c, b, _) = setup();
-    c.set_vault_session(1);
+    unlock(&mut c, 1);
     std::thread::sleep(std::time::Duration::from_millis(20));
     assert!(!c.vault_session_open());
     assert!(locked(c.get_thread(b).unwrap_err()));
@@ -100,7 +113,7 @@ fn finance_returns_vaulted_transactions_only_as_one_aggregate_while_locked() {
     // The conversation cannot be opened either.
     assert!(locked(c.get_thread(b).unwrap_err()));
 
-    c.set_vault_session(60_000);
+    unlock(&mut c, 60_000);
     let shown = c.finance_summary(false).unwrap();
     assert!(shown.vault_locked.is_none());
     let row = shown
@@ -130,11 +143,13 @@ fn locked_vault_aggregate_buckets_amounts_by_period() {
         )
         .unwrap();
     let t = r.thread.thread_id;
-    c.set_threads_vaulted(&[t], true).unwrap();
+    move_in(&mut c, t);
     let vault = c.finance_summary(false).unwrap().vault_locked.unwrap();
     assert_eq!(vault.items, 1);
     assert_eq!((vault.today.debit, vault.week.debit, vault.month.debit), (0.0, 0.0, 0.0));
     assert_eq!(vault.all.debit, 250.0);
+    let (year, month, _) = sms_types::time::local_date(old, 330);
+    assert_eq!(vault.months[&format!("{year:04}-{month:02}")].debit, 250.0);
 }
 
 #[test]
@@ -175,7 +190,7 @@ fn compose_to_a_vaulted_thread_is_refused_while_locked() {
     assert!(c.queue_outgoing(&fresh).is_ok());
     // The native receivers only get ids back, so a notification reply is queued.
     assert!(c.queue_outgoing_native(&by_id).is_ok());
-    c.set_vault_session(60_000);
+    unlock(&mut c, 60_000);
     assert!(c.queue_outgoing(&by_address).is_ok());
 }
 
@@ -184,38 +199,33 @@ fn leaving_the_vault_needs_the_session() {
     let (mut c, b, _) = setup();
     assert!(locked(c.set_threads_vaulted(&[b], false).unwrap_err()));
     assert_eq!(c.vault_thread_ids().unwrap(), vec![b]);
-    c.set_vault_session(60_000);
+    unlock(&mut c, 60_000);
     c.set_threads_vaulted(&[b], false).unwrap();
     assert!(c.vault_thread_ids().unwrap().is_empty());
 }
 
 #[test]
-fn attachments_of_a_vaulted_thread_are_refused_while_locked() {
-    let (mut c, b, o) = setup();
-    let ids = |c: &Core, t: i64| -> i64 {
-        c.store()
-            .connection()
-            .query_row("SELECT id FROM messages WHERE thread_id = ?1", [t], |r| {
-                r.get(0)
-            })
-            .unwrap()
-    };
-    let (bm, om) = (ids(&c, b), ids(&c, o));
-    for (part, msg) in [(1_i64, bm), (2, om)] {
-        c.store()
-            .connection()
-            .execute(
-                "INSERT INTO mms_parts(part_id, msg_id, seq, kind, content_type, size, data, thumb, display_ok)
-                 VALUES (?1, ?2, 0, 'image', 'image/png', 3, x'010203', x'040506', 1)",
-                [part, msg],
-            )
-            .unwrap();
-    }
+fn attachments_are_encrypted_on_move_and_restored_after_unlock() {
+    let mut c = phone();
+    let incoming = c.ingest_incoming(&sms("AX-HDFCBK", BANK, None), Some(1)).unwrap();
+    let msg = incoming.notification.message.sms.id;
+    let thread = incoming.thread.thread_id;
+    c.store().connection().execute(
+        "INSERT INTO mms_parts(part_id, msg_id, seq, kind, content_type, size, name, data, thumb, display_ok)
+         VALUES (1, ?1, 0, 'image', 'image/png', 3, 'test', x'010203', x'040506', 1)", [msg],
+    ).unwrap();
+    move_in(&mut c, thread);
+    let cleared: bool = c.store().connection().query_row(
+        "SELECT name IS NULL AND data IS NULL AND thumb IS NULL AND vault_record IS NOT NULL
+         FROM mms_parts WHERE part_id = 1", [], |r| r.get(0),
+    ).unwrap();
+    assert!(cleared);
     assert!(locked(c.mms_image(1, false).unwrap_err()));
-    assert!(locked(c.mms_image(1, true).unwrap_err()));
-    assert!(c.mms_image(2, false).is_ok());
-    c.set_vault_session(60_000);
-    assert!(c.mms_image(1, false).is_ok());
+    unlock(&mut c, 60_000);
+    assert_eq!(c.mms_image(1, false).unwrap().data_b64, "AQID");
+    assert_eq!(c.mms_image(1, true).unwrap().data_b64, "BAUG");
+    c.set_threads_vaulted(&[thread], false).unwrap();
+    assert_eq!(c.mms_image(1, true).unwrap().data_b64, "BAUG");
 }
 
 #[test]
@@ -240,9 +250,17 @@ fn a_message_in_a_vaulted_thread_carries_no_content_for_notifications() {
         n.message.otp.is_none() && n.message.transaction.is_none() && n.message.reminder.is_none()
     );
     assert!(n.otp_vault.is_none() && n.otp_expires_at_ms.is_none());
-    // The stored message is intact for the unlocked vault; a stale "Copy code" action gets nothing.
+    let sealed = c.store().vault_archive().unwrap();
+    let record = &sealed.records[&n.message.sms.id].record;
+    assert!(record.drop_box, "ingest while locked must use only the public key");
+    let cleared: bool = c.store().connection().query_row(
+        "SELECT body = '' AND otp_json IS NULL AND search_extra = '' FROM messages WHERE id = ?1",
+        [n.message.sms.id], |r| r.get(0),
+    ).unwrap();
+    assert!(cleared);
+    // An unlocked session can recover the code from the ciphertext.
     assert_eq!(c.otp_code(n.message.sms.id).unwrap(), None);
-    c.set_vault_session(60_000);
+    unlock(&mut c, 60_000);
     assert_eq!(
         c.otp_code(n.message.sms.id).unwrap().as_deref(),
         Some("482913")
@@ -271,7 +289,7 @@ fn cleanup_and_otp_purge_skip_vaulted_threads() {
         )
         .unwrap();
     let (t, id) = (otp.thread.thread_id, otp.notification.message.sms.id);
-    c.set_threads_vaulted(&[t], true).unwrap();
+    move_in(&mut c, t);
     assert_eq!(c.purge_expired_otps().unwrap(), 0);
     assert_eq!(c.store().message_count().unwrap(), 1);
     let scan = c.weekly_scan().unwrap();
@@ -284,7 +302,7 @@ fn cleanup_and_otp_purge_skip_vaulted_threads() {
     assert_eq!(c.store().message_count().unwrap(), 1);
 
     // Control: out of the vault the same message is purged.
-    c.set_vault_session(60_000);
+    unlock(&mut c, 60_000);
     c.set_threads_vaulted(&[t], false).unwrap();
     let scan = c.weekly_scan().unwrap();
     assert!(
@@ -300,22 +318,33 @@ fn trade_sms(c: &mut Core, ts: i64) -> i64 {
 }
 
 #[test]
-fn backup_leaves_out_a_locked_vault_and_includes_it_once_unlocked() {
-    let (mut c, b, o) = setup();
-    let locked_file = c.backup_create("pass-phrase-1").unwrap();
-    assert_eq!(locked_file.vault_excluded, 1);
-    let plain = sms_crypto::restore_encrypted_backup(&locked_file.content, "pass-phrase-1").unwrap();
-    assert!(plain.messages.iter().all(|m| m.body != BANK), "no vaulted text in the file");
-    assert!(plain.vault_thread_ids.is_empty());
-    assert_eq!(plain.messages.len(), 1);
-    assert!(c.get_thread(o).unwrap().is_some());
-
-    c.set_vault_session(60_000);
-    let open_file = c.backup_create("pass-phrase-2").unwrap();
-    assert_eq!(open_file.vault_excluded, 0);
-    let plain = sms_crypto::restore_encrypted_backup(&open_file.content, "pass-phrase-2").unwrap();
-    assert!(plain.messages.iter().any(|m| m.body == BANK));
+fn backup_round_trip_keeps_ciphertext_and_requires_the_original_key() {
+    let (mut c, b, _) = setup();
+    let file = c.backup_create("pass-phrase-1").unwrap();
+    assert_eq!(file.vault_excluded, 0);
+    let plain = sms_crypto::restore_encrypted_backup(&file.content, "pass-phrase-1").unwrap();
+    assert!(plain.messages.iter().all(|m| m.body != BANK));
     assert_eq!(plain.vault_thread_ids, vec![b]);
+    let sealed = plain.vault.unwrap();
+    assert_eq!(sealed.records.len(), 1);
+    assert_eq!(sealed.keys.len(), 1);
+
+    let mut target = phone();
+    target.backup_restore(&file.content, "pass-phrase-1").unwrap();
+    assert_eq!(target.store().vault_archive().unwrap(), sealed);
+    assert!(locked(target.messages_page(b, None, None).unwrap_err()));
+    assert_eq!(target.backup_restore(&file.content, "pass-phrase-1").unwrap().ingest.inserted, 0);
+    unlock(&mut target, 60_000);
+    assert_eq!(target.messages_page(b, None, None).unwrap().messages[0].parsed.sms.body, BANK);
+
+    c.reset_message_vault().unwrap();
+    assert!(c.vault_thread_ids().unwrap().is_empty());
+    assert!(c.store().vault_archive().unwrap().keys.is_empty());
+    c.backup_restore(&file.content, "pass-phrase-1").unwrap();
+    c.set_vault_session(60_000, Some(Zeroizing::new([44; 32]))).unwrap();
+    let restored = c.vault_thread_ids().unwrap()[0];
+    assert!(c.messages_page(restored, None, None).unwrap_err().0.contains("vault_original_key_needed"));
+    assert!(c.set_threads_vaulted(&[restored], false).is_err());
 }
 
 #[test]
@@ -323,15 +352,19 @@ fn portfolio_trades_from_a_vaulted_message_lose_the_raw_text_while_locked() {
     let mut c = phone();
     let t = trade_sms(&mut c, now());
     assert!(c.portfolio_data().unwrap().stock_trades[0].source_body.is_some());
-    c.set_threads_vaulted(&[t], true).unwrap();
+    move_in(&mut c, t);
     let hidden = c.portfolio_data().unwrap();
     assert_eq!(hidden.stock_trades.len(), 1, "the holding stays");
     assert!(hidden.stock_trades[0].source_body.is_none());
     assert_eq!(hidden.stock_trades[0].quantity, 5.0);
     let file = c.backup_create("pass-phrase-3").unwrap();
     let plain = sms_crypto::restore_encrypted_backup(&file.content, "pass-phrase-3").unwrap();
-    assert!(plain.portfolio.unwrap().stock_trades.is_empty());
-    c.set_vault_session(60_000);
+    assert!(plain.portfolio.unwrap().stock_trades.iter().all(|trade| trade.source_body.is_none()));
+    let persisted: Option<String> = c.store().connection().query_row(
+        "SELECT raw_sms FROM stock_trades", [], |r| r.get(0),
+    ).unwrap();
+    assert!(persisted.is_none());
+    unlock(&mut c, 60_000);
     assert!(c.portfolio_data().unwrap().stock_trades[0].source_body.is_some());
 }
 
@@ -344,7 +377,7 @@ fn locked_finance_has_no_vaulted_row_and_no_merchant_or_account() {
     assert_eq!(hidden.vault_locked.unwrap().all.debit, 4321.0, "only the aggregate carries the amount");
     assert!(hidden.top_merchants.is_empty(), "the vaulted merchant is not listed");
     assert!(hidden.account_balances.is_empty());
-    c.set_vault_session(60_000);
+    unlock(&mut c, 60_000);
     let shown = c.finance_summary(false).unwrap();
     let row = shown.transactions.iter().find(|t| t.thread_id == b).unwrap();
     assert!(row.txn.merchant_or_vpa.is_some());
@@ -358,8 +391,35 @@ fn notification_actions_on_a_vaulted_message_are_rejected() {
     let r = c.ingest_incoming(&sms("AX-HDFCBK", BANK, None), Some(1)).unwrap();
     let (id, t) = (r.notification.message.sms.id, r.thread.thread_id);
     assert!(c.action_target(id, "AX-HDFCBK").unwrap().is_some());
-    c.set_threads_vaulted(&[t], true).unwrap();
+    move_in(&mut c, t);
     assert!(c.action_target(id, "AX-HDFCBK").unwrap().is_none());
-    c.set_vault_session(60_000);
+    unlock(&mut c, 60_000);
     assert!(c.action_target(id, "AX-HDFCBK").unwrap().is_none(), "open or locked");
+}
+
+
+#[test]
+fn first_unlock_seals_legacy_data_and_move_out_restores_search() {
+    let mut c = phone();
+    let r = c.ingest_incoming(&sms("AX-ICICIB", "Your OTP is 551122 for login.", None), Some(1)).unwrap();
+    let t = r.thread.thread_id;
+    let db = c.store().connection();
+    db.execute("INSERT INTO vault_threads(thread_id) VALUES (?1)", [t]).unwrap();
+    assert!(c.vault_migration_pending().unwrap());
+    assert!(locked(c.messages_page(t, None, None).unwrap_err()));
+
+    unlock(&mut c, 60_000);
+    assert!(!c.vault_migration_pending().unwrap());
+    let n: i64 = c.store().connection().query_row(
+        "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH '551122'", [], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(n, 0);
+    let plain: bool = c.store().connection().query_row(
+        "SELECT body = '' AND search_extra = '' AND otp_json IS NULL FROM messages", [], |r| r.get(0),
+    ).unwrap();
+    assert!(plain);
+    assert_eq!(c.messages_page(t, None, None).unwrap().messages[0].parsed.sms.body, "Your OTP is 551122 for login.");
+    c.set_threads_vaulted(&[t], false).unwrap();
+    assert_eq!(c.search("All", None, "551122", None).unwrap().len(), 1);
+    assert!(c.store().vault_archive().unwrap().records.is_empty());
 }

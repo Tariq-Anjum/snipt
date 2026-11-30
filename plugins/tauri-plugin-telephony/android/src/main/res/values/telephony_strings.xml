@@ -37,5 +37,5 @@
     <string name="snipt_payment_alert">New payment reminder</string>
     <string name="snipt_vault_unlock">Unlock Snipt Vault</string>
     <string name="snipt_vault_reset">Reset vault</string>
-    <string name="snipt_vault_reset_warning">This permanently erases all items saved in the vault. Messages in your inbox stay intact.</string>
+    <string name="snipt_vault_reset_warning">Reset permanently destroys the vault key. Saved conversations and backups protected by this key become unreadable. Copies in the Android SMS app stay there.</string>
 </resources>

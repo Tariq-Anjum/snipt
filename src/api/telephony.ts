@@ -231,6 +231,10 @@ export async function openDefaultSmsAppSettings(platform: Capabilities['platform
   if (onAndroid(platform)) await call('plugin:telephony|open_default_sms_app_settings');
 }
 
+export async function openSmsConversation(platform: Capabilities['platform'], address: string): Promise<void> {
+  if (onAndroid(platform)) await call('plugin:telephony|open_sms_conversation', { address });
+}
+
 export async function openNotificationListenerSettings(platform: Capabilities['platform']): Promise<void> {
   if (onAndroid(platform)) await call('plugin:telephony|open_notification_listener_settings');
 }
@@ -271,8 +275,6 @@ export const biometricUnlock = (p: Capabilities['platform'], reason: string, con
 export const vaultKey = (p: Capabilities['platform']) => vaultCommand(p, 'vault_key');
 export const vaultPin = (p: Capabilities['platform'], pin: string, configure = false) =>
   vaultCommand(p, 'vault_pin', { pin, configure });
-export const vaultCrypt = (p: Capabilities['platform'], value: string, decrypt = false) =>
-  vaultCommand(p, 'vault_crypt', { value, decrypt });
 export const vaultLock = (p: Capabilities['platform']) => vaultCommand(p, 'vault_lock');
 /**
  * Erases the device vault key after an explicit native confirmation dialog. On a phone with no screen lock the

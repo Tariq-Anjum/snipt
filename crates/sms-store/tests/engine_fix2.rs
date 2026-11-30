@@ -1,6 +1,9 @@
 //! Engine correction round 2: v13 re-analysis, card repayments and own-money transfers outside spend and
 //! income, due reminders feeding the billing cycle, stable account identity.
 
+#[path = "support/pre_vault_schema.rs"]
+mod pre_vault_schema;
+
 use sms_store::Store;
 use sms_types::payment_methods::AccountKind;
 use sms_types::{InboxTab, PaymentCycleConfig, RawSms, TxnKind};
@@ -99,6 +102,7 @@ fn v13_reanalyzes_rows_parsed_by_older_rules() {
     {
         let mut store = Store::open(&path, TZ).unwrap();
         store.ingest_batch(&messages()).unwrap();
+        pre_vault_schema::remove_v14(store.connection());
         // A v12 database as the previous parser left it: nothing extracted, every thread filed under Promotion.
         store
             .connection()

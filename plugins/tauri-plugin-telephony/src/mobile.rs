@@ -72,6 +72,10 @@ impl<R: Runtime> Telephony<R> {
     }
 
     /// Cancels the posted notifications (and group summary) of these conversations; also blanks the widget previews.
+    pub fn cancel_read_notification(&self, req: ReadNotification) -> crate::Result<Done> {
+        self.call("cancelReadNotification", req)
+    }
+
     pub fn cancel_notifications(&self, ids: ThreadIds) -> crate::Result<Done> {
         self.call("cancelNotifications", ids)
     }

@@ -17,6 +17,7 @@ sha2 = { workspace = true, features = ["zeroize"] }
 zeroize.workspace = true
 base64.workspace = true
 getrandom.workspace = true
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["non-fips"] }
 
 [dev-dependencies]
 sms-testdata.workspace = true

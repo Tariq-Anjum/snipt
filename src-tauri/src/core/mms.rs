@@ -393,7 +393,7 @@ impl Core {
         }
         let (content_type, data) = self
             .store
-            .mms_image(part_id, thumb)?
+            .mms_image_with_vault(part_id, thumb, self.message_vault_key().as_deref())?
             .ok_or_else(|| CmdError::invalid("attachment not available"))?;
         Ok(MmsImage {
             content_type,

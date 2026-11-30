@@ -39,19 +39,6 @@ impl Source {
 // a tombstone; keep it even if Android no longer holds the notification.
 const CLAIM_MS: i64 = 15_000;
 
-const SCHEMA: &str = "
-    CREATE TABLE IF NOT EXISTS native_receipts (
-        id INTEGER PRIMARY KEY,
-        message_id INTEGER NOT NULL,
-        source TEXT,
-        notification_id TEXT UNIQUE,
-        sms_fingerprint TEXT,
-        provider_id INTEGER,
-        received_ms INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS native_receipts_sms ON native_receipts(sms_fingerprint);
-";
-
 fn sql_error(_: rusqlite::Error) -> CmdError {
     CmdError("could not update native receipt history".into())
 }
@@ -195,8 +182,7 @@ pub(crate) fn ingest(
         return Ok(None);
     }
     let matched = if replay {
-        conn.execute_batch(SCHEMA).map_err(sql_error)?;
-        let notification = input
+            let notification = input
             .notification_id
             .as_deref()
             .map(|key| from_notification(conn, key))
