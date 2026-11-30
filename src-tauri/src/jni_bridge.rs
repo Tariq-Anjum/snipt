@@ -142,6 +142,8 @@ struct IngestOut {
     debit: bool,
     reconciled: bool,
     category: sms_types::Category,
+    /// Landed in a vaulted thread: title, body and address are empty and no action may be posted.
+    vaulted: bool,
 }
 
 fn ingest_one(input: &IngestIn) -> CmdResult<IngestOut> {
@@ -187,6 +189,7 @@ fn ingest_out(r: crate::core::IncomingResult) -> IngestOut {
             .is_some_and(|t| t.direction == sms_types::TxnDirection::Debit),
         reconciled: false,
         category: r.thread.classification.category,
+        vaulted: n.vaulted,
     }
 }
 
@@ -257,6 +260,23 @@ pub extern "system" fn Java_app_snipt_telephony_NativeCore_init<'l>(
             })?;
         }
         Ok(true)
+    })
+}
+
+/// `vaultSession(ttlMs)`: the native message vault was unlocked (`ttlMs` > 0, at most five minutes) or
+/// locked (0). This is the only way the Rust core learns the vault state: the webview has no command
+/// for it, so a UI flag cannot open vaulted threads.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_snipt_telephony_NativeCore_vaultSession<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    ttl_ms: jlong,
+) -> jboolean {
+    bool_call(&mut env, |_| {
+        state()?.with_core(|c| {
+            c.set_vault_session(u64::try_from(ttl_ms).unwrap_or(0));
+            Ok(true)
+        })
     })
 }
 
@@ -340,7 +360,7 @@ pub extern "system" fn Java_app_snipt_telephony_NativeCore_queueOutgoing<'l>(
     json_call(&mut env, |env| {
         let input: OutgoingSms = serde_json::from_str(&jstr(env, &json)?)
             .map_err(|_| CmdError::invalid("outgoing json"))?;
-        let q = state()?.with_core(|c| c.queue_outgoing(&input))?;
+        let q = state()?.with_core(|c| c.queue_outgoing_native(&input))?;
         emit("sms-changed", serde_json::json!({}));
         Ok(QueuedOut {
             id: q.message.sms.id,

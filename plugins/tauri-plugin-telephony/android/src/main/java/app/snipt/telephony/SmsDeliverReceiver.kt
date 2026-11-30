@@ -68,7 +68,8 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val o = JSONObject(out)
         Notifier.incoming(ctx, o, slot)
         // Widgets: only messages that would notify (spam and blocked stay out).
-        if (o.optBoolean("notify")) {
+        // A vaulted thread never reaches a widget (its message text would sit in plain preferences).
+        if (o.optBoolean("notify") && !o.optBoolean("vaulted")) {
             try {
                 SniptWidgets.noteIncoming(ctx, o.optString("title", ""), o.optString("body", ""), o.optBoolean("hasOtp"), received)
             } catch (t: Throwable) {

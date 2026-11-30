@@ -143,12 +143,18 @@ export async function removeFromVault(platform: VaultPlatform, entries: VaultCon
 
 /**
  * After the device key was lost or replaced: native erases the key (after its own confirmation dialog) and the
- * saved copy is deleted here. The messages were never deleted, so every vault conversation goes back to the inbox.
+ * saved copy is deleted here. Native asks for the screen lock first. The messages were never deleted, so every
+ * vault conversation goes back to the inbox.
  */
 export async function resetVault(platform: VaultPlatform): Promise<boolean> {
   const result = await vaultReset(platform);
   if (!result.ok) return false;
   localStorage.removeItem(STORAGE_KEY);
-  await setThreadsVaulted(await vaultThreadIds(), false);
+  try {
+    // Native opened the core's vault session for a minute because the screen lock was just confirmed.
+    await setThreadsVaulted(await vaultThreadIds(), false);
+  } finally {
+    await vaultLock(platform).catch(() => {});
+  }
   return true;
 }

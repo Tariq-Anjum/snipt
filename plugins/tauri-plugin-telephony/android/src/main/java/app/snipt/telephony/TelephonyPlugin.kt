@@ -445,7 +445,8 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
                 .setTitle(R.string.snipt_vault_reset)
                 .setMessage(R.string.snipt_vault_reset_warning)
                 .setPositiveButton(R.string.snipt_vault_reset) { _, _ ->
-                    Thread { invoke.resolve(vault.reset()) }.start()
+                    // The screen lock is asked for next (MessageVault.reset), on the UI thread.
+                    activity.runOnUiThread { vault.reset { invoke.resolve(it) } }
                 }
                 .setNegativeButton(android.R.string.cancel) { _, _ -> invoke.resolve(JSObject().put("ok", false)) }
                 .setOnCancelListener { invoke.resolve(JSObject().put("ok", false)) }

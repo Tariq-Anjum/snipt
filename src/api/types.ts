@@ -250,6 +250,8 @@ export interface NotificationPayload {
   message: ParsedSms;
   otpVault: EncryptedOtpPayload | null;
   otpExpiresAtMs: number | null;
+  /** The message is in a vaulted thread: title, body and sender are empty. */
+  vaulted?: boolean;
 }
 
 export interface IncomingResult {

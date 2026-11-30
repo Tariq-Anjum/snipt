@@ -377,6 +377,20 @@ impl Core {
     /// Image bytes of an attachment for the UI (only allow-listed image
     /// types; never a path or URI).
     pub fn mms_image(&self, part_id: i64, thumb: bool) -> CmdResult<MmsImage> {
+        use rusqlite::OptionalExtension;
+        let thread: Option<i64> = self
+            .store
+            .connection()
+            .query_row(
+                "SELECT m.thread_id FROM mms_parts p JOIN messages m ON m.id = p.msg_id WHERE p.part_id = ?1",
+                [part_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| CmdError("could not check the vault".into()))?;
+        if let Some(t) = thread {
+            self.guard_thread(t)?;
+        }
         let (content_type, data) = self
             .store
             .mms_image(part_id, thumb)?

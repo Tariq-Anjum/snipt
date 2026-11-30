@@ -75,8 +75,39 @@ object Notifier {
      */
     fun incoming(ctx: Context, out: JSONObject, simSlot: Int) {
         if (!out.optBoolean("notify") || !canPost(ctx)) return
+        if (out.optBoolean("vaulted")) {
+            // A message in the vault: one generic notice, no sender, text, actions or finance/budget alert.
+            if (NotificationPrefs.enabled(ctx, NotificationPrefs.MESSAGING)) postVaultNotice(ctx)
+            return
+        }
         val posted = NotificationPrefs.enabled(ctx, NotificationPrefs.MESSAGING) && postMessage(ctx, out, simSlot)
         notices(ctx, out, posted)
+    }
+
+    private fun postVaultNotice(ctx: Context) {
+        channels(ctx)
+        val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+        if (!manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel(CHANNEL_MESSAGES)?.importance == NotificationManager.IMPORTANCE_NONE) return
+        val title = ctx.getString(R.string.snipt_vault_message)
+        val publicVersion = NotificationCompat.Builder(ctx, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_snipt_stat)
+            .setContentTitle(title)
+            .build()
+        val b = NotificationCompat.Builder(ctx, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_snipt_stat)
+            .setContentTitle(title)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
+            .setAutoCancel(true)
+        launchIntent(ctx)?.let { b.setContentIntent(it) }
+        try {
+            manager.notify("vault", 0, b.build())
+        } catch (_: SecurityException) {
+            // permission revoked while building
+        }
     }
 
     private fun postMessage(ctx: Context, out: JSONObject, simSlot: Int): Boolean {

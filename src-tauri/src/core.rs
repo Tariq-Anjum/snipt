@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sms_crypto::{EncryptedOtpPayload, OtpVault};
@@ -40,6 +41,11 @@ const KEY_CYCLE: &str = "cycle_config";
 const KEY_BUDGET: &str = "budget_limits";
 const KEY_PERIOD: &str = "budget_period";
 
+/// Longest a native vault session can stay open without being renewed (matches the Kotlin key timeout).
+const VAULT_SESSION_MAX_MS: u64 = 5 * 60_000;
+/// Shown in place of a vaulted sender in lists that may not reveal it.
+const VAULT_LABEL: &str = "Vault";
+
 pub struct Core {
     store: Store,
     vault: OtpVault,
@@ -49,6 +55,10 @@ pub struct Core {
     /// uses an ephemeral per-session key by design and is ready at once.
     vault_ready: bool,
     caps: Capabilities,
+    /// Open while the user has unlocked the message vault. Only native code sets it
+    /// ([`Core::set_vault_session`], from the Keystore/PIN unlock); no command lets the webview open it.
+    /// Message bodies of vaulted threads are refused or redacted while it is closed.
+    vault_session_until: Option<Instant>,
     /// Messages whose deletion is in progress (provider row first, then the
     /// store). A send cannot start on them meanwhile (R5 #3).
     deleting: std::collections::HashSet<i64>,
@@ -210,6 +220,10 @@ pub struct NotificationPayload {
     pub message: ParsedSms,
     pub otp_vault: Option<EncryptedOtpPayload>,
     pub otp_expires_at_ms: Option<i64>,
+    /// The message landed in a vaulted thread. Title, body, sender and every extraction are then
+    /// empty: the platform may post only a generic "New message in Vault" notice.
+    #[serde(default)]
+    pub vaulted: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -226,6 +240,17 @@ pub struct IncomingResult {
 pub struct OutgoingResult {
     pub message: MessageView,
     pub thread: ThreadRow,
+}
+
+/// Drops everything that says what a message is about (vaulted thread notifications carry none of it).
+fn strip_content(p: &mut ParsedSms) {
+    p.sms.body.clear();
+    p.sms.sender.clear();
+    p.sms.contact_name = None;
+    p.sms.rcs_rich_card = None;
+    p.otp = None;
+    p.transaction = None;
+    p.reminder = None;
 }
 
 /// Mask the OTP in a message that leaves the core without an explicit reveal.
@@ -395,6 +420,7 @@ impl Core {
             vault: OtpVault::new_random(),
             vault_ready: caps.platform != "android",
             caps,
+            vault_session_until: None,
             deleting: std::collections::HashSet::new(),
         }
     }
@@ -434,6 +460,55 @@ impl Core {
         self.vault_ready
     }
 
+    /// Native side of the message vault: `ttl_ms` > 0 opens (or renews) the session for at most five
+    /// minutes, 0 closes it. Called only from the JNI bridge after a successful unlock, lock, pause or reset.
+    pub fn set_vault_session(&mut self, ttl_ms: u64) {
+        self.vault_session_until = (ttl_ms > 0)
+            .then(|| Instant::now() + Duration::from_millis(ttl_ms.min(VAULT_SESSION_MAX_MS)));
+    }
+
+    pub fn vault_session_open(&self) -> bool {
+        self.vault_session_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    fn is_vaulted(&self, thread_id: i64) -> CmdResult<bool> {
+        self.store
+            .connection()
+            .prepare_cached("SELECT 1 FROM vault_threads WHERE thread_id = ?1")
+            .and_then(|mut s| s.exists([thread_id]))
+            .map_err(|_| CmdError("could not check the vault".into()))
+    }
+
+    /// Refuses a vaulted thread while the vault is locked (fails closed when the check itself fails).
+    fn guard_thread(&self, thread_id: i64) -> CmdResult<()> {
+        if self.vault_session_open() || !self.is_vaulted(thread_id)? {
+            Ok(())
+        } else {
+            Err(CmdError::vault_locked())
+        }
+    }
+
+    /// The thread an outgoing message will land in, resolved like `Store::queue_outgoing` does.
+    fn outgoing_thread(&self, out: &OutgoingSms) -> CmdResult<Option<i64>> {
+        if let Some(t) = out.thread_id {
+            return Ok(Some(t));
+        }
+        let Some(addr) = &out.address else {
+            return Ok(None);
+        };
+        let addr = sms_types::js::trim(addr).to_lowercase();
+        use rusqlite::OptionalExtension;
+        self.store
+            .connection()
+            .query_row(
+                "SELECT thread_id FROM messages WHERE sender_lc = ?1 ORDER BY ins_seq LIMIT 1",
+                [addr],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| CmdError("could not check the vault".into()))
+    }
+
     fn require_vault(&self) -> CmdResult<()> {
         if self.vault_ready {
             Ok(())
@@ -447,10 +522,14 @@ impl Core {
     /// Plaintext OTP of one stored message, for the native "Copy OTP"
     /// notification action only (never sent over IPC).
     pub fn otp_code(&self, sms_id: i64) -> CmdResult<Option<String>> {
-        Ok(self
-            .store
-            .message(sms_id)?
-            .and_then(|m| m.otp.map(|o| o.code)))
+        let Some(m) = self.store.message(sms_id)? else {
+            return Ok(None);
+        };
+        // A stale notification action must not copy a code out of a locked vault thread.
+        if self.guard_thread(m.sms.thread_id).is_err() {
+            return Ok(None);
+        }
+        Ok(m.otp.map(|o| o.code))
     }
 
     pub fn store(&self) -> &Store {
@@ -582,6 +661,7 @@ impl Core {
         before: Option<MessageCursor>,
         limit: Option<usize>,
     ) -> CmdResult<MessagesPage> {
+        self.guard_thread(thread_id)?;
         let (messages, next) = self
             .store
             .messages_page(thread_id, before, page_limit(limit))?;
@@ -621,6 +701,7 @@ impl Core {
     }
 
     pub fn get_thread(&self, thread_id: i64) -> CmdResult<Option<ThreadRow>> {
+        self.guard_thread(thread_id)?;
         Ok(self.store.thread(thread_id)?)
     }
 
@@ -679,6 +760,10 @@ impl Core {
     pub fn set_threads_vaulted(&mut self, thread_ids: &[i64], vaulted: bool) -> CmdResult<()> {
         if thread_ids.len() > 10_000 {
             return Err(CmdError::invalid("too many threads"));
+        }
+        // Moving a conversation out of the vault shows it again, so it needs the vault open.
+        if !vaulted && !self.vault_session_open() {
+            return Err(CmdError::vault_locked());
         }
         Ok(self.store.set_vaulted(thread_ids, vaulted)?)
     }
@@ -782,16 +867,23 @@ impl Core {
             .store
             .message(msg_id)?
             .ok_or_else(|| CmdError("message missing after ingest".into()))?;
+        let vaulted = self.is_vaulted(thread_id)?;
         let otp_vault = message
             .otp
             .as_ref()
-            .filter(|_| self.vault_ready)
+            .filter(|_| self.vault_ready && !vaulted)
             .map(|o| self.vault.encrypt_otp(&o.code));
         let otp_expires_at_ms = message
             .otp
             .as_ref()
+            .filter(|_| !vaulted)
             .map(|o| sms_types::time::expiry_ms(message.sms.timestamp_ms, o.ttl_seconds));
         redact_parsed(&mut message);
+        let mut title = thread.display_name.clone();
+        if vaulted {
+            title.clear();
+            strip_content(&mut message);
+        }
         let notify = inserted
             && !thread.is_blocked
             && thread.classification.category != sms_types::Category::Spam;
@@ -799,10 +891,11 @@ impl Core {
             inserted,
             notification: NotificationPayload {
                 notify,
-                title: thread.display_name.clone(),
+                title,
                 message,
                 otp_vault,
                 otp_expires_at_ms,
+                vaulted,
             },
             thread,
         })
@@ -810,7 +903,18 @@ impl Core {
 
     /// Store an outgoing SMS as `queued`. Rejected where the platform cannot
     /// send (Linux is a read-only backup viewer).
+    ///
+    /// This is the webview's path: it returns the thread and message, so a send to a conversation that
+    /// is in the locked vault is refused. Native receivers use [`Core::queue_outgoing_native`].
     pub fn queue_outgoing(&mut self, out: &OutgoingSms) -> CmdResult<OutgoingResult> {
+        if let Some(t) = self.outgoing_thread(out)? {
+            self.guard_thread(t)?;
+        }
+        self.queue_outgoing_native(out)
+    }
+
+    /// Same as [`Core::queue_outgoing`] without the vault check; only ids leave the JNI bridge.
+    pub fn queue_outgoing_native(&mut self, out: &OutgoingSms) -> CmdResult<OutgoingResult> {
         if !self.caps.can_send {
             return Err(CmdError("sending is not available on this device".into()));
         }
@@ -1064,9 +1168,23 @@ impl Core {
         let cfg = self.cycle_config()?;
         let now = now_ms();
         let floor = self.reset_floor(&self.budget_period()?, now);
-        Ok(self
+        let mut summary = self
             .store
-            .finance_summary_since(&cfg, now, only_active_cycle, floor)?)
+            .finance_summary_since(&cfg, now, only_active_cycle, floor)?;
+        // Amounts stay; the message text of a vaulted thread does not, and the row cannot open its thread.
+        if !self.vault_session_open() {
+            let vaulted: std::collections::HashSet<i64> =
+                self.store.vault_thread_ids()?.into_iter().collect();
+            for t in summary
+                .transactions
+                .iter_mut()
+                .filter(|t| vaulted.contains(&t.thread_id))
+            {
+                t.body.clear();
+                t.sender = VAULT_LABEL.into();
+            }
+        }
+        Ok(summary)
     }
 
     pub fn budget_stats(&self, only_active_cycle: bool) -> CmdResult<BudgetPlannerSummary> {

@@ -214,6 +214,7 @@ impl Store {
                 "SELECT id, thread_id, ts_ms, otp_json FROM messages
                  WHERE otp_json IS NOT NULL AND txn_json IS NULL AND reminder_json IS NULL
                    AND COALESCE(is_starred, 0) = 0
+                   AND thread_id NOT IN (SELECT thread_id FROM vault_threads)
                  ORDER BY ins_seq",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -236,8 +237,11 @@ impl Store {
     }
 
     /// Weekly useless-SMS scan over the whole stored history (cleanup.ts rules).
+    /// Vaulted threads are left out: they are neither suggested nor cleaned up.
     pub fn weekly_scan(&self, now_ms: i64) -> Result<WeeklyScanReport> {
-        let messages = self.all_messages()?;
+        let vaulted: std::collections::HashSet<i64> = self.vault_thread_ids()?.into_iter().collect();
+        let mut messages = self.all_messages()?;
+        messages.retain(|m| !vaulted.contains(&m.thread_id));
         let blocked = self.blocked_senders()?;
         Ok(run_weekly_useless_scan(
             &messages,

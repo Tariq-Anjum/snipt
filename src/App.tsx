@@ -763,7 +763,13 @@ export default function App() {
     setInboxFilter('All');
     setSearchQuery('');
     setReplyFocus(0);
-    const row = await getThread(threadId).catch(() => null);
+    let row = null;
+    try {
+      row = await getThread(threadId);
+    } catch (e) {
+      // The core refuses a conversation that is in the locked Vault; everything else stays silent as before.
+      if (e instanceof Error && e.message.includes('vault_locked')) setNotice('That conversation is in the Vault. Unlock the Vault to open it.');
+    }
     if (row) setSelectedThread(row);
   }, []);
 
