@@ -180,21 +180,14 @@ pub async fn set_threads_vaulted<R: Runtime>(
         return Ok(finish_vault_move(saved, false, || async { None }).await);
     }
     Ok(finish_vault_move(saved, vaulted && cfg!(target_os = "android"), || {
-        let thread_ids = moved.clone();
-        let app = &app;
-        async move {
-            native(app, move |a| a.telephony().cancel_notifications(ThreadIds { thread_ids }))
-                .await
-                .and_then(Result::ok)
-        }
+        cancel_notifications_for_vault(&app, moved.clone())
     }).await)
 }
 
-async fn finish_vault_move<F>(
-    saved: sms_store::VaultMove,
+async fn clear_vault_previews<F>(
     clear_previews: bool,
     mut attempt: impl FnMut() -> F,
-) -> VaultMoveOutcome
+) -> VaultPreviewCleanup
 where
     F: std::future::Future<Output = Option<VaultPreviewCleanup>>,
 {
@@ -213,12 +206,76 @@ where
             }
         }
     }
+    cleared
+}
+
+async fn cancel_notifications_for_vault<R: Runtime>(
+    app: &AppHandle<R>,
+    thread_ids: Vec<i64>,
+) -> Option<VaultPreviewCleanup> {
+    native(app, move |a| a.telephony().cancel_notifications(ThreadIds { thread_ids }))
+        .await
+        .and_then(Result::ok)
+}
+
+async fn finish_vault_move<F>(
+    saved: sms_store::VaultMove,
+    clear_previews: bool,
+    attempt: impl FnMut() -> F,
+) -> VaultMoveOutcome
+where
+    F: std::future::Future<Output = Option<VaultPreviewCleanup>>,
+{
+    let cleared = clear_vault_previews(clear_previews, attempt).await;
     VaultMoveOutcome {
         message_ids: saved.message_ids,
         database_cleanup_failed: saved.database_cleanup_failed,
         notification_cleanup_failed: !cleared.notifications_cleared,
         widget_cleanup_failed: !cleared.widgets_cleared,
     }
+}
+
+fn backup_restore_tracking_vault(
+    core: &mut crate::core::Core,
+    content: &str,
+    passphrase: &str,
+) -> CmdResult<(RestoreReport, Vec<i64>, bool)> {
+    let before: HashSet<i64> = core.vault_thread_ids()?.into_iter().collect();
+    let report = core.backup_restore(content, passphrase)?;
+    let after = core.vault_thread_ids()?;
+    let vault_changed = after.iter().any(|id| !before.contains(id));
+    Ok((report, after, vault_changed))
+}
+
+async fn finish_backup_restore<F>(
+    restored: (RestoreReport, Vec<i64>, bool),
+    android: bool,
+    mut attempt: impl FnMut(Vec<i64>) -> F,
+) -> RestoreReport
+where
+    F: std::future::Future<Output = Option<VaultPreviewCleanup>>,
+{
+    let (report, vault_threads, vault_changed) = restored;
+    let _ = clear_vault_previews(android && vault_changed && !vault_threads.is_empty(), || {
+        attempt(vault_threads.clone())
+    })
+    .await;
+    report
+}
+
+async fn run_backup_restore<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &State<'_, AppState>,
+    content: String,
+    passphrase: Zeroizing<String>,
+) -> CmdResult<RestoreReport> {
+    let restored = state
+        .run(move |c| backup_restore_tracking_vault(c, &content, &passphrase))
+        .await?;
+    Ok(finish_backup_restore(restored, cfg!(target_os = "android"), |thread_ids| {
+        cancel_notifications_for_vault(app, thread_ids)
+    })
+    .await)
 }
 
 #[tauri::command]
@@ -564,15 +621,14 @@ pub async fn backup_create(
 }
 
 #[tauri::command]
-pub async fn backup_restore(
+pub async fn backup_restore<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, AppState>,
     content: String,
     passphrase: String,
 ) -> CmdResult<RestoreReport> {
     let passphrase = Zeroizing::new(passphrase);
-    state
-        .run(move |c| c.backup_restore(&content, &passphrase))
-        .await
+    run_backup_restore(&app, &state, content, passphrase).await
 }
 
 /// Outcome of the native "save backup" flow.
@@ -639,9 +695,7 @@ pub async fn backup_restore_picked<R: Runtime>(
             report: None,
         });
     };
-    let report = state
-        .run(move |c| c.backup_restore(&content, &passphrase))
-        .await?;
+    let report = run_backup_restore(&app, &state, content, passphrase).await?;
     Ok(BackupRestored {
         cancelled: false,
         name,
@@ -793,7 +847,12 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
 
 #[cfg(test)]
 mod tests {
-    use super::{VaultPreviewCleanup, finish_vault_move};
+    use super::{
+        VaultPreviewCleanup, backup_restore_tracking_vault, finish_backup_restore,
+        finish_vault_move,
+    };
+    use sms_store::{IncomingSms, Store};
+    use zeroize::Zeroizing;
 
     #[test]
     fn committed_move_attempts_preview_cleanup_even_if_database_cleanup_failed() {
@@ -810,5 +869,102 @@ mod tests {
         assert!(outcome.database_cleanup_failed);
         assert!(outcome.notification_cleanup_failed);
         assert!(!outcome.widget_cleanup_failed);
+    }
+
+    #[test]
+    fn backup_restore_with_vaulted_thread_invokes_shared_widget_cleanup() {
+        let mut source = crate::core::Core::new(Store::open_in_memory(0).unwrap());
+        source
+            .set_vault_session(60_000, Some(Zeroizing::new([7; 32])))
+            .unwrap();
+        let vaulted_tid = source
+            .ingest_with_receipt(
+                &IncomingSms {
+                    sender: "HDFCBK".into(),
+                    body: "Secret bank alert".into(),
+                    timestamp_ms: Some(1_795_336_200_000),
+                    sim_slot: 0,
+                    is_known_contact: false,
+                    contact_name: None,
+                    protocol: None,
+                },
+                Some(1),
+                |_, _, _| Ok(()),
+            )
+            .unwrap()
+            .thread
+            .thread_id;
+        source.set_threads_vaulted(&[vaulted_tid], true).unwrap();
+        let vaulted_backup = source.backup_create("correct horse").unwrap();
+
+        let mut plain_source = crate::core::Core::new(Store::open_in_memory(0).unwrap());
+        plain_source
+            .ingest_with_receipt(
+                &IncomingSms {
+                    sender: "+919876543210".into(),
+                    body: "Hello there".into(),
+                    timestamp_ms: Some(1_795_336_250_000),
+                    sim_slot: 0,
+                    is_known_contact: false,
+                    contact_name: None,
+                    protocol: None,
+                },
+                Some(2),
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+        let plain_backup = plain_source.backup_create("correct horse").unwrap();
+
+        // Restoring a non-vault backup must not trigger vault widget cleanup.
+        let mut target = crate::core::Core::new(Store::open_in_memory(0).unwrap());
+        let plain_res =
+            backup_restore_tracking_vault(&mut target, &plain_backup.content, "correct horse")
+                .unwrap();
+        assert!(!plain_res.2);
+        let mut called = Vec::new();
+        tauri::async_runtime::block_on(finish_backup_restore(plain_res, true, |ids| {
+            called.push(ids);
+            std::future::ready(Some(VaultPreviewCleanup {
+                notifications_cleared: true,
+                widgets_cleared: true,
+            }))
+        }));
+        assert!(called.is_empty());
+
+        // Restoring a backup with a vaulted thread invokes the shared cleanup with the updated vault set.
+        let vaulted_res =
+            backup_restore_tracking_vault(&mut target, &vaulted_backup.content, "correct horse")
+                .unwrap();
+        assert!(vaulted_res.2);
+        assert_eq!(vaulted_res.1.len(), 1);
+        let expected_ids = vaulted_res.1.clone();
+        let mut replies = [
+            None,
+            Some(VaultPreviewCleanup {
+                notifications_cleared: true,
+                widgets_cleared: true,
+            }),
+        ]
+        .into_iter();
+        tauri::async_runtime::block_on(finish_backup_restore(vaulted_res, true, |ids| {
+            called.push(ids);
+            std::future::ready(replies.next().expect("at most two attempts"))
+        }));
+        assert_eq!(called, vec![expected_ids.clone(), expected_ids]);
+
+        // Re-restoring the same backup leaves vault membership unchanged and does not re-trigger.
+        let repeat_res =
+            backup_restore_tracking_vault(&mut target, &vaulted_backup.content, "correct horse")
+                .unwrap();
+        assert!(!repeat_res.2);
+        called.clear();
+        tauri::async_runtime::block_on(finish_backup_restore(repeat_res, true, |ids| {
+            called.push(ids);
+            std::future::ready(Some(VaultPreviewCleanup {
+                notifications_cleared: true,
+                widgets_cleared: true,
+            }))
+        }));
+        assert!(called.is_empty());
     }
 }

@@ -200,3 +200,63 @@ test('Budget widget opens the budget screen', () => {
   assert.match(widgets, /openApp\(ctx, "budget", widgetId \* 100 \+ 4\)/);
   assert.match(plugin, /tab != "budget"/);
 });
+
+test('Android 10-11 compact mode hides/clears row 2 every render and clearPreviews clears all rows in every layout variant', () => {
+  const widgets = kt('SniptWidgets');
+  assert.match(
+    widgets,
+    /private fun clearRow\([\s\S]*rv\.setViewVisibility\(rowId, View\.GONE\)[\s\S]*rv\.setTextViewText\(avatarId, ""\)[\s\S]*rv\.setTextViewText\(titleId, ""\)[\s\S]*rv\.setTextViewText\(bodyId, ""\)[\s\S]*rv\.setTextViewText\(timeId, ""\)[\s\S]*rv\.setViewVisibility\(dotId, View\.GONE\)[\s\S]*rv\.setViewVisibility\(copyId, View\.GONE\)/
+  );
+  // Small layout clears snipt_w_s_row via clearRow when empty.
+  assert.match(widgets, /if \(o == null\) \{\s*clearRow\(\s*rv,\s*R\.id\.snipt_w_s_row,/);
+  // List layouts track layoutRows (2 for medium/compact, 4 for large) separately from maxRows (1 in compact).
+  assert.match(widgets, /val layoutRows = if \(layoutId == R\.layout\.snipt_widget_sms_l\) 4 else 2/);
+  assert.match(
+    widgets,
+    /private fun clearPage\(rv: RemoteViews, page: Int, layoutRows: Int\)[\s\S]*for \(i in 0 until layoutRows\) \{\s*clearRow\(/
+  );
+  assert.match(
+    widgets,
+    /private fun populatePage\([\s\S]*for \(i in 0 until layoutRows\) \{\s*val o = if \(i < maxRows\) items\.optJSONObject\(i\) else null\s*if \(o == null\) \{\s*clearRow\(/
+  );
+  // Pre-API 31 compact branch still uses R.layout.snipt_widget_sms with maxRows=1 (so layoutRows=2 clears row 2).
+  assert.match(widgets, /minH in 152 until 200 -> buildSmsListRv\(\s*ctx,\s*R\.layout\.snipt_widget_sms,\s*1,/);
+  // clearPreviews refreshes widgets even when snap was null.
+  assert.match(widgets, /if \(snap == null\) \{[\s\S]*refreshAll\(ctx, null\)[\s\S]*return written/);
+});
+
+test('OTP expiry redraws ALL widget ids on expiry/after deadline before cancelling alarm, and keeps alarm before deadline', () => {
+  const widgets = kt('SniptWidgets');
+  assert.match(widgets, /internal fun hasExpiredOtpTab\(snap: JSONObject\?, now: Long\): Boolean/);
+  assert.match(
+    widgets,
+    /internal fun resolveSmsRenderIds\(\s*requestedIds: IntArray,\s*allIds: IntArray,\s*snap: JSONObject\?,\s*now: Long,\s*\): IntArray[\s\S]*if \(hasExpiredOtpTab\(snap, now\)\) allIds else requestedIds/
+  );
+  // renderSms fetches all placed SMS widget IDs, redraws all of them before syncing/cancelling the alarm, and only flips requested IDs.
+  assert.match(
+    widgets,
+    /val allIds = mgr\.getAppWidgetIds\(ComponentName\(ctx, SmsWidgetProvider::class\.java\)\)\s*val renderIds = resolveSmsRenderIds\(ids, allIds, safeSnap, now\)[\s\S]*for \(widgetId in renderIds\) \{[\s\S]*val flipWidget = flip && widgetId in ids[\s\S]*\}\s*syncOtpExpiryAlarm\(ctx, safeSnap, now, hasSmsWidgets = hasSmsWidgets\)/
+  );
+  // Before deadline: am.set keeps/reschedules without cancelling; after deadline or no widgets: am.cancel runs.
+  assert.match(
+    widgets,
+    /private fun syncOtpExpiryAlarm\([\s\S]*val deadline = if \(hasSmsWidgets\) otpExpiryDeadlineMs\(snap, now\) else 0L\s*if \(deadline > 0L\) \{\s*am\.set\(AlarmManager\.RTC, deadline, pi\)\s*\} else \{\s*am\.cancel\(pi\)\s*\}/
+  );
+  // ACTION_OTP_EXPIRED collects all widget IDs and passes them to renderSms.
+  assert.match(
+    widgets,
+    /if \(intent\.action == SniptWidgets\.ACTION_OTP_EXPIRED\) \{\s*val mgr = AppWidgetManager\.getInstance\(context\)\s*val ids = mgr\.getAppWidgetIds\(ComponentName\(context, SmsWidgetProvider::class\.java\)\)\s*if \(ids\.isNotEmpty\(\)\) SniptWidgets\.renderSms\(context, mgr, ids\)/
+  );
+});
+
+test('background incoming SMS updates per-tab unread count and items using core inboxTab classification', () => {
+  const widgets = kt('SniptWidgets');
+  const receiver = kt('SmsDeliverReceiver');
+  const jni = readFileSync(new URL('../../../../src-tauri/src/jni_bridge.rs', import.meta.url), 'utf8');
+  assert.match(jni, /inbox_tab:\s*sms_types::InboxTab/);
+  assert.match(receiver, /o\.optString\("inboxTab",\s*""\)/);
+  assert.match(
+    widgets,
+    /fun noteIncoming\([\s\S]*inboxTab: String = ""[\s\S]*if \(hasOtp\) snap\.put\("newestOtpMs", ts\)[\s\S]*val targetTab = when \{[\s\S]*hasOtp -> "OTP"[\s\S]*inboxTab in ALLOWED_TABS && inboxTab != "All" -> inboxTab[\s\S]*tabObj\.put\("unread", tabObj\.optInt\("unread", 0\) \+ 1\)/
+  );
+});

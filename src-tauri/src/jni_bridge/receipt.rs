@@ -360,4 +360,23 @@ mod tests {
         provider.sms_fingerprint = sms.sms_fingerprint;
         assert!(stored(&mut core, &provider).inserted);
     }
+
+    #[test]
+    fn incoming_receipt_carries_thread_inbox_tab_for_widgets() {
+        let mut core = core();
+        let mut bank = receipt(None, 200_000);
+        bank.provider_id = Some(701);
+        bank.message.sender = "VM-HDFCBK-S".into();
+        bank.message.body = "INR 500.00 debited from A/c XX1234 via UPI".into();
+        let bank_res = stored(&mut core, &bank);
+        assert_eq!(bank_res.thread.inbox_tab, sms_types::InboxTab::Banking);
+
+        let mut otp = receipt(None, 200_100);
+        otp.provider_id = Some(702);
+        otp.message.sender = "VM-OTPSND-S".into();
+        otp.message.body = "Your OTP for HDFC transaction is 482910".into();
+        let otp_res = stored(&mut core, &otp);
+        assert!(otp_res.notification.message.otp.is_some());
+        assert_eq!(otp_res.thread.inbox_tab, sms_types::InboxTab::Otp);
+    }
 }

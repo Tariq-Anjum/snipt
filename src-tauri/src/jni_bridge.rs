@@ -142,6 +142,7 @@ struct IngestOut {
     debit: bool,
     reconciled: bool,
     category: sms_types::Category,
+    inbox_tab: sms_types::InboxTab,
     /// Landed in a vaulted thread: title, body and address are empty and no action may be posted.
     vaulted: bool,
 }
@@ -189,6 +190,13 @@ fn ingest_out(r: crate::core::IncomingResult) -> IngestOut {
             .is_some_and(|t| t.direction == sms_types::TxnDirection::Debit),
         reconciled: false,
         category: r.thread.classification.category,
+        inbox_tab: if n.vaulted {
+            sms_types::InboxTab::Vault
+        } else if n.message.otp.is_some() {
+            sms_types::InboxTab::Otp
+        } else {
+            r.thread.inbox_tab
+        },
         vaulted: n.vaulted,
     }
 }

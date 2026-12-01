@@ -82,7 +82,8 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     received,
                     o.optLong("threadId", 0L),
                     o.optLong("msgId", 0L),
-                    address
+                    address,
+                    o.optString("inboxTab", "")
                 )
             } catch (t: Throwable) {
                 Log.w(TAG, "widget update failed: ${t.javaClass.simpleName}")

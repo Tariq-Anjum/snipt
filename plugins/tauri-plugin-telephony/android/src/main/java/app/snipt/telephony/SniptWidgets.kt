@@ -183,7 +183,7 @@ object SniptWidgets {
             val snap = load(ctx)
             if (snap == null) {
                 val written = prefs.edit().putLong(KEY_EPOCH, nextEpoch).commit()
-                cancelOtpExpiryAlarm(ctx)
+                refreshAll(ctx, null)
                 return written
             }
             snap.remove("latest")
@@ -192,6 +192,19 @@ object SniptWidgets {
             refreshAll(ctx, snap)
             return written
         }
+    }
+
+    private fun prependItem(parent: JSONObject, key: String, item: JSONObject) {
+        val old = parent.optJSONArray(key) ?: JSONArray()
+        val tid = item.optLong("threadId", 0L)
+        val next = JSONArray().put(item)
+        for (i in 0 until old.length()) {
+            if (next.length() >= MAX_LATEST) break
+            val prev = old.optJSONObject(i) ?: continue
+            if (tid > 0L && prev.optLong("threadId", 0L) == tid) continue
+            next.put(prev)
+        }
+        parent.put(key, next)
     }
 
     /** Called by the SMS receiver after a successful ingest (no UI running). */
@@ -204,12 +217,13 @@ object SniptWidgets {
         threadId: Long = 0L,
         msgId: Long = 0L,
         address: String = "",
+        inboxTab: String = "",
     ) {
         synchronized(this) {
             val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val vaulted = vaultedSet(prefs)
             if (threadId > 0L && threadId in vaulted) return
-            val base = load(ctx) ?: JSONObject().put("v", 1).put("previews", true).put("unread", 0)
+            val base = load(ctx) ?: JSONObject().put("v", 2).put("previews", true).put("unread", 0)
             val snap = filterSnapshot(base, vaulted)
             snap.put("unread", snap.optInt("unread") + 1)
             val shown = if (hasOtp) ctx.getString(R.string.snipt_widget_code) else body
@@ -222,10 +236,21 @@ object SniptWidgets {
             if (threadId > 0L) item.put("threadId", threadId)
             if (msgId > 0L) item.put("msgId", msgId)
             if (address.isNotEmpty()) item.put("address", address)
-            val old = snap.optJSONArray("latest") ?: JSONArray()
-            val next = JSONArray().put(item)
-            for (i in 0 until minOf(old.length(), MAX_LATEST - 1)) next.put(old.get(i))
-            snap.put("latest", next).put("updatedAt", ts)
+            prependItem(snap, "latest", item)
+            if (hasOtp) snap.put("newestOtpMs", ts)
+            val targetTab = when {
+                hasOtp -> "OTP"
+                inboxTab in ALLOWED_TABS && inboxTab != "All" -> inboxTab
+                else -> ""
+            }
+            if (targetTab.isNotEmpty()) {
+                val tabsObj = snap.optJSONObject("tabs") ?: JSONObject().also { snap.put("tabs", it) }
+                val tabObj = tabsObj.optJSONObject(targetTab)
+                    ?: JSONObject().put("unread", 0).put("items", JSONArray()).also { tabsObj.put(targetTab, it) }
+                tabObj.put("unread", tabObj.optInt("unread", 0) + 1)
+                prependItem(tabObj, "items", item)
+            }
+            snap.put("updatedAt", ts)
             prefs.edit().putString(KEY, snap.toString()).apply()
             refreshAll(ctx, snap, flipSms = true)
         }
@@ -311,6 +336,25 @@ object SniptWidgets {
         return if (now < deadline) deadline else 0L
     }
 
+    internal fun hasExpiredOtpTab(snap: JSONObject?, now: Long): Boolean {
+        if (snap == null) return false
+        val newestOtpMs = snap.optLong("newestOtpMs", 0L)
+        if (newestOtpMs <= 0L) return false
+        val otpItems = snap.optJSONObject("tabs")?.optJSONObject("OTP")?.optJSONArray("items") ?: return false
+        if (otpItems.length() == 0) return false
+        return now >= newestOtpMs + OTP_WINDOW_MS
+    }
+
+    internal fun resolveSmsRenderIds(
+        requestedIds: IntArray,
+        allIds: IntArray,
+        snap: JSONObject?,
+        now: Long,
+    ): IntArray {
+        if (allIds.isEmpty()) return requestedIds
+        return if (hasExpiredOtpTab(snap, now)) allIds else requestedIds
+    }
+
     private fun otpExpiryPendingIntent(ctx: Context): PendingIntent {
         val i = Intent(ctx, SmsWidgetProvider::class.java).apply {
             action = ACTION_OTP_EXPIRED
@@ -331,11 +375,11 @@ object SniptWidgets {
     private fun syncOtpExpiryAlarm(ctx: Context, snap: JSONObject?, now: Long, hasSmsWidgets: Boolean) {
         val am = ctx.getSystemService(AlarmManager::class.java) ?: return
         val pi = otpExpiryPendingIntent(ctx)
-        am.cancel(pi)
-        if (!hasSmsWidgets) return
-        val deadline = otpExpiryDeadlineMs(snap, now)
+        val deadline = if (hasSmsWidgets) otpExpiryDeadlineMs(snap, now) else 0L
         if (deadline > 0L) {
             am.set(AlarmManager.RTC, deadline, pi)
+        } else {
+            am.cancel(pi)
         }
     }
 
@@ -485,15 +529,20 @@ object SniptWidgets {
             val contactsGranted = safeSnap?.optBoolean("contactsGranted", true) ?: true
             val accent = parseAccent(safeSnap)
 
-            for (widgetId in ids) {
+            val allIds = mgr.getAppWidgetIds(ComponentName(ctx, SmsWidgetProvider::class.java))
+            val renderIds = resolveSmsRenderIds(ids, allIds, safeSnap, now)
+            val hasSmsWidgets = allIds.isNotEmpty() || renderIds.isNotEmpty()
+
+            for (widgetId in renderIds) {
+                val flipWidget = flip && widgetId in ids
                 val savedTab = prefs.getString("tab_$widgetId", "All") ?: "All"
                 val activeTab = tabs.firstOrNull { it.key == savedTab } ?: tabs.firstOrNull()
                 val effectiveKey = activeTab?.key ?: "All"
                 if (effectiveKey != savedTab) prefs.edit().putString("tab_$widgetId", effectiveKey).apply()
 
                 val curPage = prefs.getInt("page_$widgetId", 0).coerceIn(0, 1)
-                val targetPage = if (flip) 1 - curPage else curPage
-                if (flip) prefs.edit().putInt("page_$widgetId", targetPage).apply()
+                val targetPage = if (flipWidget) 1 - curPage else curPage
+                if (flipWidget) prefs.edit().putInt("page_$widgetId", targetPage).apply()
 
                 val items = activeTab?.items ?: JSONArray()
                 val emptyText = if (safeSnap == null || tabs.isEmpty()) {
@@ -507,12 +556,12 @@ object SniptWidgets {
                 )
                 val mRv = buildSmsListRv(
                     ctx, R.layout.snipt_widget_sms, 2, widgetId, safeSnap, tabs, effectiveKey,
-                    items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flip, now
+                    items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flipWidget, now
                 )
                 if (Build.VERSION.SDK_INT >= 31) {
                     val lRv = buildSmsListRv(
                         ctx, R.layout.snipt_widget_sms_l, 4, widgetId, safeSnap, tabs, effectiveKey,
-                        items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flip, now
+                        items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flipWidget, now
                     )
                     mgr.updateAppWidget(
                         widgetId,
@@ -531,14 +580,14 @@ object SniptWidgets {
                         minH in 1 until 152 -> sRv
                         minH in 152 until 200 -> buildSmsListRv(
                             ctx, R.layout.snipt_widget_sms, 1, widgetId, safeSnap, tabs, effectiveKey,
-                            items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flip, now
+                            items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flipWidget, now
                         )
                         else -> mRv
                     }
                     mgr.updateAppWidget(widgetId, chosen)
                 }
             }
-            syncOtpExpiryAlarm(ctx, safeSnap, now, hasSmsWidgets = ids.isNotEmpty())
+            syncOtpExpiryAlarm(ctx, safeSnap, now, hasSmsWidgets = hasSmsWidgets)
         }
     }
 
@@ -596,7 +645,10 @@ object SniptWidgets {
         applyHeader(ctx, rv, widgetId, unreadTotal, contactsGranted, accent, withCompose = false)
         val o = items.optJSONObject(0)
         if (o == null) {
-            rv.setViewVisibility(R.id.snipt_w_s_row, View.GONE)
+            clearRow(
+                rv, R.id.snipt_w_s_row, R.id.snipt_w_s_avatar, R.id.snipt_w_s_title,
+                R.id.snipt_w_s_dot, R.id.snipt_w_s_time, R.id.snipt_w_s_body, R.id.snipt_w_s_copy
+            )
             rv.setViewVisibility(R.id.snipt_w_empty, View.VISIBLE)
             rv.setTextViewText(R.id.snipt_w_empty, emptyText)
             openApp(ctx, "inbox", widgetId * 100 + 1)?.let { rv.setOnClickPendingIntent(R.id.snipt_w_empty, it) }
@@ -675,20 +727,50 @@ object SniptWidgets {
             }
         }
 
-        populatePage(ctx, rv, widgetId, targetPage, maxRows, items, emptyText, previews, accent, now)
+        val layoutRows = if (layoutId == R.layout.snipt_widget_sms_l) 4 else 2
+        populatePage(ctx, rv, widgetId, targetPage, layoutRows, maxRows, items, emptyText, previews, accent, now)
         if (!flip) {
-            // Keep the hidden page clear of stale data when updating in place (e.g. Vault move).
-            clearPage(rv, 1 - targetPage, maxRows)
+            // Keep the hidden page clear of stale data when updating in place (e.g. Vault move or resize).
+            clearPage(rv, 1 - targetPage, layoutRows)
         }
         rv.setDisplayedChild(R.id.snipt_w_flipper, targetPage)
         return rv
     }
 
-    private fun clearPage(rv: RemoteViews, page: Int, maxRows: Int) {
+    private fun clearRow(
+        rv: RemoteViews,
+        rowId: Int,
+        avatarId: Int,
+        titleId: Int,
+        dotId: Int,
+        timeId: Int,
+        bodyId: Int,
+        copyId: Int,
+    ) {
+        rv.setViewVisibility(rowId, View.GONE)
+        rv.setTextViewText(avatarId, "")
+        rv.setTextViewText(titleId, "")
+        rv.setTextViewText(bodyId, "")
+        rv.setTextViewText(timeId, "")
+        rv.setViewVisibility(dotId, View.GONE)
+        rv.setViewVisibility(copyId, View.GONE)
+        rv.setContentDescription(rowId, "")
+    }
+
+    private fun clearPage(rv: RemoteViews, page: Int, layoutRows: Int) {
         val rows = if (page == 0) ROW_A else ROW_B
+        val avatars = if (page == 0) AVATAR_A else AVATAR_B
+        val titles = if (page == 0) TITLE_A else TITLE_B
+        val dots = if (page == 0) DOT_A else DOT_B
+        val times = if (page == 0) TIME_A else TIME_B
+        val bodies = if (page == 0) BODY_A else BODY_B
+        val copies = if (page == 0) COPY_A else COPY_B
         val emptyId = if (page == 0) R.id.snipt_w_a_empty else R.id.snipt_w_b_empty
         rv.setViewVisibility(emptyId, View.GONE)
-        for (i in 0 until maxRows) rv.setViewVisibility(rows[i], View.GONE)
+        rv.setTextViewText(emptyId, "")
+        for (i in 0 until layoutRows) {
+            clearRow(rv, rows[i], avatars[i], titles[i], dots[i], times[i], bodies[i], copies[i])
+        }
     }
 
     private fun populatePage(
@@ -696,6 +778,7 @@ object SniptWidgets {
         rv: RemoteViews,
         widgetId: Int,
         page: Int,
+        layoutRows: Int,
         maxRows: Int,
         items: JSONArray,
         emptyText: String,
@@ -716,14 +799,16 @@ object SniptWidgets {
             rv.setViewVisibility(emptyId, View.VISIBLE)
             rv.setTextViewText(emptyId, emptyText)
             openApp(ctx, "inbox", widgetId * 100 + 1)?.let { rv.setOnClickPendingIntent(emptyId, it) }
-            for (i in 0 until maxRows) rv.setViewVisibility(rows[i], View.GONE)
+            for (i in 0 until layoutRows) {
+                clearRow(rv, rows[i], avatars[i], titles[i], dots[i], times[i], bodies[i], copies[i])
+            }
             return
         }
         rv.setViewVisibility(emptyId, View.GONE)
-        for (i in 0 until maxRows) {
-            val o = items.optJSONObject(i)
+        for (i in 0 until layoutRows) {
+            val o = if (i < maxRows) items.optJSONObject(i) else null
             if (o == null) {
-                rv.setViewVisibility(rows[i], View.GONE)
+                clearRow(rv, rows[i], avatars[i], titles[i], dots[i], times[i], bodies[i], copies[i])
                 continue
             }
             rv.setViewVisibility(rows[i], View.VISIBLE)
