@@ -23,13 +23,17 @@ Snipt uses your messages only to provide its features **on your device**: sortin
 ## Where your data is stored
 
 - Messages and the information Snipt derives from them (categories, transactions, budget, settings) are stored in an **app-private database on your phone**. Other apps cannot read it.
-- One-time codes are additionally encrypted (AES-256-GCM) with a key protected by the Android Keystore.
+- The conversation Vault encrypts saved message bodies, MMS content and thumbnails, extracted codes, and message text copied into finance or portfolio records. Snipt removes their search index entries. Contact and delivery details stay in the database, along with the amounts, date buckets, and movement types needed for finance totals.
+- Unlocking the Vault gives Snipt temporary access to its key, which is protected by Android Keystore. Unlock once after upgrading to encrypt conversations saved in an older version.
+- Google Messages and the Android SMS store can keep their own copies. Use **Open in default SMS app** in the Vault to open the conversation and delete its copies there.
 - Android's automatic cloud backup of app data is **disabled** for Snipt.
 - Home-screen widgets show only what you allow in Settings and never show one-time codes.
 
 ## Backups
 
 Snipt can create an **encrypted backup file** (`.mysms.enc`, protected by a passphrase you choose) **only when you ask it to**. You pick where it goes using Android's file picker (for example a folder on your phone, Google Drive, OneDrive or Dropbox). The file is encrypted before it leaves Snipt; the developer never receives it or the passphrase. Your use of a cloud storage provider is governed by that provider's privacy policy.
+
+Backups made after this update keep Vault messages encrypted even when you export them with the Vault open. Reading them after a restore requires the original Snipt installation and its Vault key. Resetting the Vault destroys that key, so backup copies protected by it also become unreadable.
 
 ## What we do not do
 

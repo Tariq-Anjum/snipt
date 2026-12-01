@@ -131,7 +131,6 @@ pub(crate) fn record(
         thread_id: sms.thread_id,
         drop_box: key.is_none(),
         ciphertext: String::new(),
-        legacy_trade_ciphertext: None,
     };
     seal_record(&mut record, &aad(sms.id, sms.thread_id, part), key, content)?;
     Ok(serde_json::to_string(&record)?)
@@ -242,32 +241,12 @@ fn trade_aad(record: &VaultRecord) -> Vec<u8> {
     bytes
 }
 
-fn legacy_trade_aad(record: &VaultRecord) -> Vec<u8> {
-    let mut bytes = trade_aad(record);
-    bytes.extend(b"/legacy");
-    bytes
-}
-
 pub(crate) fn import_sealed_trades(conn: &Connection, id: i64, trades: &[StockTrade]) -> Result<()> {
     if conn.prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND vault_trades IS NOT NULL")?.exists([id])? {
         return Ok(());
     }
     let anchor = message_record(conn, id)?.ok_or(StoreError::Invalid("missing encrypted vault message"))?;
     save_sealed_trades(conn, id, serde_json::from_str(&anchor)?, trades, None)
-}
-
-pub(crate) fn import_sealed_legacy_trades(conn: &Connection, id: i64, trades: &[StockTrade]) -> Result<()> {
-    let Some(mut record) = trades_record(conn, id)? else {
-        return import_sealed_trades(conn, id, trades);
-    };
-    if record.legacy_trade_ciphertext.is_none() {
-        let data = Zeroizing::new(serde_json::to_vec(trades)?);
-        let sealed = crypto::drop_seal(&record.public, &legacy_trade_aad(&record), &data)?;
-        record.legacy_trade_ciphertext = Some(B64.encode(sealed));
-        conn.execute("UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
-            params![id, serde_json::to_string(&record)?])?;
-    }
-    Ok(())
 }
 
 fn save_sealed_trades(
@@ -278,7 +257,6 @@ fn save_sealed_trades(
     key: Option<&Key>,
 ) -> Result<()> {
     let aad = trade_aad(&record);
-    record.legacy_trade_ciphertext = None;
     seal_record(&mut record, &aad, key, &trades)?;
     conn.execute("UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
         params![id, serde_json::to_string(&record)?])?;
@@ -321,11 +299,8 @@ fn trades_record(conn: &Connection, id: i64) -> Result<Option<VaultRecord>> {
 
 fn open_trades(conn: &Connection, id: i64, record: &VaultRecord, key: &Key) -> Result<Vec<StockTrade>> {
     let mut trades: Vec<StockTrade> = open_record(conn, record, &trade_aad(record), key)?;
-    if let Some(ciphertext) = &record.legacy_trade_ciphertext {
-        let private = read_drop_key(conn, &record.public)?.open(key)?;
-        let plain = crypto::drop_open(&private, &record.public, &legacy_trade_aad(record), &decode(ciphertext)?)?;
-        merge_repaired_trades(&mut trades, serde_json::from_slice(&plain)?);
-    }
+    // Older releases could also seal legacy imports in the main trade record.
+    trades.retain(|trade| crate::portfolio::has_sms_trade_id(&trade.id));
     let legacy_content: Option<Content> = if trades.iter().any(|trade| trade.source_body.is_none()) {
         message_record(conn, id)?.map(|message| decrypt(conn, &message, None, key)).transpose()?
     } else {
@@ -339,48 +314,6 @@ fn open_trades(conn: &Connection, id: i64, record: &VaultRecord, key: &Key) -> R
         remap_trade(trade, id);
     }
     Ok(trades)
-}
-
-fn merge_repaired_trades(trades: &mut Vec<StockTrade>, extra: Vec<StockTrade>) {
-    for trade in extra {
-        if !trades.iter().any(|existing| existing.id == trade.id) {
-            trades.push(trade);
-        }
-    }
-}
-
-pub(crate) fn repair_message_body(conn: &Connection, id: i64, key: &Key) -> Result<Option<String>> {
-    let Some(encrypted) = message_record(conn, id)? else { return Ok(None) };
-    match decrypt::<Content>(conn, &encrypted, None, key) {
-        Ok(content) => Ok(Some(content.body)),
-        Err(StoreError::VaultCipher(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-fn repair_imported_trades(tx: &Connection, key: &Key) -> Result<()> {
-    use crate::legacy_trades::{REPAIR_KEY, repair_links};
-    if !tx.prepare_cached("SELECT 1 FROM meta WHERE key = ?1")?.exists([REPAIR_KEY])? {
-        return Ok(());
-    }
-    let incomplete = repair_links(tx, Some(key))?;
-    let ids: Vec<i64> = tx.prepare_cached(
-        "SELECT DISTINCT m.id FROM messages m JOIN stock_trades t ON t.source_sms_id = m.id
-         WHERE m.vault_record IS NOT NULL",
-    )?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-    for id in ids {
-        let anchor = message_record(tx, id)?.ok_or(StoreError::Invalid("missing encrypted vault message"))?;
-        let stored = trades_record(tx, id)?;
-        let mut trades = stored.as_ref().map(|record| open_trades(tx, id, record, key)).transpose()?.unwrap_or_default();
-        merge_repaired_trades(&mut trades, trades_for_sms(tx, id)?);
-        save_sealed_trades(tx, id, serde_json::from_str(&anchor)?, &trades, Some(key))?;
-        tx.execute("DELETE FROM stock_trades WHERE source_sms_id = ?1", [id])?;
-        mark_scrub_pending(tx)?;
-    }
-    if !incomplete {
-        tx.execute("DELETE FROM meta WHERE key = ?1", [REPAIR_KEY])?;
-    }
-    Ok(())
 }
 
 pub(crate) fn hide_trade(conn: &Connection, trade_id: &str, hidden: bool, key: &Key) -> Result<()> {
@@ -555,9 +488,9 @@ fn thread_message_ids(conn: &Connection, thread: i64) -> Result<Vec<i64>> {
 impl Store {
     pub fn vault_migration_pending(&self) -> Result<bool> {
         Ok(self.conn.prepare_cached(
-            "SELECT 1 FROM meta WHERE key IN ('vault_scrub', ?1)
+            "SELECT 1 FROM meta WHERE key = 'vault_scrub'
              UNION ALL SELECT 1 FROM messages m JOIN vault_threads v USING(thread_id) WHERE m.vault_record IS NULL LIMIT 1",
-        )?.exists([crate::legacy_trades::REPAIR_KEY])?)
+        )?.exists([])?)
     }
 
     pub fn unlock_vault(&mut self, key: &Key) -> Result<()> {
@@ -592,7 +525,6 @@ impl Store {
                 params![public.as_slice(), wrapped],
             )?;
         }
-        repair_imported_trades(&tx, key)?;
         let ids: Vec<i64> = tx.prepare_cached(
             "SELECT m.id FROM messages m JOIN vault_threads v USING(thread_id) WHERE m.vault_record IS NULL",
         )?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
@@ -940,8 +872,7 @@ pub(crate) fn validate_archive(
             || !m.body.is_empty()
             || m.rcs_rich_card.is_some()
             || !valid(anchor)
-            || sealed.trades.as_ref().is_some_and(|r| !valid(r) || r.public != anchor.public
-                || r.legacy_trade_ciphertext.as_ref().is_some_and(|ciphertext| ciphertext.len() < 80))
+            || sealed.trades.as_ref().is_some_and(|r| !valid(r) || r.public != anchor.public)
             || sealed
                 .finance
                 .as_ref()

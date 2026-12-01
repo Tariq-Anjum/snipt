@@ -186,8 +186,10 @@ fn legacy_import_merges_skips_invalid_and_is_idempotent() {
         .unwrap();
     let legacy = json!({
         "stockTrades": [
-            {"id": "st-100", "symbol": "TCS", "exchange": "NSE", "side": "BUY", "quantity": 2, "price": 3500,
+            {"id": "st-sms", "symbol": "TCS", "exchange": "NSE", "side": "BUY", "quantity": 2, "price": 3500,
              "fees": 10, "timestampMs": NOW, "source": "sms", "sourceSmsId": 77},
+            {"id": "trd-100", "symbol": "TCS", "exchange": "NSE", "side": "BUY", "quantity": 2, "price": 3500,
+             "fees": 10, "timestampMs": NOW, "source": "manual", "sourceBody": "pasted text"},
             {"id": "sms-trd-3-INFY", "symbol": "INFY", "exchange": "NSE", "side": "BUY", "quantity": 1,
              "price": 1500, "fees": 0, "timestampMs": NOW, "source": "sms"},
             {"id": "st-bad", "symbol": "NOT OK", "exchange": "NSE", "side": "BUY", "quantity": 1,
@@ -210,16 +212,20 @@ fn legacy_import_merges_skips_invalid_and_is_idempotent() {
     })
     .to_string();
     let first = store.import_legacy_portfolio(&legacy, NOW).unwrap();
-    // trade st-100, quote TCS, txn m-1, override sms-5, goal g-1, EPF; the INFY quote already existed.
+    // Trade trd-100, quote TCS, txn m-1, override sms-5, goal g-1, EPF; the INFY quote already existed.
     assert_eq!(first.imported, 6);
-    // sms-trd trade, st-bad, st-broken, quote ITC, txn m-2, overrides sms-6 and sms-99, goal g-2.
-    assert_eq!(first.skipped, 8);
+    // Both SMS trades, st-bad, st-broken, quote ITC, txn m-2, overrides sms-6 and sms-99, goal g-2.
+    assert_eq!(first.skipped, 9);
     let again = store.import_legacy_portfolio(&legacy, NOW).unwrap();
-    assert_eq!((again.imported, again.skipped), (0, 8));
+    assert_eq!((again.imported, again.skipped), (0, 9));
     let data = store.portfolio_data().unwrap();
     assert_eq!(data.stock_ltp["INFY"].price, 2000.0);
     assert_eq!(data.stock_trades.len(), 1);
-    assert_eq!(data.stock_trades[0].source_sms_id, None);
+    let trade = &data.stock_trades[0];
+    assert_eq!(trade.id, "trd-100");
+    assert_eq!(trade.source, sms_types::stocks::TradeSource::Manual);
+    assert_eq!(trade.source_sms_id, None);
+    assert_eq!(trade.source_body, None);
     assert_eq!(data.manual_transactions.len(), 1);
     assert_eq!(data.savings_goals.len(), 1);
     assert_eq!(data.epf_balance, Some(5000.0));

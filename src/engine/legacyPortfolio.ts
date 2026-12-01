@@ -69,6 +69,15 @@ export function collectLegacyPortfolio(storage: StorageReader): string | null {
 }
 
 type LegacyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+type LegacyTradeSource = Partial<StockTrade> & {
+  sourceMessageId?: unknown;
+  rawSmsHash?: unknown;
+};
+
+export function isLegacySmsTrade(trade: LegacyTradeSource): boolean {
+  return trade.source === 'sms' || trade.sourceSmsId != null || trade.sourceMessageId != null ||
+    trade.rawSmsHash != null || (typeof trade.id === 'string' && /^sms-(?:trd|div)-/.test(trade.id));
+}
 
 export function cleanLegacyTrades(storage: LegacyStorage, messageIds?: readonly number[]): void {
   const key = LEGACY_PORTFOLIO_KEYS.trades;
@@ -89,12 +98,14 @@ export function cleanLegacyTrades(storage: LegacyStorage, messageIds?: readonly 
 
   const ids = new Set(messageIds);
   let changed = false;
-  const retained = value.filter((trade: Partial<StockTrade> | null) => {
+  const retained = value.filter((trade: LegacyTradeSource | null) => {
     if (!trade || typeof trade !== 'object') return true;
     const encodedId = typeof trade.id === 'string' ? /^sms-(?:trd|div)-(\d+)-/.exec(trade.id)?.[1] : undefined;
-    const sourceIds = [Number(trade.sourceSmsId), Number(encodedId)].filter((id) => Number.isSafeInteger(id) && id > 0);
+    const sourceIds = [trade.sourceSmsId, trade.sourceMessageId, encodedId]
+      .filter((id) => typeof id === 'number' || typeof id === 'string')
+      .map(Number);
     // Ingest already owns SMS trades. Dropping their old copies also covers conversations vaulted before this update.
-    if (messageIds ? sourceIds.some((id) => ids.has(id)) : sourceIds.length > 0) {
+    if (messageIds ? sourceIds.some((id) => Number.isSafeInteger(id) && id > 0 && ids.has(id)) : isLegacySmsTrade(trade)) {
       changed = true;
       return false;
     }

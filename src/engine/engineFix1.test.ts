@@ -160,11 +160,12 @@ describe('Portfolio merge', () => {
     const again = mergePortfolio(first.data, incoming);
     assert.deepEqual(again.report, { imported: 0, skipped: 2 });
   });
-  it('imports legacy trades as manual, skips parser-owned ones and keeps existing quotes', () => {
+  it('imports only manual legacy trades and keeps existing quotes', () => {
     const current: PortfolioData = { ...empty(), stockLtp: { INFY: { price: 2000, updatedAtMs: 5 } } };
     const incoming = {
       stockTrades: [
         { id: 'st-100', symbol: 'TCS', exchange: 'NSE', side: 'BUY', quantity: 2, price: 3500, fees: 10, timestampMs: NOW, source: 'sms', sourceSmsId: 77 },
+        { id: 'trd-100', symbol: 'TCS', exchange: 'NSE', side: 'BUY', quantity: 2, price: 3500, fees: 10, timestampMs: NOW, source: 'manual' },
         { id: 'sms-trd-3-INFY', symbol: 'INFY', exchange: 'NSE', side: 'BUY', quantity: 1, price: 1500, fees: 0, timestampMs: NOW, source: 'sms' },
         { id: 'st-bad', symbol: 'NOT OK', exchange: 'NSE', side: 'BUY', quantity: 1, price: 10, fees: 0, timestampMs: NOW, source: 'manual' },
       ],
@@ -172,10 +173,10 @@ describe('Portfolio merge', () => {
     };
     const { data, report } = mergePortfolio(current, incoming, { legacy: true });
     assert.equal(data.stockTrades.length, 1);
-    assert.deepEqual([data.stockTrades[0].source, data.stockTrades[0].sourceSmsId], ['manual', undefined]);
+    assert.equal(data.stockTrades[0].id, 'trd-100');
     assert.equal(data.stockLtp.INFY.price, 2000);
     assert.equal(data.stockLtp.TCS.price, 3600);
-    assert.deepEqual(report, { imported: 2, skipped: 2 });
+    assert.deepEqual(report, { imported: 2, skipped: 3 });
   });
 });
 
@@ -205,7 +206,7 @@ describe('Legacy localStorage import', () => {
     { id: 'manual', sourceBody: 'pasted broker alert' },
   ];
   it('removes SMS text after import and from an already imported copy', async () => {
-    const saved = JSON.stringify(trades);
+    const saved = JSON.stringify([...trades, { source: 'sms' }, { rawSmsHash: 'hash' }, { sourceMessageId: 6 }]);
     const items = { [key]: saved };
     const report = { imported: 1, skipped: 2 };
     assert.deepEqual(await runLegacyPortfolioImport(storage(items), async () => {

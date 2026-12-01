@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use sms_crypto::message_vault::Key;
 use sms_engine::stocks::parse_stock_sms;
@@ -16,7 +16,7 @@ use sms_types::portfolio_data::{
 use sms_types::stocks::{StockTrade, TradeSide, TradeSource};
 use sms_types::{InboxTab, RawSms, TxnDirection, time::is_valid_timestamp_ms};
 
-use crate::{Result, Store, StoreError, ingest::enum_str, legacy_trades, write_tx};
+use crate::{Result, Store, StoreError, ingest::enum_str, write_tx};
 
 const EPF_KEY: &str = "finance.epfBalance";
 
@@ -246,16 +246,14 @@ pub(crate) fn trades_for_sms(conn: &Connection, id: i64) -> Result<Vec<StockTrad
         .collect()
 }
 
-pub(crate) fn legacy_trade_rows(conn: &Connection, sealed: bool) -> Result<Vec<StockTrade>> {
-    use legacy_trades::{SEALED_AT_TRADE_TIME, UNLINKED};
-    let candidates = if sealed { SEALED_AT_TRADE_TIME } else { "1" };
-    read_rows(conn, &format!("{TRADE_JSON} WHERE {UNLINKED} AND {candidates}"))
+pub(crate) fn has_sms_trade_id(id: &str) -> bool {
+    id.starts_with("sms-trd-") || id.starts_with("sms-div-")
 }
 
 pub(crate) fn remap_trade(trade: &mut StockTrade, id: i64) {
     if trade.source_sms_id != Some(id) {
         let tag = if trade.side == TradeSide::Dividend { "div" } else { "trd" };
-        if trade.id.starts_with("sms-trd-") || trade.id.starts_with("sms-div-") {
+        if has_sms_trade_id(&trade.id) {
             trade.id = format!("sms-{tag}-{id}-{}", trade.symbol.to_ascii_uppercase());
         }
         trade.source_sms_id = Some(id);
@@ -268,12 +266,11 @@ impl Store {
     }
 
     pub fn portfolio_data_with_vault(&self, key: Option<&Key>) -> Result<PortfolioData> {
-        use legacy_trades::{PENDING, SEALED_AT_TRADE_TIME, UNLINKED};
         let mut stock_trades = read_rows(&self.conn, &format!(
             "{TRADE_JSON} WHERE NOT EXISTS (
                 SELECT 1 FROM messages m JOIN vault_threads v USING(thread_id)
                 WHERE m.id = stock_trades.source_sms_id
-            ) AND NOT ({UNLINKED} AND {PENDING} AND {SEALED_AT_TRADE_TIME}) ORDER BY timestamp_ms,rowid"
+            ) ORDER BY timestamp_ms,rowid"
         ))?;
         if let Some(key) = key {
             stock_trades.extend(self.vault_trades(key)?);
@@ -341,8 +338,7 @@ impl Store {
             SaveTrade { trade } => {
                 if trade.source_sms_id.is_some()
                     || trade.source != TradeSource::Manual
-                    || trade.id.starts_with("sms-trd-")
-                    || trade.id.starts_with("sms-div-")
+                    || has_sms_trade_id(&trade.id)
                 {
                     return Err(StoreError::Invalid("only manual trades can be edited"));
                 }
@@ -430,7 +426,7 @@ pub(crate) fn merge_portfolio(
     legacy: bool,
 ) -> Result<PortfolioMergeReport> {
     let mut report = PortfolioMergeReport::default();
-    merge_trades(conn, &data.stock_trades, message_ids, legacy, &mut report)?;
+    merge_trades(conn, &data.stock_trades, message_ids, &mut report)?;
     for (symbol, price) in &data.stock_ltp {
         tally(save_price(conn, symbol, price, legacy), &mut report)?;
     }
@@ -467,7 +463,6 @@ fn merge_trades(
     conn: &Connection,
     trades: &[StockTrade],
     message_ids: &HashMap<i64, i64>,
-    legacy: bool,
     report: &mut PortfolioMergeReport,
 ) -> Result<()> {
     let mut protected = HashMap::<i64, Vec<StockTrade>>::new();
@@ -478,9 +473,6 @@ fn merge_trades(
                 continue;
             };
             remap_trade(&mut trade, mapped);
-            if legacy && validate_trade(&trade).is_ok() {
-                legacy_trades::link_row(conn, &trade, mapped)?;
-            }
             if crate::vault::has_sealed_message(conn, mapped)? {
                 if validate_trade(&trade).is_ok() {
                     protected.entry(mapped).or_default().push(trade);
@@ -499,16 +491,7 @@ fn merge_trades(
         }
     }
     for (id, trades) in protected {
-        if legacy {
-            crate::vault::import_sealed_legacy_trades(conn, id, &trades)?;
-            for trade in &trades {
-                if conn.execute("DELETE FROM stock_trades WHERE id = ?1 AND source_sms_id = ?2", params![trade.id, id])? > 0 {
-                    crate::vault::mark_scrub_pending(conn)?;
-                }
-            }
-        } else {
-            crate::vault::import_sealed_trades(conn, id, &trades)?;
-        }
+        crate::vault::import_sealed_trades(conn, id, &trades)?;
     }
     Ok(())
 }
@@ -543,7 +526,7 @@ impl Store {
     /// manual transactions, overrides, goals, EPF balance) into the database. `json` has the
     /// `PortfolioData` shape; quotes may be plain numbers. Records merge without replacing what is
     /// already stored, invalid entries are skipped and counted, so calling it again imports nothing new.
-    /// Trades that the SMS parser produces itself (`sms-trd-`/`sms-div-`) are skipped too: ingest owns them.
+    /// SMS-derived trades are skipped because message ingest owns them.
     pub fn import_legacy_portfolio(
         &mut self,
         json: &str,
@@ -555,6 +538,7 @@ impl Store {
             .ok_or(StoreError::Invalid("legacy portfolio must be a JSON object"))?;
         let mut skipped = 0;
         let mut data = PortfolioData {
+            stock_trades: legacy_manual_trades(&root, &mut skipped),
             manual_transactions: lenient_list(&root, "manualTransactions", &mut skipped),
             savings_goals: lenient_list(&root, "savingsGoals", &mut skipped),
             ..PortfolioData::default()
@@ -591,17 +575,6 @@ impl Store {
         let tx = write_tx(&mut self.conn)?;
         // Overrides of SMS transactions ("sms-<id>") keep their id when that message is stored here.
         let mut message_ids = HashMap::new();
-        for legacy in lenient_list::<legacy_trades::LegacyTrade>(&root, "stockTrades", &mut skipped) {
-            if legacy.trade.id.starts_with("sms-trd-") || legacy.trade.id.starts_with("sms-div-") {
-                skipped += 1;
-                continue;
-            }
-            let trade = legacy_trades::prepare_import(&tx, legacy)?;
-            if let Some(id) = trade.source_sms_id {
-                message_ids.insert(id, id);
-            }
-            data.stock_trades.push(trade);
-        }
         let mut unknown = Vec::new();
         for id in data.txn_overrides.keys() {
             let Some(rest) = id.strip_prefix("sms-") else {
@@ -620,8 +593,36 @@ impl Store {
         skipped += unknown.len();
         let mut report = merge_portfolio(&tx, &data, &message_ids, true)?;
         tx.commit()?;
-        self.scrub_vault_history()?;
         report.skipped += skipped;
         Ok(report)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyTrade {
+    #[serde(flatten)]
+    trade: StockTrade,
+    source_message_id: Option<Value>,
+    raw_sms_hash: Option<Value>,
+}
+
+fn legacy_manual_trades(root: &Value, skipped: &mut usize) -> Vec<StockTrade> {
+    let mut trades = Vec::new();
+    for legacy in lenient_list::<LegacyTrade>(root, "stockTrades", skipped) {
+        let mut trade = legacy.trade;
+        if trade.source == TradeSource::Sms
+            || trade.source_sms_id.is_some()
+            || legacy.source_message_id.is_some()
+            || legacy.raw_sms_hash.is_some()
+            || has_sms_trade_id(&trade.id)
+        {
+            *skipped += 1;
+            continue;
+        }
+        trade.source_body = None;
+        trade.hidden = false;
+        trades.push(trade);
+    }
+    trades
 }

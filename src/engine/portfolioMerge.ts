@@ -1,6 +1,7 @@
 import type { PortfolioData, StockLtp } from './portfolioData';
 import type { ManualTransaction, SavingsGoal, TransactionOverride } from './personalFinance';
 import type { StockTrade } from './stocks';
+import { isLegacySmsTrade } from './legacyPortfolio';
 
 /** Outcome of a portfolio merge (restore or legacy import). Mirrors the native `PortfolioMergeReport`. */
 export interface PortfolioMergeReport {
@@ -85,9 +86,9 @@ export function mergePortfolio(
   };
 
   mergeList(data.stockTrades, 'stockTrades', tradeValid, trade => {
-    // A legacy trade the SMS parser made itself is recreated by ingest; the rest become manual trades.
-    if (typeof trade.id === 'string' && SMS_TRADE_ID.test(trade.id)) return null;
-    return options.legacy ? { ...trade, source: 'manual' as const, sourceSmsId: undefined, sourceBody: undefined, hidden: false } : trade;
+    if (!options.legacy) return typeof trade.id === 'string' && SMS_TRADE_ID.test(trade.id) ? null : trade;
+    if (trade.source !== 'manual' || isLegacySmsTrade(trade)) return null;
+    return { ...trade, sourceBody: undefined, hidden: false };
   }, trade => !options.legacy && trade.sourceSmsId != null);
   mergeList(data.manualTransactions, 'manualTransactions', transactionValid);
   mergeList(data.savingsGoals, 'savingsGoals', goalValid);

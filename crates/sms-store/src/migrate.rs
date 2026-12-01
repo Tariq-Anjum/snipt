@@ -37,8 +37,31 @@ const MIGRATIONS: &[Step] = &[
         "ALTER TABLE messages ADD COLUMN vault_trades TEXT;",
         crate::vault::seal_legacy_trades,
     ),
-    Step::SqlThen("SELECT 1;", crate::legacy_trades::migrate),
+    Step::Sql("SELECT 1;"), // v16's link repair is superseded by v17.
+    Step::SqlThen("SELECT 1;", remove_legacy_sms_trades),
 ];
+
+fn remove_legacy_sms_trades(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    // Native ingest uses sms-trd-/sms-div-. Older st- imports could keep the
+    // raw SMS after changing the source to manual.
+    let removed = tx.execute(
+        "DELETE FROM stock_trades
+         WHERE id NOT GLOB 'sms-trd-*' AND id NOT GLOB 'sms-div-*'
+           AND (source = 'sms' OR source_sms_id IS NOT NULL
+                OR (raw_sms IS NOT NULL AND id GLOB 'st-*'))",
+        [],
+    )?;
+    let scrubbed = tx.execute(
+        "UPDATE messages SET vault_trades = json_remove(vault_trades, '$.legacyTradeCiphertext')
+         WHERE json_type(vault_trades, '$.legacyTradeCiphertext') IS NOT NULL",
+        [],
+    )?;
+    tx.execute("DELETE FROM meta WHERE key = 'legacy_vault_trades'", [])?;
+    if removed + scrubbed > 0 {
+        crate::vault::mark_scrub_pending(tx)?;
+    }
+    Ok(())
+}
 
 /// Re-analyzes every message with the current rules (inbox tab, OTP, accounts) and rebuilds the
 /// SMS-derived trades: earlier parsers kept rejected or marketing "buy" alerts. Trades are keyed by

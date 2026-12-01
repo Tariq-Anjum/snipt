@@ -16,7 +16,6 @@ pub mod finance;
 pub mod fsperm;
 pub mod ids;
 pub mod ingest;
-mod legacy_trades;
 pub mod migrate;
 pub mod mms;
 pub mod payment_methods;
