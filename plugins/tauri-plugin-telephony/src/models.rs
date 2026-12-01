@@ -190,9 +190,12 @@ pub struct Compose {
     pub address: String,
     #[serde(default)]
     pub body: String,
-    /// Tab a home-screen widget asked to open ("inbox" / "finance"), or "".
+    /// Tab a home-screen widget asked to open ("inbox" / "finance" / "budget" / "compose" / "settings"), or "".
     #[serde(default)]
     pub tab: String,
+    /// Thread a home-screen widget row asked to open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -285,4 +288,22 @@ pub struct VaultResult {
     pub mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Compose;
+
+    #[test]
+    fn compose_preserves_widget_thread_id() {
+        let from_kotlin = r#"{"present":false,"tab":"inbox","threadId":42}"#;
+        let parsed: Compose = serde_json::from_str(from_kotlin).expect("deserialize Compose");
+        assert_eq!(parsed.tab, "inbox");
+        assert_eq!(parsed.thread_id, Some(42));
+        let to_webview = serde_json::to_value(&parsed).expect("serialize Compose");
+        assert_eq!(to_webview["threadId"], 42);
+
+        let empty = serde_json::to_value(Compose::default()).expect("serialize default Compose");
+        assert!(empty.get("threadId").is_none());
+    }
 }

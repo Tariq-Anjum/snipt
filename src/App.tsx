@@ -532,16 +532,26 @@ export default function App() {
         if (d) setDraft(d);
         if (tab === 'compose') {
           setSelectedThread(null);
+          setSettingsOpen(false);
+          setInboxFilter('All');
+          setVaultPending([]);
           setActiveTab('inbox');
           setNewMessageOpen(true);
         } else if (tab === 'settings') {
           setSelectedThread(null);
+          setNewMessageOpen(false);
           setSettingsGroup('Permissions');
           setSettingsOpen(true);
         } else if (tab) {
           setSelectedThread(null);
+          setSettingsOpen(false);
+          setNewMessageOpen(false);
+          setInboxFilter('All');
+          setVaultPending([]);
           setActiveTab(tab);
           if (tab === 'inbox' && threadId !== null) {
+            setSearchQuery('');
+            setReplyFocus(0);
             getThread(threadId)
               .then((row) => {
                 if (row) setSelectedThread(row);

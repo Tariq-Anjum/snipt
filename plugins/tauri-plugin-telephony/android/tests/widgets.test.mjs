@@ -299,3 +299,13 @@ test('Android 10-11 page flip clears row 2 on both outgoing and incoming pages b
     /if \(!flip\) \{\s*\/\/ Keep the hidden page clear[\s\S]*clearPage\(rv, 1 - targetPage, layoutRows\)\s*\} else if \(maxRows < layoutRows\) \{[\s\S]*clearOverflowRows\(rv, 1 - targetPage, maxRows, layoutRows\)\s*\}\s*rv\.setDisplayedChild\(R\.id\.snipt_w_flipper, targetPage\)/
   );
 });
+
+test('widget row tap forwards threadId end-to-end through Kotlin and Rust Compose model', () => {
+  const widgets = kt('SniptWidgets');
+  const plugin = kt('TelephonyPlugin');
+  const models = readFileSync(new URL('../../src/models.rs', import.meta.url), 'utf8');
+  assert.match(widgets, /if \(threadId > 0L\) i\.putExtra\(EXTRA_THREAD, threadId\)/);
+  assert.match(plugin, /val tid = intent\.getLongExtra\(SniptWidgets\.EXTRA_THREAD, -1L\)/);
+  assert.match(plugin, /if \(threadId != null && threadId > 0L\) out\.put\("threadId", threadId\)/);
+  assert.match(models, /#\[serde\(rename_all = "camelCase"\)\]\s*pub struct Compose \{[\s\S]*pub thread_id: Option<i64>/);
+});
