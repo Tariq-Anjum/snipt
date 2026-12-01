@@ -20,6 +20,7 @@ import type {
 import {
   looksLikePhoneNumber,
   resolveContactName,
+  threadTitle,
   type SavedContact,
 } from '../engine/contacts';
 import { useThreadList, useTranslation } from '../hooks/data';
@@ -299,10 +300,7 @@ function ThreadList({
     <div style={{ height: virt.getTotalSize(), position: 'relative', width: '100%' }}>
       {items.map((v) => {
         const t = threads[v.index];
-        const savedName = resolveContactName(t.sender, contacts, contactsGranted);
-        const resolvedName =
-          savedName ??
-          (looksLikePhoneNumber(t.sender) && !contactsGranted ? t.sender : t.displayName);
+        const resolvedName = threadTitle(t, contacts, contactsGranted);
         return (
           <div
             key={v.key}
@@ -431,12 +429,7 @@ export function InboxView({
 
   const selectedResolvedName = useMemo(() => {
     if (!selectedThread) return null;
-    const saved = resolveContactName(selectedThread.sender, contacts, contactsGranted);
-    if (saved) return saved;
-    if (looksLikePhoneNumber(selectedThread.sender) && !contactsGranted) {
-      return selectedThread.sender;
-    }
-    return selectedThread.displayName;
+    return threadTitle(selectedThread, contacts, contactsGranted);
   }, [selectedThread, contacts, contactsGranted]);
 
   const selectedIsUnsavedNumber = useMemo(() => {

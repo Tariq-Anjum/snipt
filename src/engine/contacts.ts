@@ -101,6 +101,18 @@ export function resolveContactName(
   return hit ? hit.name : null;
 }
 
+/** The name the inbox shows for a thread: saved contact first, then the stored thread name. */
+export function threadTitle(
+  t: { sender: string; displayName: string },
+  contacts: SavedContact[],
+  granted: boolean
+): string {
+  return (
+    resolveContactName(t.sender, contacts, granted) ??
+    (looksLikePhoneNumber(t.sender) && !granted ? t.sender : t.displayName)
+  );
+}
+
 export function searchContacts(query: string, contacts: SavedContact[]): SavedContact[] {
   const q = query.trim().toLowerCase();
   if (!q) return contacts;

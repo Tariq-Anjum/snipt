@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="snipt_w_glass_top">#B3202533</color>
-    <color name="snipt_w_glass_bottom">#A8000715</color>
+    <color name="snipt_w_glass_top">#B8202533</color>
+    <color name="snipt_w_glass_bottom">#B3070D1C</color>
     <color name="snipt_w_stroke">#55FFFFFF</color>
     <color name="snipt_w_text">#FFFFFFFF</color>
     <color name="snipt_w_text2">#FFE6EBF2</color>
     <color name="snipt_w_accent">#FF60A5FA</color>
+    <color name="snipt_w_amber">#FFFBBF24</color>
     <color name="snipt_w_warn">#FFF87171</color>
     <color name="snipt_w_track">#2EFFFFFF</color>
     <color name="snipt_w_pill">#FF3B82F6</color>
+    <color name="snipt_w_chip_bg">#29FFFFFF</color>
+    <color name="snipt_w_chip_stroke">#40FFFFFF</color>
+    <color name="snipt_w_ripple">#2EFFFFFF</color>
 </resources>

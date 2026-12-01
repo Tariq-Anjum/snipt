@@ -3,7 +3,7 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="rectangle">
-            <corners android:radius="26dp" />
+            <corners android:radius="@dimen/snipt_w_radius" />
             <gradient
                 android:angle="270"
                 android:startColor="@color/snipt_w_glass_top"

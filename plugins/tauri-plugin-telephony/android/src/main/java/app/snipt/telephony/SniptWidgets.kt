@@ -7,8 +7,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.text.format.DateUtils
+import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONArray
@@ -28,10 +31,56 @@ import kotlin.math.roundToLong
  */
 object SniptWidgets {
     const val EXTRA_TAB = "app.snipt.widget.TAB"
+    const val EXTRA_THREAD = "app.snipt.widget.THREAD"
+    const val ACTION_SELECT_TAB = "app.snipt.widget.SELECT_TAB"
+    const val EXTRA_SELECT_TAB = "app.snipt.widget.SELECT_TAB_NAME"
+
     private const val PREFS = "snipt_widgets"
     private const val KEY = "snapshot"
-    private const val MAX_LATEST = 3
+    private const val MAX_LATEST = 4
     private const val MAX_TEXT = 120
+    private const val OTP_WINDOW_MS = 15 * 60_000L
+
+    private val TAB_ORDER = arrayOf("All", "Personal", "OTP", "Banking", "Transactions")
+    val ALLOWED_TABS: Set<String> = TAB_ORDER.toSet()
+
+    private val AVATARS = intArrayOf(
+        R.drawable.snipt_widget_avatar_0,
+        R.drawable.snipt_widget_avatar_1,
+        R.drawable.snipt_widget_avatar_2,
+        R.drawable.snipt_widget_avatar_3,
+        R.drawable.snipt_widget_avatar_4,
+        R.drawable.snipt_widget_avatar_5,
+    )
+
+    private val CHIP_IDS = intArrayOf(
+        R.id.snipt_w_chip0,
+        R.id.snipt_w_chip1,
+        R.id.snipt_w_chip2,
+        R.id.snipt_w_chip3,
+        R.id.snipt_w_chip4,
+    )
+
+    private val ROW_A = intArrayOf(R.id.snipt_w_a_row0, R.id.snipt_w_a_row1, R.id.snipt_w_a_row2, R.id.snipt_w_a_row3)
+    private val AVATAR_A = intArrayOf(R.id.snipt_w_a_avatar0, R.id.snipt_w_a_avatar1, R.id.snipt_w_a_avatar2, R.id.snipt_w_a_avatar3)
+    private val TITLE_A = intArrayOf(R.id.snipt_w_a_title0, R.id.snipt_w_a_title1, R.id.snipt_w_a_title2, R.id.snipt_w_a_title3)
+    private val DOT_A = intArrayOf(R.id.snipt_w_a_dot0, R.id.snipt_w_a_dot1, R.id.snipt_w_a_dot2, R.id.snipt_w_a_dot3)
+    private val TIME_A = intArrayOf(R.id.snipt_w_a_time0, R.id.snipt_w_a_time1, R.id.snipt_w_a_time2, R.id.snipt_w_a_time3)
+    private val BODY_A = intArrayOf(R.id.snipt_w_a_body0, R.id.snipt_w_a_body1, R.id.snipt_w_a_body2, R.id.snipt_w_a_body3)
+    private val COPY_A = intArrayOf(R.id.snipt_w_a_copy0, R.id.snipt_w_a_copy1, R.id.snipt_w_a_copy2, R.id.snipt_w_a_copy3)
+
+    private val ROW_B = intArrayOf(R.id.snipt_w_b_row0, R.id.snipt_w_b_row1, R.id.snipt_w_b_row2, R.id.snipt_w_b_row3)
+    private val AVATAR_B = intArrayOf(R.id.snipt_w_b_avatar0, R.id.snipt_w_b_avatar1, R.id.snipt_w_b_avatar2, R.id.snipt_w_b_avatar3)
+    private val TITLE_B = intArrayOf(R.id.snipt_w_b_title0, R.id.snipt_w_b_title1, R.id.snipt_w_b_title2, R.id.snipt_w_b_title3)
+    private val DOT_B = intArrayOf(R.id.snipt_w_b_dot0, R.id.snipt_w_b_dot1, R.id.snipt_w_b_dot2, R.id.snipt_w_b_dot3)
+    private val TIME_B = intArrayOf(R.id.snipt_w_b_time0, R.id.snipt_w_b_time1, R.id.snipt_w_b_time2, R.id.snipt_w_b_time3)
+    private val BODY_B = intArrayOf(R.id.snipt_w_b_body0, R.id.snipt_w_b_body1, R.id.snipt_w_b_body2, R.id.snipt_w_b_body3)
+    private val COPY_B = intArrayOf(R.id.snipt_w_b_copy0, R.id.snipt_w_b_copy1, R.id.snipt_w_b_copy2, R.id.snipt_w_b_copy3)
+
+    private val CAT_ROWS = intArrayOf(R.id.snipt_b_cat0, R.id.snipt_b_cat1, R.id.snipt_b_cat2)
+    private val CAT_NAMES = intArrayOf(R.id.snipt_b_cat0_name, R.id.snipt_b_cat1_name, R.id.snipt_b_cat2_name)
+    private val CAT_AMTS = intArrayOf(R.id.snipt_b_cat0_amt, R.id.snipt_b_cat1_amt, R.id.snipt_b_cat2_amt)
+    private val CAT_BARS = intArrayOf(R.id.snipt_b_cat0_bar, R.id.snipt_b_cat1_bar, R.id.snipt_b_cat2_bar)
 
     fun store(ctx: Context, snapshot: String): Boolean {
         val json = try {
@@ -39,9 +88,10 @@ object SniptWidgets {
         } catch (_: Exception) {
             return false
         }
-        if (json.optInt("v") != 1) return false
+        val v = json.optInt("v")
+        if (v != 1 && v != 2) return false
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json.toString()).apply()
-        refreshAll(ctx)
+        refreshAll(ctx, json)
         return true
     }
 
@@ -54,23 +104,57 @@ object SniptWidgets {
     fun clearPreviews(ctx: Context): Boolean {
         val snap = load(ctx) ?: return true
         snap.remove("latest")
+        snap.remove("tabs")
         val written = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, snap.toString()).commit()
         refreshAll(ctx, snap)
         return written
     }
 
     /** Called by the SMS receiver after a successful ingest (no UI running). */
-    fun noteIncoming(ctx: Context, title: String, body: String, hasOtp: Boolean, ts: Long) {
+    fun noteIncoming(
+        ctx: Context,
+        title: String,
+        body: String,
+        hasOtp: Boolean,
+        ts: Long,
+        threadId: Long = 0L,
+        msgId: Long = 0L,
+        address: String = "",
+    ) {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val snap = load(ctx) ?: JSONObject().put("v", 1).put("previews", true).put("unread", 0)
         snap.put("unread", snap.optInt("unread") + 1)
         val shown = if (hasOtp) ctx.getString(R.string.snipt_widget_code) else body
+        val item = JSONObject()
+            .put("title", clip(title))
+            .put("body", clip(shown))
+            .put("ts", ts)
+            .put("unread", true)
+            .put("otp", hasOtp)
+        if (threadId > 0L) item.put("threadId", threadId)
+        if (msgId > 0L) item.put("msgId", msgId)
+        if (address.isNotEmpty()) item.put("address", address)
         val old = snap.optJSONArray("latest") ?: JSONArray()
-        val next = JSONArray().put(JSONObject().put("title", clip(title)).put("body", clip(shown)).put("ts", ts))
+        val next = JSONArray().put(item)
         for (i in 0 until minOf(old.length(), MAX_LATEST - 1)) next.put(old.get(i))
         snap.put("latest", next).put("updatedAt", ts)
         prefs.edit().putString(KEY, snap.toString()).apply()
-        refreshAll(ctx)
+        refreshAll(ctx, snap, flipSms = true)
+    }
+
+    fun selectTab(ctx: Context, widgetId: Int, tab: String) {
+        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID || tab !in ALLOWED_TABS) return
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("tab_$widgetId", tab).apply()
+        renderSms(ctx, AppWidgetManager.getInstance(ctx), intArrayOf(widgetId), flip = true)
+    }
+
+    fun removeWidgetPrefs(ctx: Context, ids: IntArray) {
+        if (ids.isEmpty()) return
+        val ed = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        for (id in ids) {
+            ed.remove("tab_$id").remove("page_$id")
+        }
+        ed.apply()
     }
 
     private fun clip(s: String) = if (s.length > MAX_TEXT) s.substring(0, MAX_TEXT) else s
@@ -81,19 +165,70 @@ object SniptWidgets {
         null
     }
 
-    fun refreshAll(ctx: Context, snap: JSONObject? = load(ctx)) {
+    fun refreshAll(ctx: Context, snap: JSONObject? = load(ctx), flipSms: Boolean = false) {
         val mgr = AppWidgetManager.getInstance(ctx)
         val sms = mgr.getAppWidgetIds(ComponentName(ctx, SmsWidgetProvider::class.java))
-        if (sms.isNotEmpty()) renderSms(ctx, mgr, sms, snap)
+        if (sms.isNotEmpty()) renderSms(ctx, mgr, sms, snap, flipSms)
         val budget = mgr.getAppWidgetIds(ComponentName(ctx, BudgetWidgetProvider::class.java))
-        if (budget.isNotEmpty()) renderBudget(ctx, mgr, budget)
+        if (budget.isNotEmpty()) renderBudget(ctx, mgr, budget, snap)
     }
 
-    private fun openApp(ctx: Context, tab: String, req: Int): PendingIntent? {
+    private fun openApp(ctx: Context, tab: String, req: Int, threadId: Long = -1L): PendingIntent? {
         val i = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return null
         i.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         i.putExtra(EXTRA_TAB, tab)
+        if (threadId > 0L) i.putExtra(EXTRA_THREAD, threadId)
+        i.data = Uri.parse("snipt-widget://open/$tab/${if (threadId > 0L) threadId else 0}/$req")
         return PendingIntent.getActivity(ctx, req, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private fun selectTabIntent(ctx: Context, widgetId: Int, chipIndex: Int, tab: String): PendingIntent {
+        val i = Intent(ctx, SmsWidgetProvider::class.java).apply {
+            action = ACTION_SELECT_TAB
+            putExtra(EXTRA_SELECT_TAB, tab)
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            data = Uri.parse("snipt-widget://tab/$widgetId/$tab")
+        }
+        val req = widgetId * 100 + 20 + chipIndex
+        return PendingIntent.getBroadcast(ctx, req, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private fun copyOtpIntent(ctx: Context, msgId: Long, address: String, threadId: Long, req: Int): PendingIntent {
+        val i = Intent(ctx, NotificationActionReceiver::class.java).apply {
+            action = Notifier.ACTION_COPY_OTP
+            data = Notifier.actionUri(Notifier.ACTION_COPY_OTP, msgId, threadId)
+            putExtra(Notifier.EXTRA_MSG_ID, msgId)
+            putExtra(Notifier.EXTRA_ADDRESS, address)
+            putExtra(Notifier.EXTRA_THREAD_ID, threadId)
+            putExtra(Notifier.EXTRA_NOTIF_ID, -1)
+        }
+        return PendingIntent.getBroadcast(ctx, req, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private fun parseAccent(snap: JSONObject?): Int? {
+        if (Build.VERSION.SDK_INT < 31 || snap == null) return null
+        val hex = snap.optString("accent", "")
+        if (!hex.startsWith("#") || (hex.length != 7 && hex.length != 9)) return null
+        return try {
+            Color.parseColor(hex)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun onAccentColor(accent: Int): Int {
+        val r = Color.red(accent) / 255.0
+        val g = Color.green(accent) / 255.0
+        val b = Color.blue(accent) / 255.0
+        return if (0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55) 0xFF09090B.toInt() else 0xFFFFFFFF.toInt()
+    }
+
+    private fun avatarFor(title: String): Pair<Int, String> {
+        var h = 0
+        for (ch in title) h = h * 31 + ch.code
+        val idx = (h and 0x7FFFFFFF) % AVATARS.size
+        val initial = title.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "#"
+        return AVATARS[idx] to initial
     }
 
     private fun inr(v: Double): String {
@@ -104,74 +239,423 @@ object SniptWidgets {
 
     // ---- SMS widget -------------------------------------------------------
 
-    private val ROW_IDS = intArrayOf(R.id.snipt_w_row0, R.id.snipt_w_row1, R.id.snipt_w_row2)
-    private val TITLE_IDS = intArrayOf(R.id.snipt_w_title0, R.id.snipt_w_title1, R.id.snipt_w_title2)
-    private val BODY_IDS = intArrayOf(R.id.snipt_w_body0, R.id.snipt_w_body1, R.id.snipt_w_body2)
-    private val TIME_IDS = intArrayOf(R.id.snipt_w_time0, R.id.snipt_w_time1, R.id.snipt_w_time2)
+    private data class TabEntry(val key: String, val label: String, val unread: Int, val items: JSONArray)
 
-    fun renderSms(ctx: Context, mgr: AppWidgetManager, ids: IntArray, snap: JSONObject? = load(ctx)) {
-        val rv = RemoteViews(ctx.packageName, R.layout.snipt_widget_sms)
-        val unread = snap?.optInt("unread") ?: 0
-        rv.setTextViewText(R.id.snipt_w_unread, if (unread > 99) "99+" else unread.toString())
-        rv.setViewVisibility(R.id.snipt_w_unread, if (unread > 0) View.VISIBLE else View.GONE)
-        val previews = snap?.optBoolean("previews", true) ?: true
-        val latest = snap?.optJSONArray("latest") ?: JSONArray()
+    private fun tabLabel(ctx: Context, key: String): String = when (key) {
+        "Personal" -> ctx.getString(R.string.snipt_widget_tab_personal)
+        "OTP" -> ctx.getString(R.string.snipt_widget_tab_otp)
+        "Banking" -> ctx.getString(R.string.snipt_widget_tab_banking)
+        "Transactions" -> ctx.getString(R.string.snipt_widget_tab_transactions)
+        else -> ctx.getString(R.string.snipt_widget_tab_all)
+    }
+
+    private fun visibleTabs(ctx: Context, snap: JSONObject?, now: Long): List<TabEntry> {
+        if (snap == null) return emptyList()
+        val latest = snap.optJSONArray("latest") ?: JSONArray()
+        val tabsObj = snap.optJSONObject("tabs")
+        val newestOtpMs = snap.optLong("newestOtpMs", 0L)
+        val out = ArrayList<TabEntry>()
+        for (key in TAB_ORDER) {
+            if (key == "All") continue
+            if (key == "OTP" && (newestOtpMs <= 0L || now > newestOtpMs + OTP_WINDOW_MS)) continue
+            val obj = tabsObj?.optJSONObject(key) ?: continue
+            val items = obj.optJSONArray("items") ?: continue
+            if (items.length() == 0) continue
+            out.add(TabEntry(key, tabLabel(ctx, key), obj.optInt("unread", 0), items))
+        }
+        if (latest.length() > 0 || out.isNotEmpty()) {
+            out.add(0, TabEntry("All", tabLabel(ctx, "All"), snap.optInt("unread", 0), latest))
+        }
+        return out
+    }
+
+    fun renderSms(
+        ctx: Context,
+        mgr: AppWidgetManager,
+        ids: IntArray,
+        snap: JSONObject? = load(ctx),
+        flip: Boolean = false,
+    ) {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
-        for (i in ROW_IDS.indices) {
-            val o = latest.optJSONObject(i)
-            if (o == null) {
-                rv.setViewVisibility(ROW_IDS[i], View.GONE)
-                continue
+        val tabs = visibleTabs(ctx, snap, now)
+        val unreadTotal = snap?.optInt("unread") ?: 0
+        val previews = snap?.optBoolean("previews", true) ?: true
+        val contactsGranted = snap?.optBoolean("contactsGranted", true) ?: true
+        val accent = parseAccent(snap)
+
+        for (widgetId in ids) {
+            val savedTab = prefs.getString("tab_$widgetId", "All") ?: "All"
+            val activeTab = tabs.firstOrNull { it.key == savedTab } ?: tabs.firstOrNull()
+            val effectiveKey = activeTab?.key ?: "All"
+            if (effectiveKey != savedTab) prefs.edit().putString("tab_$widgetId", effectiveKey).apply()
+
+            val curPage = prefs.getInt("page_$widgetId", 0).coerceIn(0, 1)
+            val targetPage = if (flip) 1 - curPage else curPage
+            if (flip) prefs.edit().putInt("page_$widgetId", targetPage).apply()
+
+            val items = activeTab?.items ?: JSONArray()
+            val emptyText = if (snap == null || tabs.isEmpty()) {
+                ctx.getString(R.string.snipt_widget_empty)
+            } else {
+                ctx.getString(R.string.snipt_widget_empty_tab, activeTab?.label ?: tabLabel(ctx, "All"))
             }
-            rv.setViewVisibility(ROW_IDS[i], View.VISIBLE)
-            rv.setTextViewText(TITLE_IDS[i], o.optString("title"))
-            rv.setTextViewText(BODY_IDS[i], if (previews) o.optString("body") else ctx.getString(R.string.snipt_widget_hidden))
-            val ts = o.optLong("ts")
-            rv.setTextViewText(
-                TIME_IDS[i],
-                if (ts > 0) DateUtils.getRelativeTimeSpanString(ts, now, DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE) else ""
+
+            val mRv = buildSmsListRv(
+                ctx, R.layout.snipt_widget_sms, 2, widgetId, snap, tabs, effectiveKey,
+                items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flip, now
+            )
+            if (Build.VERSION.SDK_INT >= 31) {
+                val sRv = buildSmsSmallRv(
+                    ctx, widgetId, items, emptyText, unreadTotal, previews, contactsGranted, accent, now
+                )
+                val lRv = buildSmsListRv(
+                    ctx, R.layout.snipt_widget_sms_l, 4, widgetId, snap, tabs, effectiveKey,
+                    items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flip, now
+                )
+                mgr.updateAppWidget(
+                    widgetId,
+                    RemoteViews(mapOf(SizeF(110f, 110f) to sRv, SizeF(180f, 110f) to mRv, SizeF(180f, 200f) to lRv))
+                )
+            } else {
+                mgr.updateAppWidget(widgetId, mRv)
+            }
+        }
+    }
+
+    private fun applyHeader(
+        ctx: Context,
+        rv: RemoteViews,
+        widgetId: Int,
+        unreadTotal: Int,
+        contactsGranted: Boolean,
+        accent: Int?,
+        withCompose: Boolean,
+    ) {
+        val unreadStr = if (unreadTotal > 99) "99+" else unreadTotal.toString()
+        rv.setTextViewText(R.id.snipt_w_unread, unreadStr)
+        rv.setViewVisibility(R.id.snipt_w_unread, if (unreadTotal > 0) View.VISIBLE else View.GONE)
+        rv.setContentDescription(R.id.snipt_w_unread, ctx.getString(R.string.snipt_widget_unread_desc, unreadStr))
+        if (Build.VERSION.SDK_INT >= 31 && accent != null) {
+            rv.setColorStateList(R.id.snipt_w_glyph, "setImageTintList", ColorStateList.valueOf(accent))
+            rv.setColorStateList(R.id.snipt_w_unread, "setBackgroundTintList", ColorStateList.valueOf(accent))
+            rv.setTextColor(R.id.snipt_w_unread, onAccentColor(accent))
+        }
+        val openInbox = openApp(ctx, "inbox", widgetId * 100 + 1)
+        if (openInbox != null) {
+            rv.setOnClickPendingIntent(android.R.id.background, openInbox)
+            rv.setOnClickPendingIntent(R.id.snipt_w_header, openInbox)
+            rv.setOnClickPendingIntent(R.id.snipt_w_unread, openInbox)
+        }
+        if (withCompose) {
+            openApp(ctx, "compose", widgetId * 100 + 2)?.let {
+                rv.setOnClickPendingIntent(R.id.snipt_w_compose, it)
+            }
+        }
+        if (contactsGranted) {
+            rv.setViewVisibility(R.id.snipt_w_contacts_hint, View.GONE)
+        } else {
+            rv.setViewVisibility(R.id.snipt_w_contacts_hint, View.VISIBLE)
+            openApp(ctx, "settings", widgetId * 100 + 3)?.let {
+                rv.setOnClickPendingIntent(R.id.snipt_w_contacts_hint, it)
+            }
+        }
+    }
+
+    private fun buildSmsSmallRv(
+        ctx: Context,
+        widgetId: Int,
+        items: JSONArray,
+        emptyText: String,
+        unreadTotal: Int,
+        previews: Boolean,
+        contactsGranted: Boolean,
+        accent: Int?,
+        now: Long,
+    ): RemoteViews {
+        val rv = RemoteViews(ctx.packageName, R.layout.snipt_widget_sms_s)
+        applyHeader(ctx, rv, widgetId, unreadTotal, contactsGranted, accent, withCompose = false)
+        val o = items.optJSONObject(0)
+        if (o == null) {
+            rv.setViewVisibility(R.id.snipt_w_s_row, View.GONE)
+            rv.setViewVisibility(R.id.snipt_w_empty, View.VISIBLE)
+            rv.setTextViewText(R.id.snipt_w_empty, emptyText)
+            openApp(ctx, "inbox", widgetId * 100 + 1)?.let { rv.setOnClickPendingIntent(R.id.snipt_w_empty, it) }
+        } else {
+            rv.setViewVisibility(R.id.snipt_w_empty, View.GONE)
+            rv.setViewVisibility(R.id.snipt_w_s_row, View.VISIBLE)
+            bindRow(
+                ctx, rv, widgetId, o, previews, accent, now,
+                R.id.snipt_w_s_row, R.id.snipt_w_s_avatar, R.id.snipt_w_s_title,
+                R.id.snipt_w_s_dot, R.id.snipt_w_s_time, R.id.snipt_w_s_body, R.id.snipt_w_s_copy,
+                widgetId * 100 + 90, widgetId * 100 + 91
             )
         }
-        rv.setViewVisibility(R.id.snipt_w_empty, if (latest.length() == 0) View.VISIBLE else View.GONE)
-        openApp(ctx, "inbox", 41)?.let { rv.setOnClickPendingIntent(R.id.snipt_w_root, it) }
-        mgr.updateAppWidget(ids, rv)
+        return rv
+    }
+
+    private fun buildSmsListRv(
+        ctx: Context,
+        layoutId: Int,
+        maxRows: Int,
+        widgetId: Int,
+        snap: JSONObject?,
+        tabs: List<TabEntry>,
+        effectiveKey: String,
+        items: JSONArray,
+        emptyText: String,
+        unreadTotal: Int,
+        previews: Boolean,
+        contactsGranted: Boolean,
+        accent: Int?,
+        targetPage: Int,
+        flip: Boolean,
+        now: Long,
+    ): RemoteViews {
+        val rv = RemoteViews(ctx.packageName, layoutId)
+        applyHeader(ctx, rv, widgetId, unreadTotal, contactsGranted, accent, withCompose = true)
+
+        if (tabs.isEmpty()) {
+            rv.setViewVisibility(R.id.snipt_w_chips, View.GONE)
+        } else {
+            rv.setViewVisibility(R.id.snipt_w_chips, View.VISIBLE)
+            for (i in CHIP_IDS.indices) {
+                val chipId = CHIP_IDS[i]
+                val tab = tabs.getOrNull(i)
+                if (tab == null) {
+                    rv.setViewVisibility(chipId, View.GONE)
+                    continue
+                }
+                rv.setViewVisibility(chipId, View.VISIBLE)
+                val selected = tab.key == effectiveKey
+                val text = if (tab.unread > 0) ctx.getString(R.string.snipt_widget_chip_count, tab.label, tab.unread) else tab.label
+                rv.setTextViewText(chipId, text)
+                val desc = when {
+                    tab.unread > 0 && selected -> ctx.getString(R.string.snipt_widget_chip_desc_unread_selected, tab.label, tab.unread)
+                    tab.unread > 0 -> ctx.getString(R.string.snipt_widget_chip_desc_unread, tab.label, tab.unread)
+                    selected -> ctx.getString(R.string.snipt_widget_chip_desc_selected, tab.label)
+                    else -> ctx.getString(R.string.snipt_widget_chip_desc, tab.label)
+                }
+                rv.setContentDescription(chipId, desc)
+                if (selected) {
+                    rv.setInt(chipId, "setBackgroundResource", R.drawable.snipt_widget_chip_selected)
+                    if (Build.VERSION.SDK_INT >= 31 && accent != null) {
+                        rv.setColorStateList(chipId, "setBackgroundTintList", ColorStateList.valueOf(accent))
+                        rv.setTextColor(chipId, onAccentColor(accent))
+                    } else {
+                        rv.setTextColor(chipId, 0xFFFFFFFF.toInt())
+                    }
+                } else {
+                    rv.setInt(chipId, "setBackgroundResource", R.drawable.snipt_widget_chip_glass)
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        rv.setColorStateList(chipId, "setBackgroundTintList", null)
+                    }
+                    rv.setTextColor(chipId, ctx.getColor(R.color.snipt_w_text))
+                }
+                rv.setOnClickPendingIntent(chipId, selectTabIntent(ctx, widgetId, i, tab.key))
+            }
+        }
+
+        populatePage(ctx, rv, widgetId, targetPage, maxRows, items, emptyText, previews, accent, now)
+        if (!flip) {
+            // Keep the hidden page clear of stale data when updating in place (e.g. Vault move).
+            clearPage(rv, 1 - targetPage, maxRows)
+        }
+        rv.setDisplayedChild(R.id.snipt_w_flipper, targetPage)
+        return rv
+    }
+
+    private fun clearPage(rv: RemoteViews, page: Int, maxRows: Int) {
+        val rows = if (page == 0) ROW_A else ROW_B
+        val emptyId = if (page == 0) R.id.snipt_w_a_empty else R.id.snipt_w_b_empty
+        rv.setViewVisibility(emptyId, View.GONE)
+        for (i in 0 until maxRows) rv.setViewVisibility(rows[i], View.GONE)
+    }
+
+    private fun populatePage(
+        ctx: Context,
+        rv: RemoteViews,
+        widgetId: Int,
+        page: Int,
+        maxRows: Int,
+        items: JSONArray,
+        emptyText: String,
+        previews: Boolean,
+        accent: Int?,
+        now: Long,
+    ) {
+        val rows = if (page == 0) ROW_A else ROW_B
+        val avatars = if (page == 0) AVATAR_A else AVATAR_B
+        val titles = if (page == 0) TITLE_A else TITLE_B
+        val dots = if (page == 0) DOT_A else DOT_B
+        val times = if (page == 0) TIME_A else TIME_B
+        val bodies = if (page == 0) BODY_A else BODY_B
+        val copies = if (page == 0) COPY_A else COPY_B
+        val emptyId = if (page == 0) R.id.snipt_w_a_empty else R.id.snipt_w_b_empty
+
+        if (items.length() == 0) {
+            rv.setViewVisibility(emptyId, View.VISIBLE)
+            rv.setTextViewText(emptyId, emptyText)
+            openApp(ctx, "inbox", widgetId * 100 + 1)?.let { rv.setOnClickPendingIntent(emptyId, it) }
+            for (i in 0 until maxRows) rv.setViewVisibility(rows[i], View.GONE)
+            return
+        }
+        rv.setViewVisibility(emptyId, View.GONE)
+        for (i in 0 until maxRows) {
+            val o = items.optJSONObject(i)
+            if (o == null) {
+                rv.setViewVisibility(rows[i], View.GONE)
+                continue
+            }
+            rv.setViewVisibility(rows[i], View.VISIBLE)
+            bindRow(
+                ctx, rv, widgetId, o, previews, accent, now,
+                rows[i], avatars[i], titles[i], dots[i], times[i], bodies[i], copies[i],
+                widgetId * 100 + page * 10 + i + 10,
+                widgetId * 100 + page * 10 + i + 50
+            )
+        }
+    }
+
+    private fun bindRow(
+        ctx: Context,
+        rv: RemoteViews,
+        widgetId: Int,
+        o: JSONObject,
+        previews: Boolean,
+        accent: Int?,
+        now: Long,
+        rowId: Int,
+        avatarId: Int,
+        titleId: Int,
+        dotId: Int,
+        timeId: Int,
+        bodyId: Int,
+        copyId: Int,
+        rowReq: Int,
+        copyReq: Int,
+    ) {
+        val title = o.optString("title")
+        val shownBody = if (previews) o.optString("body") else ctx.getString(R.string.snipt_widget_hidden)
+        val ts = o.optLong("ts")
+        val relTime = if (ts > 0L) {
+            DateUtils.getRelativeTimeSpanString(ts, now, DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
+        } else ""
+        val unread = o.optBoolean("unread", false)
+        val otp = o.optBoolean("otp", false)
+        val threadId = o.optLong("threadId", -1L)
+        val msgId = o.optLong("msgId", -1L)
+        val address = o.optString("address", "")
+
+        val (avatarRes, initial) = avatarFor(title)
+        rv.setInt(avatarId, "setBackgroundResource", avatarRes)
+        rv.setTextViewText(avatarId, initial)
+        rv.setTextViewText(titleId, title)
+        rv.setTextViewText(bodyId, shownBody)
+        rv.setTextViewText(timeId, relTime)
+        rv.setViewVisibility(dotId, if (unread) View.VISIBLE else View.GONE)
+        if (unread && Build.VERSION.SDK_INT >= 31 && accent != null) {
+            rv.setColorStateList(dotId, "setImageTintList", ColorStateList.valueOf(accent))
+        }
+
+        val rowDesc = if (unread) {
+            ctx.getString(R.string.snipt_widget_row_desc_unread, title, relTime, shownBody)
+        } else {
+            ctx.getString(R.string.snipt_widget_row_desc, title, relTime, shownBody)
+        }
+        rv.setContentDescription(rowId, rowDesc)
+        openApp(ctx, "inbox", if (threadId > 0L) rowReq else widgetId * 100 + 1, threadId)?.let {
+            rv.setOnClickPendingIntent(rowId, it)
+        }
+
+        val canCopy = otp && msgId > 0L && threadId > 0L && address.isNotEmpty()
+        if (canCopy) {
+            rv.setViewVisibility(copyId, View.VISIBLE)
+            rv.setContentDescription(copyId, ctx.getString(R.string.snipt_widget_copy_desc, title))
+            if (Build.VERSION.SDK_INT >= 31 && accent != null) {
+                rv.setColorStateList(copyId, "setBackgroundTintList", ColorStateList.valueOf(accent))
+                rv.setTextColor(copyId, onAccentColor(accent))
+            }
+            rv.setOnClickPendingIntent(copyId, copyOtpIntent(ctx, msgId, address, threadId, copyReq))
+        } else {
+            rv.setViewVisibility(copyId, View.GONE)
+        }
     }
 
     // ---- Budget widget ----------------------------------------------------
 
-    private val CAT_ROWS = intArrayOf(R.id.snipt_b_cat0, R.id.snipt_b_cat1, R.id.snipt_b_cat2)
-    private val CAT_NAMES = intArrayOf(R.id.snipt_b_cat0_name, R.id.snipt_b_cat1_name, R.id.snipt_b_cat2_name)
-    private val CAT_AMTS = intArrayOf(R.id.snipt_b_cat0_amt, R.id.snipt_b_cat1_amt, R.id.snipt_b_cat2_amt)
-    private val CAT_BARS = intArrayOf(R.id.snipt_b_cat0_bar, R.id.snipt_b_cat1_bar, R.id.snipt_b_cat2_bar)
+    fun renderBudget(ctx: Context, mgr: AppWidgetManager, ids: IntArray, snap: JSONObject? = load(ctx)) {
+        val b = snap?.optJSONObject("budget")
+        val accent = parseAccent(snap)
+        for (widgetId in ids) {
+            val mRv = buildBudgetRv(ctx, R.layout.snipt_widget_budget, 1, widgetId, snap, b, accent, compactLeft = false)
+            if (Build.VERSION.SDK_INT >= 31) {
+                val sRv = buildBudgetRv(ctx, R.layout.snipt_widget_budget_s, 0, widgetId, snap, b, accent, compactLeft = true)
+                val lRv = buildBudgetRv(ctx, R.layout.snipt_widget_budget_l, 3, widgetId, snap, b, accent, compactLeft = false)
+                mgr.updateAppWidget(
+                    widgetId,
+                    RemoteViews(mapOf(SizeF(110f, 110f) to sRv, SizeF(180f, 110f) to mRv, SizeF(180f, 200f) to lRv))
+                )
+            } else {
+                mgr.updateAppWidget(widgetId, mRv)
+            }
+        }
+    }
 
-    fun renderBudget(ctx: Context, mgr: AppWidgetManager, ids: IntArray) {
-        val rv = RemoteViews(ctx.packageName, R.layout.snipt_widget_budget)
-        val b = load(ctx)?.optJSONObject("budget")
-        if (b == null) {
-            rv.setTextViewText(R.id.snipt_b_label, ctx.getString(R.string.snipt_widget_budget))
-            rv.setTextViewText(R.id.snipt_b_spent, "—")
-            rv.setTextViewText(R.id.snipt_b_of, ctx.getString(R.string.snipt_widget_open_app))
-            rv.setTextViewText(R.id.snipt_b_left, "")
-            rv.setProgressBar(R.id.snipt_b_bar, 100, 0, false)
-            for (r in CAT_ROWS) rv.setViewVisibility(r, View.GONE)
+    private fun buildBudgetRv(
+        ctx: Context,
+        layoutId: Int,
+        maxCats: Int,
+        widgetId: Int,
+        snap: JSONObject?,
+        b: JSONObject?,
+        accent: Int?,
+        compactLeft: Boolean,
+    ): RemoteViews {
+        val rv = RemoteViews(ctx.packageName, layoutId)
+        if (snap == null || b == null) {
+            val label = ctx.getString(R.string.snipt_widget_budget)
+            val msg = if (snap == null) ctx.getString(R.string.snipt_widget_open_app) else ctx.getString(R.string.snipt_widget_set_budget)
+            rv.setTextViewText(R.id.snipt_b_label, label)
+            rv.setTextViewText(R.id.snipt_b_pct, if (snap == null) "—" else "0%")
+            rv.setProgressBar(R.id.snipt_b_ring, 1000, 0, false)
+            rv.setContentDescription(R.id.snipt_b_ring, ctx.getString(R.string.snipt_widget_ring_desc, 0, label))
+            if (!compactLeft) {
+                rv.setTextViewText(R.id.snipt_b_amount, if (snap == null) "—" else msg)
+                rv.setTextViewText(R.id.snipt_b_left, if (snap == null) msg else "")
+            } else {
+                rv.setTextViewText(R.id.snipt_b_left, msg)
+            }
+            for (i in 0 until maxCats) rv.setViewVisibility(CAT_ROWS[i], View.GONE)
         } else {
+            val label = b.optString("label", ctx.getString(R.string.snipt_widget_budget))
             val spent = b.optDouble("spent", 0.0)
             val limit = b.optDouble("limit", 0.0)
-            val pct = if (limit > 0) (spent / limit * 100).coerceIn(0.0, 999.0) else 0.0
-            val over = limit > 0 && spent > limit
-            rv.setTextViewText(R.id.snipt_b_label, b.optString("label", ctx.getString(R.string.snipt_widget_budget)))
-            rv.setTextViewText(R.id.snipt_b_spent, inr(spent))
-            rv.setTextViewText(R.id.snipt_b_of, ctx.getString(R.string.snipt_widget_of, inr(limit)))
-            rv.setTextViewText(
-                R.id.snipt_b_left,
-                if (over) ctx.getString(R.string.snipt_widget_over, inr(spent - limit))
-                else ctx.getString(R.string.snipt_widget_left, inr(limit - spent))
-            )
+            val daysLeft = maxOf(1, b.optInt("daysLeft", 1))
+            val pct = if (limit > 0.0) (spent / limit * 100.0).coerceIn(0.0, 999.0) else 0.0
+            val over = limit > 0.0 && spent > limit
+            val left = maxOf(0.0, limit - spent)
+            val daily = if (over) 0.0 else left / daysLeft
+
+            rv.setTextViewText(R.id.snipt_b_label, label)
             rv.setTextViewText(R.id.snipt_b_pct, "${pct.roundToLong()}%")
-            rv.setProgressBar(R.id.snipt_b_bar, 1000, (pct * 10).toInt().coerceAtMost(1000), false)
-            tint(ctx, rv, R.id.snipt_b_bar, over || pct >= 90)
+            rv.setProgressBar(R.id.snipt_b_ring, 1000, (pct * 10.0).toInt().coerceIn(0, 1000), false)
+            rv.setContentDescription(R.id.snipt_b_ring, ctx.getString(R.string.snipt_widget_ring_desc, pct.roundToLong().toInt(), label))
+            tintProgress(ctx, rv, R.id.snipt_b_ring, pct, over, accent)
+
+            val leftText = when {
+                over -> ctx.getString(R.string.snipt_widget_over, inr(spent - limit))
+                compactLeft -> ctx.getString(R.string.snipt_widget_left, inr(left))
+                else -> ctx.getString(R.string.snipt_widget_left_days, inr(left), daysLeft, inr(daily))
+            }
+            if (!compactLeft) {
+                rv.setTextViewText(R.id.snipt_b_amount, ctx.getString(R.string.snipt_widget_amount_of, inr(spent), inr(limit)))
+            }
+            rv.setTextViewText(R.id.snipt_b_left, leftText)
+            rv.setTextColor(R.id.snipt_b_left, ctx.getColor(if (over) R.color.snipt_w_warn else R.color.snipt_w_text2))
+
             val cats = b.optJSONArray("categories") ?: JSONArray()
-            for (i in CAT_ROWS.indices) {
+            for (i in 0 until maxCats) {
                 val c = cats.optJSONObject(i)
                 if (c == null) {
                     rv.setViewVisibility(CAT_ROWS[i], View.GONE)
@@ -179,21 +663,28 @@ object SniptWidgets {
                 }
                 val cs = c.optDouble("spent", 0.0)
                 val cl = c.optDouble("limit", 0.0)
-                val cp = if (cl > 0) (cs / cl * 1000).coerceIn(0.0, 1000.0).toInt() else 0
+                val cpct = if (cl > 0.0) (cs / cl * 100.0).coerceIn(0.0, 999.0) else 0.0
+                val cOver = cl > 0.0 && cs > cl
                 rv.setViewVisibility(CAT_ROWS[i], View.VISIBLE)
                 rv.setTextViewText(CAT_NAMES[i], c.optString("name"))
                 rv.setTextViewText(CAT_AMTS[i], "${inr(cs)} / ${inr(cl)}")
-                rv.setProgressBar(CAT_BARS[i], 1000, cp, false)
-                tint(ctx, rv, CAT_BARS[i], cl > 0 && cs >= cl * 0.9)
+                rv.setProgressBar(CAT_BARS[i], 1000, (cpct * 10.0).toInt().coerceIn(0, 1000), false)
+                tintProgress(ctx, rv, CAT_BARS[i], cpct, cOver, accent)
             }
         }
-        openApp(ctx, "finance", 42)?.let { rv.setOnClickPendingIntent(R.id.snipt_b_root, it) }
-        mgr.updateAppWidget(ids, rv)
+        openApp(ctx, "finance", widgetId * 100 + 4)?.let {
+            rv.setOnClickPendingIntent(android.R.id.background, it)
+        }
+        return rv
     }
 
-    private fun tint(ctx: Context, rv: RemoteViews, id: Int, warn: Boolean) {
+    private fun tintProgress(ctx: Context, rv: RemoteViews, id: Int, pct: Double, over: Boolean, accent: Int?) {
         if (Build.VERSION.SDK_INT < 31) return
-        val color = ctx.getColor(if (warn) R.color.snipt_w_warn else R.color.snipt_w_accent)
+        val color = when {
+            over || pct >= 100.0 -> ctx.getColor(R.color.snipt_w_warn)
+            pct >= 75.0 -> ctx.getColor(R.color.snipt_w_amber)
+            else -> accent ?: ctx.getColor(R.color.snipt_w_accent)
+        }
         rv.setColorStateList(id, "setProgressTintList", ColorStateList.valueOf(color))
     }
 }
@@ -201,6 +692,21 @@ object SniptWidgets {
 class SmsWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, mgr: AppWidgetManager, ids: IntArray) {
         SniptWidgets.renderSms(context, mgr, ids)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == SniptWidgets.ACTION_SELECT_TAB) {
+            val tab = intent.getStringExtra(SniptWidgets.EXTRA_SELECT_TAB)
+            val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            if (tab != null) SniptWidgets.selectTab(context, id, tab)
+            return
+        }
+        super.onReceive(context, intent)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        SniptWidgets.removeWidgetPrefs(context, appWidgetIds)
+        super.onDeleted(context, appWidgetIds)
     }
 }
 

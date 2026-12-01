@@ -61,6 +61,7 @@ import {
   updateWidgets,
   type ComposeDraft,
 } from './api/telephony';
+import { buildWidgetSnapshot, paletteAccent, WIDGET_TABS } from './api/widgetSnapshot';
 import { DEFAULT_BUDGET_LIMITS } from './engine/budget';
 import {
   loadContacts,
@@ -525,11 +526,26 @@ export default function App() {
   useEffect(() => {
     if (platform !== 'android') return;
     const pull = () =>
-      takeComposeDraft(platform).then(({ draft: d, tab }) => {
+      takeComposeDraft(platform).then(({ draft: d, tab, threadId }) => {
         if (d) setDraft(d);
-        if (tab) {
+        if (tab === 'compose') {
+          setSelectedThread(null);
+          setActiveTab('inbox');
+          setNewMessageOpen(true);
+        } else if (tab === 'settings') {
+          setSelectedThread(null);
+          setSettingsGroup('Permissions');
+          setSettingsOpen(true);
+        } else if (tab) {
           setSelectedThread(null);
           setActiveTab(tab);
+          if (tab === 'inbox' && threadId !== null) {
+            getThread(threadId)
+              .then((row) => {
+                if (row) setSelectedThread(row);
+              })
+              .catch(() => {});
+          }
         }
       });
     pull();
@@ -946,38 +962,38 @@ export default function App() {
   };
 
   // Home-screen widgets (Android): masked, OTP-free snapshot after data
-  // changes, throttled. The budget is the current budget month.
+  // changes, throttled. The budget is the current budget period.
   useEffect(() => {
     if (platform !== 'android') return;
     const id = window.setTimeout(() => {
-      Promise.all([fetchBudgetStats(true), threadsPage('All', 'all', null, 6), fetchInboxCounts()])
-        .then(([b, page, c]) => {
-          const latest = page.threads
-            .filter((t) => t.classification.category !== 'Spam')
-            .slice(0, 3)
-            .map((t) => ({
-              title: t.displayName,
-              body: t.latestHasOtp ? 'Verification code' : t.preview,
-              ts: t.latestTs,
-            }));
-          const month = new Intl.DateTimeFormat('en-IN', { month: 'long' }).format(new Date());
-          const cats = [...b.categories]
-            .sort((x, y) => y.spent - x.spent)
-            .slice(0, 3)
-            .map((x) => ({ name: x.category, spent: x.spent, limit: x.limit }));
-          return updateWidgets(platform, {
-            v: 1,
-            updatedAt: Date.now(),
-            previews: prefs.widgetPreviews,
-            unread: c.unread,
-            latest,
-            budget: { label: `${month} budget`, spent: b.totalSpent, limit: b.totalBudget, categories: cats },
-          });
+      Promise.all([
+        fetchBudgetStats(true),
+        threadsPage('All', 'all', null, 6),
+        fetchInboxCounts(),
+        ...WIDGET_TABS.map((tab) => threadsPage('All', 'all', null, 6, tab)),
+      ])
+        .then(([b, allPage, c, ...tabPages]) => {
+          const tabThreads = Object.fromEntries(WIDGET_TABS.map((tab, i) => [tab, tabPages[i].threads]));
+          return updateWidgets(
+            platform,
+            buildWidgetSnapshot({
+              allThreads: allPage.threads,
+              tabThreads,
+              counts: c,
+              budget: b,
+              budgetPeriod,
+              contacts,
+              contactsGranted,
+              previews: prefs.widgetPreviews,
+              accent: paletteAccent(prefs.colorPalette, theme),
+              now: Date.now(),
+            })
+          );
         })
         .catch(() => {});
     }, 1200);
     return () => window.clearTimeout(id);
-  }, [platform, version, prefs.widgetPreviews]);
+  }, [platform, version, prefs.widgetPreviews, prefs.colorPalette, theme, contacts, contactsGranted, budgetPeriod]);
 
   const handleLoadSample = () => {
     setIsLoadingSample(true);

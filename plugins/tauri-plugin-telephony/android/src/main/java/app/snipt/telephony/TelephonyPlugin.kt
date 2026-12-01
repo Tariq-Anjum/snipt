@@ -169,8 +169,10 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
 
     companion object {
         @Volatile var pendingCompose: Compose? = null
-        /** Tab requested by a widget tap ("inbox" / "finance"). */
+        /** Tab requested by a widget tap ("inbox" / "finance" / "compose" / "settings"). */
         @Volatile var pendingTab: String? = null
+        /** Thread requested by a widget row tap. */
+        @Volatile var pendingThreadId: Long? = null
         /** Largest backup the shell hands to Rust (a phone-sized limit; the core accepts up to 256 MiB). */
         const val MAX_BACKUP_BYTES = 64 * 1024 * 1024
     }
@@ -708,13 +710,16 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         pendingCompose = null
         val tab = pendingTab ?: ""
         pendingTab = null
-        if (c == null) invoke.resolve(JSObject().put("present", false).put("tab", tab))
-        else invoke.resolve(
-            JSObject().put("present", true).put("address", c.address).put("body", c.body).put("tab", tab)
-        )
+        val threadId = pendingThreadId
+        pendingThreadId = null
+        val out = JSObject().put("tab", tab)
+        if (threadId != null && threadId > 0L) out.put("threadId", threadId)
+        if (c == null) out.put("present", false)
+        else out.put("present", true).put("address", c.address).put("body", c.body)
+        invoke.resolve(out)
     }
 
-    /** Widget taps reuse the compose hand-off: stash the tab, ping the UI. */
+    /** Widget taps reuse the compose hand-off: stash the tab/thread, ping the UI. */
     override fun onNewIntent(intent: Intent) {
         if (takeWidgetTab(intent)) {
             val ctx = activity.applicationContext
@@ -724,9 +729,12 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun takeWidgetTab(intent: Intent?): Boolean {
         val tab = intent?.getStringExtra(SniptWidgets.EXTRA_TAB) ?: return false
-        if (tab != "inbox" && tab != "finance") return false
+        if (tab != "inbox" && tab != "finance" && tab != "compose" && tab != "settings") return false
         intent.removeExtra(SniptWidgets.EXTRA_TAB)
         pendingTab = tab
+        val tid = intent.getLongExtra(SniptWidgets.EXTRA_THREAD, -1L)
+        intent.removeExtra(SniptWidgets.EXTRA_THREAD)
+        pendingThreadId = if (tab == "inbox" && tid > 0L) tid else null
         return true
     }
 

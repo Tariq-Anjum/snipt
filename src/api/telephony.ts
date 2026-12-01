@@ -3,6 +3,9 @@ import type {
   Capabilities, CompanionMessageEvent, NativeMessagingPrefs, NativeNotificationSettings, NativeVaultResult, PhoneContact,
   PhonePermission, TelephonyStatus,
 } from './types';
+import type { WidgetSnapshot } from './widgetSnapshot';
+
+export type { WidgetSnapshot };
 
 // Android shell (tauri-plugin-telephony). Every helper is a no-op / null off
 // Android, so callers do not branch on platform themselves.
@@ -111,22 +114,31 @@ export interface ComposeDraft {
 export interface ComposeHandoff {
   draft: ComposeDraft | null;
   /** Tab a home-screen widget tap asked for. */
-  tab: 'inbox' | 'finance' | null;
+  tab: 'inbox' | 'finance' | 'compose' | 'settings' | null;
+  /** Thread a home-screen widget row asked to open. */
+  threadId: number | null;
 }
 
-/** Draft handed over by another app (SENDTO sms:/smsto:, SEND text), or a widget tab. */
+/** Draft handed over by another app (SENDTO sms:/smsto:, SEND text), or a widget tab/thread. */
 export async function takeComposeDraft(
   platform: Capabilities['platform']
 ): Promise<ComposeHandoff> {
-  const none: ComposeHandoff = { draft: null, tab: null };
+  const none: ComposeHandoff = { draft: null, tab: null, threadId: null };
   if (!onAndroid(platform)) return none;
   try {
-    const d = await call<{ present: boolean; address: string; body: string; tab?: string }>(
+    const d = await call<{ present: boolean; address: string; body: string; tab?: string; threadId?: number }>(
       'plugin:telephony|take_compose'
     );
+    const tab =
+      d.tab === 'inbox' || d.tab === 'finance' || d.tab === 'compose' || d.tab === 'settings'
+        ? d.tab
+        : null;
+    const threadId =
+      typeof d.threadId === 'number' && Number.isFinite(d.threadId) && d.threadId > 0 ? d.threadId : null;
     return {
       draft: d.present ? { address: d.address, body: d.body } : null,
-      tab: d.tab === 'inbox' || d.tab === 'finance' ? d.tab : null,
+      tab,
+      threadId,
     };
   } catch {
     return none;
@@ -177,21 +189,7 @@ export async function setSystemBars(
   }
 }
 
-/** Home-screen widget snapshot. Built by the UI from masked, OTP-free data. */
-export interface WidgetSnapshot {
-  v: 1;
-  updatedAt: number;
-  previews: boolean;
-  unread: number;
-  latest: Array<{ title: string; body: string; ts: number }>;
-  budget: {
-    label: string;
-    spent: number;
-    limit: number;
-    categories: Array<{ name: string; spent: number; limit: number }>;
-  } | null;
-}
-
+/** Home-screen widget snapshot is defined in `./widgetSnapshot` (`WidgetSnapshot`). */
 export async function updateWidgets(
   platform: Capabilities['platform'],
   snapshot: WidgetSnapshot
