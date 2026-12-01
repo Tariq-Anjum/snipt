@@ -63,6 +63,18 @@ impl<R: Runtime> Telephony<R> {
         self.call("updateWidgets", req)
     }
 
+    pub fn widget_epoch(&self) -> crate::Result<WidgetEpochResult> {
+        self.call("widgetEpoch", ())
+    }
+
+    pub fn sync_widget_contacts(&self, req: WidgetContactsRequest) -> crate::Result<Done> {
+        self.call("syncWidgetContacts", req)
+    }
+
+    pub fn unvault_threads(&self, ids: ThreadIds) -> crate::Result<Done> {
+        self.call("unvaultThreads", ids)
+    }
+
     pub fn set_back_handler(&self, req: BackRequest) -> crate::Result<Done> {
         self.call("setBackHandler", req)
     }

@@ -51,17 +51,19 @@ import { devImportSeed } from './api/dev';
 import {
   acquireVaultSecure,
   copySensitive,
+  getWidgetEpoch,
   importMissing,
   onNativeEvents,
   openUrl,
   requestDefaultSmsRole,
   setSecure,
   setSystemBars,
+  syncWidgetContacts,
   takeComposeDraft,
   updateWidgets,
   type ComposeDraft,
 } from './api/telephony';
-import { buildWidgetSnapshot, paletteAccent, WIDGET_TABS } from './api/widgetSnapshot';
+import { buildWidgetSnapshot, paletteAccent, savedContactsMirror, WIDGET_TABS } from './api/widgetSnapshot';
 import { DEFAULT_BUDGET_LIMITS } from './engine/budget';
 import {
   loadContacts,
@@ -961,20 +963,31 @@ export default function App() {
       .catch(() => setNotice('Could not restore the default limits.'));
   };
 
+  // Mirror Snipt-saved contacts to widget prefs immediately on start and when saved contacts change.
+  useEffect(() => {
+    if (platform !== 'android') return;
+    void syncWidgetContacts(platform, savedContactsMirror(localContacts));
+  }, [platform, localContacts]);
+
   // Home-screen widgets (Android): masked, OTP-free snapshot after data
   // changes, throttled. The budget is the current budget period.
   useEffect(() => {
     if (platform !== 'android') return;
+    let cancelled = false;
     const id = window.setTimeout(() => {
-      Promise.all([
-        fetchBudgetStats(true),
-        threadsPage('All', 'all', null, 6),
-        fetchInboxCounts(),
-        ...WIDGET_TABS.map((tab) => threadsPage('All', 'all', null, 6, tab)),
-      ])
-        .then(([b, allPage, c, ...tabPages]) => {
+      void (async () => {
+        try {
+          const epoch = await getWidgetEpoch(platform);
+          if (cancelled) return;
+          const [b, allPage, c, ...tabPages] = await Promise.all([
+            fetchBudgetStats(true),
+            threadsPage('All', 'all', null, 6),
+            fetchInboxCounts(),
+            ...WIDGET_TABS.map((tab) => threadsPage('All', 'all', null, 6, tab)),
+          ]);
+          if (cancelled) return;
           const tabThreads = Object.fromEntries(WIDGET_TABS.map((tab, i) => [tab, tabPages[i].threads]));
-          return updateWidgets(
+          await updateWidgets(
             platform,
             buildWidgetSnapshot({
               allThreads: allPage.threads,
@@ -987,12 +1000,18 @@ export default function App() {
               previews: prefs.widgetPreviews,
               accent: paletteAccent(prefs.colorPalette, theme),
               now: Date.now(),
-            })
+            }),
+            epoch
           );
-        })
-        .catch(() => {});
+        } catch {
+          // ignore transient widget update errors
+        }
+      })();
     }, 1200);
-    return () => window.clearTimeout(id);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
   }, [platform, version, prefs.widgetPreviews, prefs.colorPalette, theme, contacts, contactsGranted, budgetPeriod]);
 
   const handleLoadSample = () => {

@@ -98,6 +98,20 @@ pub struct SystemBarsRequest {
 #[serde(rename_all = "camelCase")]
 pub struct WidgetRequest {
     pub snapshot: String,
+    #[serde(default)]
+    pub epoch: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetEpochResult {
+    pub epoch: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetContactsRequest {
+    pub contacts: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

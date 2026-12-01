@@ -2,7 +2,7 @@
 // Run: npx tsx --test src/api/telephony.test.ts
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { acquireVaultSecure, copySensitive, takeComposeDraft } from './telephony';
+import { acquireVaultSecure, copySensitive, getWidgetEpoch, syncWidgetContacts, takeComposeDraft } from './telephony';
 import { PENDING_CAPABILITIES } from './types';
 
 test('startup placeholder never counts as an acquired vault', async () => {
@@ -26,4 +26,9 @@ test('a confirmed desktop platform has no capture protection to wait for', async
 test('takeComposeDraft returns empty handoff with null threadId off Android', async () => {
   assert.deepEqual(await takeComposeDraft('linux'), { draft: null, tab: null, threadId: null });
   assert.deepEqual(await takeComposeDraft('pending'), { draft: null, tab: null, threadId: null });
+});
+
+test('widget epoch and contact mirror helpers are safe no-ops off Android', async () => {
+  assert.equal(await getWidgetEpoch('linux'), 0);
+  assert.equal(await syncWidgetContacts('linux', { '9845012345': 'Aarav Mehta' }), false);
 });

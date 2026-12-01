@@ -10,6 +10,8 @@ permissions = [
   "allow-display-boost",
   "allow-set-system-bars",
   "allow-update-widgets",
+  "allow-widget-epoch",
+  "allow-sync-widget-contacts",
   "allow-import-inbox",
   "allow-take-compose",
   "allow-request-permissions",

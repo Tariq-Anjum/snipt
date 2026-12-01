@@ -9,6 +9,8 @@ const COMMANDS: &[&str] = &[
     "display_boost",
     "set_system_bars",
     "update_widgets",
+    "widget_epoch",
+    "sync_widget_contacts",
     "import_inbox",
     "take_compose",
     "request_permissions",

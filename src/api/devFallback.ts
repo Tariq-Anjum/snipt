@@ -143,12 +143,18 @@ function counts(slot: 'all' | 0 | 1): InboxCounts {
   const live = ts.filter((t) => !t.isArchived);
   const cat = (c: string) => live.filter((t) => t.classification.category === c).length;
   const tabs = Object.fromEntries(INBOX_TABS.map(tab => [tab, 0])) as Record<InboxTab, number>;
+  const tabUnread = Object.fromEntries(INBOX_TABS.map(tab => [tab, 0])) as Record<InboxTab, number>;
   let latestOtpTs: number | null = null;
   for (const thread of visible) {
     if (thread.isBlocked || thread.isArchived) continue;
     if (slot === 'all' || slot === thread.simSlot) {
+      const tab = latestInboxTab(thread);
       tabs.All += 1;
-      tabs[latestInboxTab(thread)] += 1;
+      tabs[tab] += 1;
+      if (thread.classification.category !== 'Spam') {
+        tabUnread.All += thread.unreadCount;
+        tabUnread[tab] += thread.unreadCount;
+      }
     }
     for (const p of thread.messages) {
       if (p.otp && !p.sms.isOutgoing && (slot === 'all' || slot === p.sms.simSlot)) {
@@ -158,6 +164,7 @@ function counts(slot: 'all' | 0 | 1): InboxCounts {
   }
   return {
     tabs,
+    tabUnread,
     latestOtpTs,
     totalMessages: state.messages.length,
     unread: live

@@ -770,3 +770,36 @@ fn notification_mark_read_covers_the_conversation_up_to_that_message() {
     assert!(c.read_targets(ids[2]).unwrap().is_empty());
     assert!(!c.mark_read_through(-5).unwrap());
 }
+
+#[test]
+fn tab_unread_counts_sums_beyond_first_six_threads_and_skips_vault_and_spam() {
+    let mut c = Core::with_capabilities(Store::open_in_memory(330).unwrap(), phone_caps());
+    let base = now() - 120_000;
+    let mut vaulted_thread = None;
+    for i in 0..8 {
+        let mut msg = incoming_at(&format!("+9198000000{i:02}"), &format!("Hello {i}"), base + i * 1000);
+        msg.is_known_contact = true;
+        msg.contact_name = Some(format!("Friend {i}"));
+        let res = c.ingest_incoming(&msg, Some(100 + i)).unwrap();
+        if i == 0 {
+            vaulted_thread = Some(res.thread.thread_id);
+        }
+    }
+    // Ingest a fresh OTP message (counts in OTP tab, not Personal).
+    c.ingest_incoming(
+        &incoming_at("VM-VERIFY", "Your OTP is 482910 for login", now()),
+        Some(200),
+    )
+    .unwrap();
+    // Vault one of the 8 Personal threads.
+    c.set_vault_session(60_000, Some(zeroize::Zeroizing::new([7u8; 32]))).unwrap();
+    c.set_threads_vaulted(&[vaulted_thread.unwrap()], true).unwrap();
+
+    let page = c.threads_page_with_tab("All", Some(sms_types::InboxTab::Personal), None, None, Some(6)).unwrap();
+    assert_eq!(page.threads.len(), 6);
+    let unread = c.tab_unread_counts(None).unwrap();
+    assert_eq!(unread.get(&sms_types::InboxTab::Personal).copied(), Some(7));
+    assert_eq!(unread.get(&sms_types::InboxTab::Otp).copied(), Some(1));
+    assert_eq!(unread.get(&sms_types::InboxTab::All).copied(), Some(8));
+    assert!(!unread.contains_key(&sms_types::InboxTab::Vault));
+}

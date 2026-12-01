@@ -172,6 +172,13 @@ pub async fn set_threads_vaulted<R: Runtime>(
 ) -> CmdResult<VaultMoveOutcome> {
     let moved = thread_ids.clone();
     let saved = state.run(move |c| c.set_threads_vaulted(&thread_ids, vaulted)).await?;
+    if !vaulted && cfg!(target_os = "android") && !moved.is_empty() {
+        let _ = native(&app, move |a| {
+            a.telephony().unvault_threads(ThreadIds { thread_ids: moved })
+        })
+        .await;
+        return Ok(finish_vault_move(saved, false, || async { None }).await);
+    }
     Ok(finish_vault_move(saved, vaulted && cfg!(target_os = "android"), || {
         let thread_ids = moved.clone();
         let app = &app;
@@ -328,9 +335,27 @@ pub async fn get_thread(
     state.run(move |c| c.get_thread(thread_id)).await
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxCountsResponse {
+    #[serde(flatten)]
+    base: InboxCounts,
+    tab_unread: std::collections::BTreeMap<sms_types::InboxTab, i64>,
+}
+
 #[tauri::command]
-pub async fn inbox_counts(state: State<'_, AppState>, sim: Option<u8>) -> CmdResult<InboxCounts> {
-    state.run(move |c| c.inbox_counts(sim)).await
+pub async fn inbox_counts(
+    state: State<'_, AppState>,
+    sim: Option<u8>,
+) -> CmdResult<InboxCountsResponse> {
+    state
+        .run(move |c| {
+            Ok(InboxCountsResponse {
+                base: c.inbox_counts(sim)?,
+                tab_unread: c.tab_unread_counts(sim)?,
+            })
+        })
+        .await
 }
 
 #[tauri::command]

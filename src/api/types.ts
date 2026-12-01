@@ -216,6 +216,7 @@ export interface InboxCounts {
   unread: number;
   filters: Record<InboxFilter, number>;
   tabs?: Record<InboxTab, number>;
+  tabUnread?: Partial<Record<InboxTab, number>>;
   latestOtpTs?: number | null;
   capacity: number;
 }

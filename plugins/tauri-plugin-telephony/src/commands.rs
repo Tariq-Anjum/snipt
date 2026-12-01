@@ -77,12 +77,31 @@ const MAX_WIDGET_SNAPSHOT: usize = 16 * 1024;
 pub(crate) async fn update_widgets<R: Runtime>(
     app: AppHandle<R>,
     snapshot: String,
+    epoch: Option<i64>,
 ) -> Result<Done> {
     if snapshot.len() > MAX_WIDGET_SNAPSHOT {
         return Ok(Done { ok: false });
     }
     blocking(app, move |a| {
-        a.telephony().update_widgets(WidgetRequest { snapshot })
+        a.telephony()
+            .update_widgets(WidgetRequest { snapshot, epoch })
+    })
+    .await
+}
+
+#[command]
+pub(crate) async fn widget_epoch<R: Runtime>(app: AppHandle<R>) -> Result<WidgetEpochResult> {
+    blocking(app, |a| a.telephony().widget_epoch()).await
+}
+
+#[command]
+pub(crate) async fn sync_widget_contacts<R: Runtime>(
+    app: AppHandle<R>,
+    contacts: std::collections::BTreeMap<String, String>,
+) -> Result<Done> {
+    blocking(app, move |a| {
+        a.telephony()
+            .sync_widget_contacts(WidgetContactsRequest { contacts })
     })
     .await
 }

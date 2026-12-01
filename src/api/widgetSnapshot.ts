@@ -1,5 +1,5 @@
 import { getCycleWindow, type BudgetPlannerSummary } from '../engine/budget';
-import { threadTitle, type SavedContact } from '../engine/contacts';
+import { normalizePhone, threadTitle, type SavedContact } from '../engine/contacts';
 import type { ColorPalette } from '../components/TopBar';
 import { otpTabExpires } from './inboxTiming';
 import type { InboxTabCounts } from './inboxTabs';
@@ -63,7 +63,7 @@ export function paletteAccent(palette: ColorPalette, theme: 'light' | 'dark'): s
 export interface BuildWidgetSnapshotInput {
   allThreads: ThreadRow[];
   tabThreads: Partial<Record<string, ThreadRow[]>>;
-  counts: Pick<InboxTabCounts, 'unread' | 'tabs' | 'latestOtpTs' | 'newestOtpMs'>;
+  counts: Pick<InboxTabCounts, 'unread' | 'tabs' | 'tabUnread' | 'latestOtpTs' | 'newestOtpMs'>;
   budget: BudgetPlannerSummary | null;
   budgetPeriod?: BudgetPeriod;
   contacts: SavedContact[];
@@ -108,7 +108,7 @@ function budgetPeriodMeta(budgetPeriod: BudgetPeriod | undefined, now: number): 
 
 function buildWidgetTabs(
   tabThreads: Partial<Record<string, ThreadRow[]>>,
-  counts: Pick<InboxTabCounts, 'tabs'>,
+  counts: Pick<InboxTabCounts, 'tabs' | 'tabUnread'>,
   contacts: SavedContact[],
   contactsGranted: boolean,
   previews: boolean,
@@ -125,11 +125,22 @@ function buildWidgetTabs(
     const tabCount = counts.tabs?.[tab] ?? nonSpam.length;
     if (tabCount <= 0 || nonSpam.length === 0) continue;
     tabs[tab] = {
-      unread: nonSpam.reduce((sum, t) => sum + Math.max(0, t.unreadCount), 0),
+      unread: counts.tabUnread?.[tab] ?? nonSpam.reduce((sum, t) => sum + Math.max(0, t.unreadCount), 0),
       items: nonSpam.slice(0, 4).map((t) => toWidgetItem(t, contacts, contactsGranted, previews)),
     };
   }
   return tabs;
+}
+
+export function savedContactsMirror(contacts: SavedContact[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const c of contacts) {
+    if (/^c[1-7]$/.test(c.id)) continue;
+    const norm = normalizePhone(c.normalizedPhone || c.phone);
+    const name = c.name.trim();
+    if (norm.length >= 10 && name) out[norm] = name;
+  }
+  return out;
 }
 
 function buildWidgetBudget(

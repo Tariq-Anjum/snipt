@@ -48,6 +48,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::display_boost,
             commands::set_system_bars,
             commands::update_widgets,
+            commands::widget_epoch,
+            commands::sync_widget_contacts,
             commands::import_inbox,
             commands::take_compose,
             commands::request_permissions,

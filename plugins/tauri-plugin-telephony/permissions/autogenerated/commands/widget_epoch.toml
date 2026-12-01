@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-widget-epoch"
+description = "Enables the widget_epoch command without any pre-configured scope."
+commands.allow = ["widget_epoch"]
+
+[[permission]]
+identifier = "deny-widget-epoch"
+description = "Denies the widget_epoch command without any pre-configured scope."
+commands.deny = ["widget_epoch"]

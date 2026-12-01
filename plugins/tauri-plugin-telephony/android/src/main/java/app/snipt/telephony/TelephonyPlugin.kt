@@ -68,6 +68,12 @@ class SystemBarsArgs {
 @InvokeArg
 class WidgetArgs {
     var snapshot: String = ""
+    var epoch: Long? = null
+}
+
+@InvokeArg
+class WidgetContactsArgs {
+    var contacts: Map<String, String> = emptyMap()
 }
 
 @InvokeArg
@@ -605,12 +611,21 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
                 false
             }
             val widgets = try {
+                SniptWidgets.markVaulted(ctx, a.threadIds.toList(), true)
                 SniptWidgets.clearPreviews(ctx)
             } catch (_: RuntimeException) {
                 false
             }
             invoke.resolve(JSObject().put("notificationsCleared", notifications).put("widgetsCleared", widgets))
         }.start()
+    }
+
+    @Command
+    fun unvaultThreads(invoke: Invoke) {
+        val a = invoke.parseArgs(ThreadIdsArgs::class.java)
+        val ctx = activity.applicationContext
+        val ok = SniptWidgets.markVaulted(ctx, a.threadIds.toList(), false)
+        invoke.resolve(JSObject().put("ok", ok))
     }
 
     /** Per-row results (`ok` = verified read / gone); failures are kept by Rust. */
@@ -684,7 +699,19 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun updateWidgets(invoke: Invoke) {
         val a = invoke.parseArgs(WidgetArgs::class.java)
-        val ok = SniptWidgets.store(activity.applicationContext, a.snapshot)
+        val ok = SniptWidgets.store(activity.applicationContext, a.snapshot, a.epoch)
+        invoke.resolve(JSObject().put("ok", ok))
+    }
+
+    @Command
+    fun widgetEpoch(invoke: Invoke) {
+        invoke.resolve(JSObject().put("epoch", SniptWidgets.epoch(activity.applicationContext)))
+    }
+
+    @Command
+    fun syncWidgetContacts(invoke: Invoke) {
+        val a = invoke.parseArgs(WidgetContactsArgs::class.java)
+        val ok = SniptWidgets.storeSavedContacts(activity.applicationContext, a.contacts)
         invoke.resolve(JSObject().put("ok", ok))
     }
 
@@ -729,11 +756,14 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun takeWidgetTab(intent: Intent?): Boolean {
         val tab = intent?.getStringExtra(SniptWidgets.EXTRA_TAB) ?: return false
-        if (tab != "inbox" && tab != "finance" && tab != "compose" && tab != "settings") return false
-        intent.removeExtra(SniptWidgets.EXTRA_TAB)
-        pendingTab = tab
+        val token = intent.getStringExtra(SniptWidgets.EXTRA_TOKEN)
         val tid = intent.getLongExtra(SniptWidgets.EXTRA_THREAD, -1L)
+        intent.removeExtra(SniptWidgets.EXTRA_TAB)
         intent.removeExtra(SniptWidgets.EXTRA_THREAD)
+        intent.removeExtra(SniptWidgets.EXTRA_TOKEN)
+        if (!SniptWidgets.isValidLaunchToken(activity.applicationContext, token)) return false
+        if (tab != "inbox" && tab != "finance" && tab != "budget" && tab != "compose" && tab != "settings") return false
+        pendingTab = tab
         pendingThreadId = if (tab == "inbox" && tid > 0L) tid else null
         return true
     }

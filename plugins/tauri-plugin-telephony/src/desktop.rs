@@ -60,6 +60,18 @@ impl<R: Runtime> Telephony<R> {
         Ok(Done { ok: false })
     }
 
+    pub fn widget_epoch(&self) -> crate::Result<WidgetEpochResult> {
+        Ok(WidgetEpochResult { epoch: 0 })
+    }
+
+    pub fn sync_widget_contacts(&self, _req: WidgetContactsRequest) -> crate::Result<Done> {
+        Ok(Done { ok: false })
+    }
+
+    pub fn unvault_threads(&self, _ids: ThreadIds) -> crate::Result<Done> {
+        Ok(Done { ok: false })
+    }
+
     pub fn set_back_handler(&self, _req: BackRequest) -> crate::Result<Done> {
         Ok(Done { ok: false })
     }

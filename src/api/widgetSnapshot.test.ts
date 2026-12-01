@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { BudgetPlannerSummary } from '../engine/budget.ts';
 import type { SavedContact } from '../engine/contacts.ts';
 import type { ThreadRow } from './types.ts';
-import { buildWidgetSnapshot, paletteAccent } from './widgetSnapshot.ts';
+import { buildWidgetSnapshot, paletteAccent, savedContactsMirror } from './widgetSnapshot.ts';
 
 function makeThread(over: Partial<ThreadRow>): ThreadRow {
   return {
@@ -155,4 +155,41 @@ test('buildWidgetSnapshot hides OTP tab after 15 minutes', () => {
     assert.equal(snap.accent, '#f4f4f5');
     assert.equal('OTP' in snap.tabs, false);
     assert.equal(snap.budget, null);
+});
+
+test('buildWidgetSnapshot uses real tabUnread counts instead of summing the 6 fetched rows', () => {
+    const personalThreads = Array.from({ length: 6 }, (_, i) =>
+      makeThread({ threadId: 10 + i, latestMessageId: 1000 + i, unreadCount: 1 })
+    );
+    const snap = buildWidgetSnapshot({
+      allThreads: personalThreads,
+      tabThreads: { Personal: personalThreads },
+      counts: {
+        unread: 14,
+        tabs: { All: 14, OTP: 0, Personal: 12, Banking: 0, Transactions: 0, Trading: 0, Loyalty: 0, Promotion: 0, Vault: 0 },
+        tabUnread: { All: 14, Personal: 12 },
+        latestOtpTs: null,
+      },
+      budget: null,
+      contacts,
+      contactsGranted: true,
+      previews: true,
+      accent: paletteAccent('glass-os', 'light'),
+      now,
+    });
+
+    assert.equal(snap.tabs.Personal?.items.length, 4);
+    assert.equal(snap.tabs.Personal?.unread, 12);
+});
+
+test('savedContactsMirror excludes sample c1..c7 contacts and normalizes phone numbers', () => {
+    const mirror = savedContactsMirror([
+      ...contacts,
+      { id: 'c-user-1', name: 'Meera Iyer', phone: '+91 98111 22233', normalizedPhone: '9811122233' },
+      { id: 'c-user-2', name: 'Kabir', phone: '09876543210', normalizedPhone: '' },
+    ]);
+    assert.deepEqual(mirror, {
+      '9811122233': 'Meera Iyer',
+      '9876543210': 'Kabir',
+    });
 });

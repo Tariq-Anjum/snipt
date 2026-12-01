@@ -11,6 +11,8 @@ Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECU
 - `allow-display-boost`
 - `allow-set-system-bars`
 - `allow-update-widgets`
+- `allow-widget-epoch`
+- `allow-sync-widget-contacts`
 - `allow-import-inbox`
 - `allow-take-compose`
 - `allow-request-permissions`
@@ -509,6 +511,32 @@ Denies the status command without any pre-configured scope.
 <tr>
 <td>
 
+`telephony:allow-sync-widget-contacts`
+
+</td>
+<td>
+
+Enables the sync_widget_contacts command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-sync-widget-contacts`
+
+</td>
+<td>
+
+Denies the sync_widget_contacts command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `telephony:allow-take-compose`
 
 </td>
@@ -658,6 +686,32 @@ Enables the vault_reset command without any pre-configured scope.
 <td>
 
 Denies the vault_reset command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-widget-epoch`
+
+</td>
+<td>
+
+Enables the widget_epoch command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-widget-epoch`
+
+</td>
+<td>
+
+Denies the widget_epoch command without any pre-configured scope.
 
 </td>
 </tr>

@@ -336,6 +336,7 @@ object Notifier {
         i.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         if (tab != null) {
             i.putExtra(SniptWidgets.EXTRA_TAB, tab)
+            i.putExtra(SniptWidgets.EXTRA_TOKEN, SniptWidgets.launchToken(ctx))
             i.data = android.net.Uri.parse("snipt-notification://open/$tab")
         }
         return PendingIntent.getActivity(ctx, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

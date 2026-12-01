@@ -114,7 +114,7 @@ export interface ComposeDraft {
 export interface ComposeHandoff {
   draft: ComposeDraft | null;
   /** Tab a home-screen widget tap asked for. */
-  tab: 'inbox' | 'finance' | 'compose' | 'settings' | null;
+  tab: 'inbox' | 'finance' | 'budget' | 'compose' | 'settings' | null;
   /** Thread a home-screen widget row asked to open. */
   threadId: number | null;
 }
@@ -130,7 +130,7 @@ export async function takeComposeDraft(
       'plugin:telephony|take_compose'
     );
     const tab =
-      d.tab === 'inbox' || d.tab === 'finance' || d.tab === 'compose' || d.tab === 'settings'
+      d.tab === 'inbox' || d.tab === 'finance' || d.tab === 'budget' || d.tab === 'compose' || d.tab === 'settings'
         ? d.tab
         : null;
     const threadId =
@@ -192,13 +192,38 @@ export async function setSystemBars(
 /** Home-screen widget snapshot is defined in `./widgetSnapshot` (`WidgetSnapshot`). */
 export async function updateWidgets(
   platform: Capabilities['platform'],
-  snapshot: WidgetSnapshot
+  snapshot: WidgetSnapshot,
+  epoch?: number
 ): Promise<boolean> {
   if (!onAndroid(platform)) return false;
   try {
     const r = await call<{ ok: boolean }>('plugin:telephony|update_widgets', {
       snapshot: JSON.stringify(snapshot),
+      ...(epoch !== undefined ? { epoch } : {}),
     });
+    return r.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getWidgetEpoch(platform: Capabilities['platform']): Promise<number> {
+  if (!onAndroid(platform)) return 0;
+  try {
+    const r = await call<{ epoch: number }>('plugin:telephony|widget_epoch');
+    return typeof r.epoch === 'number' && Number.isFinite(r.epoch) ? r.epoch : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function syncWidgetContacts(
+  platform: Capabilities['platform'],
+  contacts: Record<string, string>
+): Promise<boolean> {
+  if (!onAndroid(platform)) return false;
+  try {
+    const r = await call<{ ok: boolean }>('plugin:telephony|sync_widget_contacts', { contacts });
     return r.ok === true;
   } catch {
     return false;

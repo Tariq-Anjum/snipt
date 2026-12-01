@@ -511,6 +511,18 @@
           "markdownDescription": "Denies the status command without any pre-configured scope."
         },
         {
+          "description": "Enables the sync_widget_contacts command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-sync-widget-contacts",
+          "markdownDescription": "Enables the sync_widget_contacts command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the sync_widget_contacts command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-sync-widget-contacts",
+          "markdownDescription": "Denies the sync_widget_contacts command without any pre-configured scope."
+        },
+        {
           "description": "Enables the take_compose command without any pre-configured scope.",
           "type": "string",
           "const": "allow-take-compose",
@@ -583,10 +595,22 @@
           "markdownDescription": "Denies the vault_reset command without any pre-configured scope."
         },
         {
-          "description": "Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECURE, display boost, system-bar icon style, home-screen widget snapshot, first-run provider import and the SENDTO draft hand-off.\n#### This default permission set includes:\n\n- `allow-request-default-sms-role`\n- `allow-status`\n- `allow-copy-sensitive`\n- `allow-set-secure`\n- `allow-display-boost`\n- `allow-set-system-bars`\n- `allow-update-widgets`\n- `allow-import-inbox`\n- `allow-take-compose`\n- `allow-request-permissions`\n- `allow-list-contacts`\n- `allow-open-notification-listener-settings`\n- `allow-open-default-sms-app-settings`\n- `allow-open-app-notification-settings`\n- `allow-open-url`\n- `allow-open-sms-conversation`\n- `allow-companion-reply`\n- `allow-set-notification-settings`\n- `allow-set-messaging-prefs`\n- `allow-biometric-unlock`\n- `allow-vault-key`\n- `allow-vault-pin`\n- `allow-vault-lock`\n- `allow-vault-reset`",
+          "description": "Enables the widget_epoch command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-widget-epoch",
+          "markdownDescription": "Enables the widget_epoch command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the widget_epoch command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-widget-epoch",
+          "markdownDescription": "Denies the widget_epoch command without any pre-configured scope."
+        },
+        {
+          "description": "Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECURE, display boost, system-bar icon style, home-screen widget snapshot, first-run provider import and the SENDTO draft hand-off.\n#### This default permission set includes:\n\n- `allow-request-default-sms-role`\n- `allow-status`\n- `allow-copy-sensitive`\n- `allow-set-secure`\n- `allow-display-boost`\n- `allow-set-system-bars`\n- `allow-update-widgets`\n- `allow-widget-epoch`\n- `allow-sync-widget-contacts`\n- `allow-import-inbox`\n- `allow-take-compose`\n- `allow-request-permissions`\n- `allow-list-contacts`\n- `allow-open-notification-listener-settings`\n- `allow-open-default-sms-app-settings`\n- `allow-open-app-notification-settings`\n- `allow-open-url`\n- `allow-open-sms-conversation`\n- `allow-companion-reply`\n- `allow-set-notification-settings`\n- `allow-set-messaging-prefs`\n- `allow-biometric-unlock`\n- `allow-vault-key`\n- `allow-vault-pin`\n- `allow-vault-lock`\n- `allow-vault-reset`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECURE, display boost, system-bar icon style, home-screen widget snapshot, first-run provider import and the SENDTO draft hand-off.\n#### This default permission set includes:\n\n- `allow-request-default-sms-role`\n- `allow-status`\n- `allow-copy-sensitive`\n- `allow-set-secure`\n- `allow-display-boost`\n- `allow-set-system-bars`\n- `allow-update-widgets`\n- `allow-import-inbox`\n- `allow-take-compose`\n- `allow-request-permissions`\n- `allow-list-contacts`\n- `allow-open-notification-listener-settings`\n- `allow-open-default-sms-app-settings`\n- `allow-open-app-notification-settings`\n- `allow-open-url`\n- `allow-open-sms-conversation`\n- `allow-companion-reply`\n- `allow-set-notification-settings`\n- `allow-set-messaging-prefs`\n- `allow-biometric-unlock`\n- `allow-vault-key`\n- `allow-vault-pin`\n- `allow-vault-lock`\n- `allow-vault-reset`"
+          "markdownDescription": "Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECURE, display boost, system-bar icon style, home-screen widget snapshot, first-run provider import and the SENDTO draft hand-off.\n#### This default permission set includes:\n\n- `allow-request-default-sms-role`\n- `allow-status`\n- `allow-copy-sensitive`\n- `allow-set-secure`\n- `allow-display-boost`\n- `allow-set-system-bars`\n- `allow-update-widgets`\n- `allow-widget-epoch`\n- `allow-sync-widget-contacts`\n- `allow-import-inbox`\n- `allow-take-compose`\n- `allow-request-permissions`\n- `allow-list-contacts`\n- `allow-open-notification-listener-settings`\n- `allow-open-default-sms-app-settings`\n- `allow-open-app-notification-settings`\n- `allow-open-url`\n- `allow-open-sms-conversation`\n- `allow-companion-reply`\n- `allow-set-notification-settings`\n- `allow-set-messaging-prefs`\n- `allow-biometric-unlock`\n- `allow-vault-key`\n- `allow-vault-pin`\n- `allow-vault-lock`\n- `allow-vault-reset`"
         }
       ]
     }

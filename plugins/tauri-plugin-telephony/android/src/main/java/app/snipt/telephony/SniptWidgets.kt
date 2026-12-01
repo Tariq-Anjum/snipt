@@ -1,22 +1,28 @@
 package app.snipt.telephony
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.text.format.DateUtils
 import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.NumberFormat
+import java.util.Base64
 import java.util.Locale
 import kotlin.math.roundToLong
 
@@ -32,14 +38,22 @@ import kotlin.math.roundToLong
 object SniptWidgets {
     const val EXTRA_TAB = "app.snipt.widget.TAB"
     const val EXTRA_THREAD = "app.snipt.widget.THREAD"
+    const val EXTRA_TOKEN = "app.snipt.widget.TOKEN"
     const val ACTION_SELECT_TAB = "app.snipt.widget.SELECT_TAB"
     const val EXTRA_SELECT_TAB = "app.snipt.widget.SELECT_TAB_NAME"
+    const val ACTION_OTP_EXPIRED = "app.snipt.widget.OTP_EXPIRED"
 
     private const val PREFS = "snipt_widgets"
     private const val KEY = "snapshot"
+    private const val KEY_EPOCH = "widgetEpoch"
+    private const val KEY_VAULTED = "vaulted_threads"
+    private const val KEY_TOKEN = "launch_token"
+    private const val KEY_SAVED_CONTACTS = "saved_contacts"
+    private const val REQ_OTP_EXPIRED = 9001
     private const val MAX_LATEST = 4
     private const val MAX_TEXT = 120
     private const val OTP_WINDOW_MS = 15 * 60_000L
+    private val DLT_PREFIX = Regex("^[A-Za-z]{2}-[A-Za-z0-9]+")
 
     private val TAB_ORDER = arrayOf("All", "Personal", "OTP", "Banking", "Transactions")
     val ALLOWED_TABS: Set<String> = TAB_ORDER.toSet()
@@ -82,17 +96,78 @@ object SniptWidgets {
     private val CAT_AMTS = intArrayOf(R.id.snipt_b_cat0_amt, R.id.snipt_b_cat1_amt, R.id.snipt_b_cat2_amt)
     private val CAT_BARS = intArrayOf(R.id.snipt_b_cat0_bar, R.id.snipt_b_cat1_bar, R.id.snipt_b_cat2_bar)
 
-    fun store(ctx: Context, snapshot: String): Boolean {
-        val json = try {
+    fun epoch(ctx: Context): Long = synchronized(this) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_EPOCH, 0L)
+    }
+
+    fun markVaulted(ctx: Context, threadIds: List<Long>, vaulted: Boolean): Boolean {
+        if (threadIds.isEmpty()) return true
+        synchronized(this) {
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val next = HashSet(prefs.getStringSet(KEY_VAULTED, emptySet()) ?: emptySet())
+            for (id in threadIds) {
+                if (id > 0L) {
+                    if (vaulted) next.add(id.toString()) else next.remove(id.toString())
+                }
+            }
+            return prefs.edit().putStringSet(KEY_VAULTED, next).commit()
+        }
+    }
+
+    private fun vaultedSet(prefs: SharedPreferences): Set<Long> =
+        prefs.getStringSet(KEY_VAULTED, emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
+
+    private fun filterItems(items: JSONArray?, vaulted: Set<Long>): JSONArray {
+        val out = JSONArray()
+        if (items == null) return out
+        for (i in 0 until items.length()) {
+            val o = items.optJSONObject(i) ?: continue
+            val tid = o.optLong("threadId", -1L)
+            if (tid <= 0L || tid !in vaulted) out.put(o)
+        }
+        return out
+    }
+
+    private fun filterSnapshot(snap: JSONObject, vaulted: Set<Long>): JSONObject {
+        if (vaulted.isEmpty()) return snap
+        val out = JSONObject(snap.toString())
+        if (out.has("latest")) {
+            out.put("latest", filterItems(out.optJSONArray("latest"), vaulted))
+        }
+        val tabsObj = out.optJSONObject("tabs")
+        if (tabsObj != null) {
+            val nextTabs = JSONObject()
+            val keys = tabsObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val tabObj = tabsObj.optJSONObject(key) ?: continue
+                val items = filterItems(tabObj.optJSONArray("items"), vaulted)
+                if (items.length() > 0) {
+                    nextTabs.put(key, JSONObject(tabObj.toString()).put("items", items))
+                }
+            }
+            out.put("tabs", nextTabs)
+        }
+        return out
+    }
+
+    fun store(ctx: Context, snapshot: String, expectedEpoch: Long? = null): Boolean {
+        val raw = try {
             JSONObject(snapshot)
         } catch (_: Exception) {
             return false
         }
-        val v = json.optInt("v")
+        val v = raw.optInt("v")
         if (v != 1 && v != 2) return false
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json.toString()).apply()
-        refreshAll(ctx, json)
-        return true
+        synchronized(this) {
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val curEpoch = prefs.getLong(KEY_EPOCH, 0L)
+            if (expectedEpoch != null && expectedEpoch < curEpoch) return false
+            val filtered = filterSnapshot(raw, vaultedSet(prefs))
+            prefs.edit().putString(KEY, filtered.toString()).apply()
+            refreshAll(ctx, filtered)
+            return true
+        }
     }
 
     /**
@@ -102,12 +177,21 @@ object SniptWidgets {
      * the caller reports the failure.
      */
     fun clearPreviews(ctx: Context): Boolean {
-        val snap = load(ctx) ?: return true
-        snap.remove("latest")
-        snap.remove("tabs")
-        val written = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, snap.toString()).commit()
-        refreshAll(ctx, snap)
-        return written
+        synchronized(this) {
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val nextEpoch = prefs.getLong(KEY_EPOCH, 0L) + 1L
+            val snap = load(ctx)
+            if (snap == null) {
+                val written = prefs.edit().putLong(KEY_EPOCH, nextEpoch).commit()
+                cancelOtpExpiryAlarm(ctx)
+                return written
+            }
+            snap.remove("latest")
+            snap.remove("tabs")
+            val written = prefs.edit().putLong(KEY_EPOCH, nextEpoch).putString(KEY, snap.toString()).commit()
+            refreshAll(ctx, snap)
+            return written
+        }
     }
 
     /** Called by the SMS receiver after a successful ingest (no UI running). */
@@ -121,25 +205,138 @@ object SniptWidgets {
         msgId: Long = 0L,
         address: String = "",
     ) {
-        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val snap = load(ctx) ?: JSONObject().put("v", 1).put("previews", true).put("unread", 0)
-        snap.put("unread", snap.optInt("unread") + 1)
-        val shown = if (hasOtp) ctx.getString(R.string.snipt_widget_code) else body
-        val item = JSONObject()
-            .put("title", clip(title))
-            .put("body", clip(shown))
-            .put("ts", ts)
-            .put("unread", true)
-            .put("otp", hasOtp)
-        if (threadId > 0L) item.put("threadId", threadId)
-        if (msgId > 0L) item.put("msgId", msgId)
-        if (address.isNotEmpty()) item.put("address", address)
-        val old = snap.optJSONArray("latest") ?: JSONArray()
-        val next = JSONArray().put(item)
-        for (i in 0 until minOf(old.length(), MAX_LATEST - 1)) next.put(old.get(i))
-        snap.put("latest", next).put("updatedAt", ts)
-        prefs.edit().putString(KEY, snap.toString()).apply()
-        refreshAll(ctx, snap, flipSms = true)
+        synchronized(this) {
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val vaulted = vaultedSet(prefs)
+            if (threadId > 0L && threadId in vaulted) return
+            val base = load(ctx) ?: JSONObject().put("v", 1).put("previews", true).put("unread", 0)
+            val snap = filterSnapshot(base, vaulted)
+            snap.put("unread", snap.optInt("unread") + 1)
+            val shown = if (hasOtp) ctx.getString(R.string.snipt_widget_code) else body
+            val item = JSONObject()
+                .put("title", clip(title))
+                .put("body", clip(shown))
+                .put("ts", ts)
+                .put("unread", true)
+                .put("otp", hasOtp)
+            if (threadId > 0L) item.put("threadId", threadId)
+            if (msgId > 0L) item.put("msgId", msgId)
+            if (address.isNotEmpty()) item.put("address", address)
+            val old = snap.optJSONArray("latest") ?: JSONArray()
+            val next = JSONArray().put(item)
+            for (i in 0 until minOf(old.length(), MAX_LATEST - 1)) next.put(old.get(i))
+            snap.put("latest", next).put("updatedAt", ts)
+            prefs.edit().putString(KEY, snap.toString()).apply()
+            refreshAll(ctx, snap, flipSms = true)
+        }
+    }
+
+    fun storeSavedContacts(ctx: Context, contacts: Map<String, String>): Boolean {
+        val obj = JSONObject()
+        for ((rawPhone, rawName) in contacts) {
+            val norm = normalizePhone(rawPhone)
+            val name = rawName.trim()
+            if (norm.length >= 10 && name.isNotEmpty()) obj.put(norm, name)
+        }
+        synchronized(this) {
+            return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_SAVED_CONTACTS, obj.toString())
+                .commit()
+        }
+    }
+
+    fun resolveSavedContact(ctx: Context, sender: String): String? {
+        if (!looksLikePhoneNumber(sender)) return null
+        val norm = normalizePhone(sender)
+        if (norm.length < 10) return null
+        val raw = synchronized(this) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SAVED_CONTACTS, null)
+        } ?: return null
+        return try {
+            JSONObject(raw).optString(norm, "").takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun looksLikePhoneNumber(sender: String): Boolean {
+        val trimmed = sender.trim()
+        if (trimmed.isEmpty()) return false
+        if (DLT_PREFIX.containsMatchIn(trimmed)) return false
+        val digits = trimmed.filter { it.isDigit() }
+        return digits.length in 10..15 && trimmed.all { it.isDigit() || it in "+()-" || it.isWhitespace() }
+    }
+
+    internal fun normalizePhone(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        if (digits.length == 12 && digits.startsWith("91")) return digits.substring(2)
+        if (digits.length == 11 && digits.startsWith("0")) return digits.substring(1)
+        if (digits.length > 10) return digits.takeLast(10)
+        return digits
+    }
+
+    fun launchToken(ctx: Context): String {
+        synchronized(this) {
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val existing = prefs.getString(KEY_TOKEN, null)
+            if (!existing.isNullOrEmpty()) return existing
+            val bytes = ByteArray(32)
+            SecureRandom().nextBytes(bytes)
+            val token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+            prefs.edit().putString(KEY_TOKEN, token).commit()
+            return token
+        }
+    }
+
+    fun isValidLaunchToken(ctx: Context, candidate: String?): Boolean {
+        if (candidate.isNullOrEmpty()) return false
+        val expected = synchronized(this) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TOKEN, null)
+        } ?: return false
+        if (expected.isEmpty()) return false
+        return MessageDigest.isEqual(
+            expected.toByteArray(Charsets.UTF_8),
+            candidate.toByteArray(Charsets.UTF_8),
+        )
+    }
+
+    internal fun otpExpiryDeadlineMs(snap: JSONObject?, now: Long): Long {
+        if (snap == null) return 0L
+        val newestOtpMs = snap.optLong("newestOtpMs", 0L)
+        if (newestOtpMs <= 0L) return 0L
+        val otpItems = snap.optJSONObject("tabs")?.optJSONObject("OTP")?.optJSONArray("items") ?: return 0L
+        if (otpItems.length() == 0) return 0L
+        val deadline = newestOtpMs + OTP_WINDOW_MS
+        return if (now < deadline) deadline else 0L
+    }
+
+    private fun otpExpiryPendingIntent(ctx: Context): PendingIntent {
+        val i = Intent(ctx, SmsWidgetProvider::class.java).apply {
+            action = ACTION_OTP_EXPIRED
+        }
+        return PendingIntent.getBroadcast(
+            ctx,
+            REQ_OTP_EXPIRED,
+            i,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+    }
+
+    fun cancelOtpExpiryAlarm(ctx: Context) {
+        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+        am.cancel(otpExpiryPendingIntent(ctx))
+    }
+
+    private fun syncOtpExpiryAlarm(ctx: Context, snap: JSONObject?, now: Long, hasSmsWidgets: Boolean) {
+        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+        val pi = otpExpiryPendingIntent(ctx)
+        am.cancel(pi)
+        if (!hasSmsWidgets) return
+        val deadline = otpExpiryDeadlineMs(snap, now)
+        if (deadline > 0L) {
+            am.set(AlarmManager.RTC, deadline, pi)
+        }
     }
 
     fun selectTab(ctx: Context, widgetId: Int, tab: String) {
@@ -169,6 +366,7 @@ object SniptWidgets {
         val mgr = AppWidgetManager.getInstance(ctx)
         val sms = mgr.getAppWidgetIds(ComponentName(ctx, SmsWidgetProvider::class.java))
         if (sms.isNotEmpty()) renderSms(ctx, mgr, sms, snap, flipSms)
+        else cancelOtpExpiryAlarm(ctx)
         val budget = mgr.getAppWidgetIds(ComponentName(ctx, BudgetWidgetProvider::class.java))
         if (budget.isNotEmpty()) renderBudget(ctx, mgr, budget, snap)
     }
@@ -177,6 +375,7 @@ object SniptWidgets {
         val i = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return null
         i.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         i.putExtra(EXTRA_TAB, tab)
+        i.putExtra(EXTRA_TOKEN, launchToken(ctx))
         if (threadId > 0L) i.putExtra(EXTRA_THREAD, threadId)
         i.data = Uri.parse("snipt-widget://open/$tab/${if (threadId > 0L) threadId else 0}/$req")
         return PendingIntent.getActivity(ctx, req, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -257,7 +456,7 @@ object SniptWidgets {
         val out = ArrayList<TabEntry>()
         for (key in TAB_ORDER) {
             if (key == "All") continue
-            if (key == "OTP" && (newestOtpMs <= 0L || now > newestOtpMs + OTP_WINDOW_MS)) continue
+            if (key == "OTP" && (newestOtpMs <= 0L || now >= newestOtpMs + OTP_WINDOW_MS)) continue
             val obj = tabsObj?.optJSONObject(key) ?: continue
             val items = obj.optJSONArray("items") ?: continue
             if (items.length() == 0) continue
@@ -276,50 +475,70 @@ object SniptWidgets {
         snap: JSONObject? = load(ctx),
         flip: Boolean = false,
     ) {
-        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val now = System.currentTimeMillis()
-        val tabs = visibleTabs(ctx, snap, now)
-        val unreadTotal = snap?.optInt("unread") ?: 0
-        val previews = snap?.optBoolean("previews", true) ?: true
-        val contactsGranted = snap?.optBoolean("contactsGranted", true) ?: true
-        val accent = parseAccent(snap)
+        synchronized(this) {
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val safeSnap = snap?.let { filterSnapshot(it, vaultedSet(prefs)) }
+            val tabs = visibleTabs(ctx, safeSnap, now)
+            val unreadTotal = safeSnap?.optInt("unread") ?: 0
+            val previews = safeSnap?.optBoolean("previews", true) ?: true
+            val contactsGranted = safeSnap?.optBoolean("contactsGranted", true) ?: true
+            val accent = parseAccent(safeSnap)
 
-        for (widgetId in ids) {
-            val savedTab = prefs.getString("tab_$widgetId", "All") ?: "All"
-            val activeTab = tabs.firstOrNull { it.key == savedTab } ?: tabs.firstOrNull()
-            val effectiveKey = activeTab?.key ?: "All"
-            if (effectiveKey != savedTab) prefs.edit().putString("tab_$widgetId", effectiveKey).apply()
+            for (widgetId in ids) {
+                val savedTab = prefs.getString("tab_$widgetId", "All") ?: "All"
+                val activeTab = tabs.firstOrNull { it.key == savedTab } ?: tabs.firstOrNull()
+                val effectiveKey = activeTab?.key ?: "All"
+                if (effectiveKey != savedTab) prefs.edit().putString("tab_$widgetId", effectiveKey).apply()
 
-            val curPage = prefs.getInt("page_$widgetId", 0).coerceIn(0, 1)
-            val targetPage = if (flip) 1 - curPage else curPage
-            if (flip) prefs.edit().putInt("page_$widgetId", targetPage).apply()
+                val curPage = prefs.getInt("page_$widgetId", 0).coerceIn(0, 1)
+                val targetPage = if (flip) 1 - curPage else curPage
+                if (flip) prefs.edit().putInt("page_$widgetId", targetPage).apply()
 
-            val items = activeTab?.items ?: JSONArray()
-            val emptyText = if (snap == null || tabs.isEmpty()) {
-                ctx.getString(R.string.snipt_widget_empty)
-            } else {
-                ctx.getString(R.string.snipt_widget_empty_tab, activeTab?.label ?: tabLabel(ctx, "All"))
-            }
+                val items = activeTab?.items ?: JSONArray()
+                val emptyText = if (safeSnap == null || tabs.isEmpty()) {
+                    ctx.getString(R.string.snipt_widget_empty)
+                } else {
+                    ctx.getString(R.string.snipt_widget_empty_tab, activeTab?.label ?: tabLabel(ctx, "All"))
+                }
 
-            val mRv = buildSmsListRv(
-                ctx, R.layout.snipt_widget_sms, 2, widgetId, snap, tabs, effectiveKey,
-                items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flip, now
-            )
-            if (Build.VERSION.SDK_INT >= 31) {
                 val sRv = buildSmsSmallRv(
                     ctx, widgetId, items, emptyText, unreadTotal, previews, contactsGranted, accent, now
                 )
-                val lRv = buildSmsListRv(
-                    ctx, R.layout.snipt_widget_sms_l, 4, widgetId, snap, tabs, effectiveKey,
+                val mRv = buildSmsListRv(
+                    ctx, R.layout.snipt_widget_sms, 2, widgetId, safeSnap, tabs, effectiveKey,
                     items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flip, now
                 )
-                mgr.updateAppWidget(
-                    widgetId,
-                    RemoteViews(mapOf(SizeF(110f, 110f) to sRv, SizeF(180f, 110f) to mRv, SizeF(180f, 200f) to lRv))
-                )
-            } else {
-                mgr.updateAppWidget(widgetId, mRv)
+                if (Build.VERSION.SDK_INT >= 31) {
+                    val lRv = buildSmsListRv(
+                        ctx, R.layout.snipt_widget_sms_l, 4, widgetId, safeSnap, tabs, effectiveKey,
+                        items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flip, now
+                    )
+                    mgr.updateAppWidget(
+                        widgetId,
+                        RemoteViews(
+                            mapOf(
+                                SizeF(110f, 110f) to sRv,
+                                SizeF(180f, 110f) to sRv,
+                                SizeF(180f, 200f) to mRv,
+                                SizeF(180f, 310f) to lRv,
+                            )
+                        )
+                    )
+                } else {
+                    val minH = mgr.getAppWidgetOptions(widgetId).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+                    val chosen = when {
+                        minH in 1 until 152 -> sRv
+                        minH in 152 until 200 -> buildSmsListRv(
+                            ctx, R.layout.snipt_widget_sms, 1, widgetId, safeSnap, tabs, effectiveKey,
+                            items, emptyText, unreadTotal, previews, contactsGranted, accent, targetPage, flip, now
+                        )
+                        else -> mRv
+                    }
+                    mgr.updateAppWidget(widgetId, chosen)
+                }
             }
+            syncOtpExpiryAlarm(ctx, safeSnap, now, hasSmsWidgets = ids.isNotEmpty())
         }
     }
 
@@ -672,7 +891,7 @@ object SniptWidgets {
                 tintProgress(ctx, rv, CAT_BARS[i], cpct, cOver, accent)
             }
         }
-        openApp(ctx, "finance", widgetId * 100 + 4)?.let {
+        openApp(ctx, "budget", widgetId * 100 + 4)?.let {
             rv.setOnClickPendingIntent(android.R.id.background, it)
         }
         return rv
@@ -694,6 +913,16 @@ class SmsWidgetProvider : AppWidgetProvider() {
         SniptWidgets.renderSms(context, mgr, ids)
     }
 
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        SniptWidgets.renderSms(context, appWidgetManager, intArrayOf(appWidgetId))
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == SniptWidgets.ACTION_SELECT_TAB) {
             val tab = intent.getStringExtra(SniptWidgets.EXTRA_SELECT_TAB)
@@ -701,12 +930,28 @@ class SmsWidgetProvider : AppWidgetProvider() {
             if (tab != null) SniptWidgets.selectTab(context, id, tab)
             return
         }
+        if (intent.action == SniptWidgets.ACTION_OTP_EXPIRED) {
+            val mgr = AppWidgetManager.getInstance(context)
+            val ids = mgr.getAppWidgetIds(ComponentName(context, SmsWidgetProvider::class.java))
+            if (ids.isNotEmpty()) SniptWidgets.renderSms(context, mgr, ids)
+            else SniptWidgets.cancelOtpExpiryAlarm(context)
+            return
+        }
         super.onReceive(context, intent)
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         SniptWidgets.removeWidgetPrefs(context, appWidgetIds)
+        val mgr = AppWidgetManager.getInstance(context)
+        if (mgr.getAppWidgetIds(ComponentName(context, SmsWidgetProvider::class.java)).isEmpty()) {
+            SniptWidgets.cancelOtpExpiryAlarm(context)
+        }
         super.onDeleted(context, appWidgetIds)
+    }
+
+    override fun onDisabled(context: Context) {
+        SniptWidgets.cancelOtpExpiryAlarm(context)
+        super.onDisabled(context)
     }
 }
 

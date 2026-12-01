@@ -107,3 +107,96 @@ test('every clickable widget view has a contentDescription', () => {
     );
   }
 });
+
+test('vault gate: vaulted_threads written before clearPreviews, widgetEpoch drops stale snapshots, and write/render filter under lock', () => {
+  const widgets = kt('SniptWidgets');
+  const plugin = kt('TelephonyPlugin');
+  assert.match(
+    plugin,
+    /SniptWidgets\.markVaulted\(ctx,\s*a\.threadIds\.toList\(\),\s*true\)\s*SniptWidgets\.clearPreviews\(ctx\)/
+  );
+  assert.match(widgets, /private const val KEY_EPOCH = "widgetEpoch"/);
+  assert.match(widgets, /private const val KEY_VAULTED = "vaulted_threads"/);
+  assert.match(
+    widgets,
+    /fun store\(ctx: Context, snapshot: String, expectedEpoch: Long\? = null\): Boolean[\s\S]*synchronized\(this\)[\s\S]*expectedEpoch != null && expectedEpoch < curEpoch\) return false[\s\S]*filterSnapshot\(raw, vaultedSet\(prefs\)\)/
+  );
+  assert.match(
+    widgets,
+    /fun clearPreviews\(ctx: Context\): Boolean[\s\S]*synchronized\(this\)[\s\S]*val nextEpoch = prefs\.getLong\(KEY_EPOCH, 0L\) \+ 1L[\s\S]*putLong\(KEY_EPOCH, nextEpoch\)/
+  );
+  assert.match(
+    widgets,
+    /fun noteIncoming\([\s\S]*synchronized\(this\)[\s\S]*val vaulted = vaultedSet\(prefs\)[\s\S]*if \(threadId > 0L && threadId in vaulted\) return[\s\S]*filterSnapshot\(base, vaulted\)/
+  );
+  assert.match(
+    widgets,
+    /fun renderSms\([\s\S]*synchronized\(this\)[\s\S]*val safeSnap = snap\?\.let \{ filterSnapshot\(it, vaultedSet\(prefs\)\) \}/
+  );
+});
+
+test('spoofed open intents: per-install SecureRandom token checked before honoring widget navigation', () => {
+  const widgets = kt('SniptWidgets');
+  const plugin = kt('TelephonyPlugin');
+  const notifier = kt('Notifier');
+  assert.match(widgets, /SecureRandom\(\)\.nextBytes/);
+  assert.match(widgets, /MessageDigest\.isEqual\(/);
+  assert.match(widgets, /i\.putExtra\(EXTRA_TOKEN, launchToken\(ctx\)\)/);
+  assert.match(notifier, /i\.putExtra\(SniptWidgets\.EXTRA_TOKEN, SniptWidgets\.launchToken\(ctx\)\)/);
+  assert.match(
+    plugin,
+    /private fun takeWidgetTab\(intent: Intent\?\): Boolean[\s\S]*intent\.removeExtra\(SniptWidgets\.EXTRA_TAB\)[\s\S]*intent\.removeExtra\(SniptWidgets\.EXTRA_THREAD\)[\s\S]*intent\.removeExtra\(SniptWidgets\.EXTRA_TOKEN\)[\s\S]*if \(!SniptWidgets\.isValidLaunchToken\(activity\.applicationContext, token\)\) return false/
+  );
+});
+
+test('contacts mirror when Snipt is closed: SmsDeliverReceiver checks Android Contacts -> Snipt mirror -> stored name -> number', () => {
+  const receiver = kt('SmsDeliverReceiver');
+  const widgets = kt('SniptWidgets');
+  assert.match(
+    receiver,
+    /PhoneContacts\.resolve\(ctx, address\)\s*\?:\s*SniptWidgets\.resolveSavedContact\(ctx, address\)\s*\?:\s*o\.optString\("title", ""\)\.ifBlank \{ address \}/
+  );
+  assert.match(widgets, /internal fun normalizePhone\(raw: String\): String/);
+  assert.match(widgets, /internal fun looksLikePhoneNumber\(sender: String\): Boolean/);
+  assert.match(widgets, /fun storeSavedContacts\(ctx: Context, contacts: Map<String, String>\): Boolean/);
+});
+
+test('medium Messages layout fits its declared minimum and dark pill contrast is >= 4.5:1', () => {
+  const info = res('xml/snipt_widget_sms_info.xml');
+  const minH = Number(info.match(/android:minHeight="(\d+)dp"/)?.[1] ?? 0);
+  const cellH = Number(info.match(/android:targetCellHeight="(\d+)"/)?.[1] ?? 0);
+  assert.ok(minH >= 200, `expected minHeight >= 200dp for 2-row medium layout, got ${minH}`);
+  assert.ok(cellH >= 3, `expected targetCellHeight >= 3, got ${cellH}`);
+
+  const widgets = kt('SniptWidgets');
+  assert.match(widgets, /SizeF\(180f, 110f\) to sRv/);
+  assert.match(widgets, /onAppWidgetOptionsChanged/);
+
+  const nightColors = res('values-night/snipt_widget_colors.xml');
+  const hex = nightColors.match(/<color name="snipt_w_pill">#(?:FF)?([0-9A-Fa-f]{6})<\/color>/)?.[1];
+  assert.ok(hex, 'missing snipt_w_pill in values-night/snipt_widget_colors.xml');
+  const chan = (c) => {
+    const s = parseInt(c, 16) / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const lum = 0.2126 * chan(hex.slice(0, 2)) + 0.7152 * chan(hex.slice(2, 4)) + 0.0722 * chan(hex.slice(4, 6));
+  const contrast = 1.05 / (lum + 0.05);
+  assert.ok(contrast >= 4.5, `expected dark pill contrast >= 4.5:1, got ${contrast.toFixed(2)}:1`);
+});
+
+test('OTP expiry schedules an inexact AlarmManager.set() at newestOtpMs + 15min and redraws on expiry', () => {
+  const widgets = kt('SniptWidgets');
+  assert.match(widgets, /internal fun otpExpiryDeadlineMs\(snap: JSONObject\?, now: Long\): Long/);
+  assert.match(widgets, /val deadline = newestOtpMs \+ OTP_WINDOW_MS/);
+  assert.match(widgets, /am\.set\(AlarmManager\.RTC, deadline, pi\)/);
+  assert.doesNotMatch(widgets, /setExact|setAlarmClock|SCHEDULE_EXACT_ALARM|USE_EXACT_ALARM/);
+  assert.doesNotMatch(manifest(), /SCHEDULE_EXACT_ALARM|USE_EXACT_ALARM/);
+  assert.match(widgets, /intent\.action == SniptWidgets\.ACTION_OTP_EXPIRED/);
+});
+
+test('Budget widget opens the budget screen', () => {
+  const widgets = kt('SniptWidgets');
+  const plugin = kt('TelephonyPlugin');
+  assert.match(widgets, /openApp\(ctx, "budget", widgetId \* 100 \+ 4\)/);
+  assert.match(plugin, /tab != "budget"/);
+});

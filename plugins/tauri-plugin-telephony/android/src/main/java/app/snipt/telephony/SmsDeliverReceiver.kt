@@ -71,7 +71,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         // A vaulted thread never reaches a widget (its message text would sit in plain preferences).
         if (o.optBoolean("notify") && !o.optBoolean("vaulted")) {
             try {
-                val widgetTitle = PhoneContacts.resolve(ctx, address) ?: o.optString("title", "")
+                val widgetTitle = PhoneContacts.resolve(ctx, address)
+                    ?: SniptWidgets.resolveSavedContact(ctx, address)
+                    ?: o.optString("title", "").ifBlank { address }
                 SniptWidgets.noteIncoming(
                     ctx,
                     widgetTitle,

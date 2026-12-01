@@ -764,6 +764,48 @@ impl Core {
         Ok(self.store.inbox_counts(sim)?)
     }
 
+    /// Real unread count per inbox tab across all matching threads (not limited to a fetched page).
+    pub fn tab_unread_counts(
+        &self,
+        sim: Option<u8>,
+    ) -> CmdResult<std::collections::BTreeMap<sms_types::InboxTab, i64>> {
+        check_sim(sim)?;
+        use sms_types::InboxTab;
+        let mut tabs = InboxTab::ALL
+            .into_iter()
+            .filter(|t| *t != InboxTab::Vault)
+            .map(|tab| (tab, 0i64))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let fresh_otp = "EXISTS (SELECT 1 FROM messages o
+             WHERE o.thread_id = threads.thread_id AND o.is_outgoing = 0 AND o.otp_json IS NOT NULL
+               AND o.ts_ms >= (CAST(strftime('%s', 'now') AS INTEGER) - 900) * 1000)";
+        let sql = format!(
+            "SELECT CASE WHEN {fresh_otp} THEN 'OTP' ELSE inbox_tab END AS tab, COALESCE(SUM(unread), 0)
+             FROM threads
+             WHERE is_archived = 0 AND is_blocked = 0 AND category <> 'Spam'
+               AND (?1 IS NULL OR sim_slot = ?1)
+               AND thread_id NOT IN (SELECT thread_id FROM vault_threads)
+             GROUP BY tab"
+        );
+        let conn = self.store.connection();
+        let mut stmt = conn.prepare_cached(&sql).map_err(sms_store::StoreError::from)?;
+        let rows = stmt
+            .query_map([sim], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(sms_store::StoreError::from)?;
+        for row in rows {
+            let (label, unread) = row.map_err(sms_store::StoreError::from)?;
+            if let Some(tab) = InboxTab::parse(&label)
+                && tab != InboxTab::Vault
+            {
+                tabs.insert(tab, unread);
+            }
+        }
+        tabs.insert(InboxTab::All, tabs.values().sum());
+        Ok(tabs)
+    }
+
     pub fn search(
         &self,
         filter: &str,
