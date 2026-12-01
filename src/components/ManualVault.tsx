@@ -178,7 +178,7 @@ export function ManualVault({ platform, defaultSmsRole, lock, pending, onChanged
         </div>
         {companionAndroid && (
           <div role="note" className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 p-3 space-y-2 text-amber-950 dark:text-amber-100">
-            <p>Snipt isn&apos;t your main texting app, so messages in the Vault can still be read in your main texting app, and deleting here removes only Snipt&apos;s copy. To fully hide and delete messages, make Snipt your default SMS app.</p>
+            <p>The Vault hides conversations inside Snipt only. Your phone still keeps its own copy of these messages, which your main texting app (and Google Messages chat/RCS) can show. Deleting here removes only Snipt&apos;s copy while Snipt isn&apos;t your default SMS app. Make Snipt your default SMS app to also delete the phone&apos;s SMS/MMS copy when you delete a message.</p>
             <button type="button" onClick={onRequestRole} className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-1.5 text-xs font-semibold">
               Make Snipt default
             </button>

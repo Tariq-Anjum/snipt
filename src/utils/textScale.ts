@@ -24,7 +24,9 @@ let value = load();
 const listeners = new Set<() => void>();
 
 function apply() {
-  document.documentElement.style.setProperty('--text-scale', String(value));
+  if (typeof document !== 'undefined') {
+    document.documentElement.style.setProperty('--text-scale', String(value));
+  }
 }
 apply();
 

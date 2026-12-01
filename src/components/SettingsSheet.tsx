@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, Monitor, Moon, ShieldCheck, Sun, Users, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { useBackLayer } from '../utils/backStack';
 import {
   TEXT_SCALE_MAX,
@@ -139,20 +139,12 @@ function Segmented<T extends string>({
 export function SettingsSheet(p: SettingsSheetProps) {
   useBackLayer(true, p.onClose);
   const scale = useTextScale();
-  const [confirmDefaultModal, setConfirmDefaultModal] = useState(false);
   const sheetRef = useRef<HTMLDivElement>(null);
-  useBackLayer(confirmDefaultModal, () => setConfirmDefaultModal(false));
   useEffect(() => {
     const section = Array.from(sheetRef.current?.querySelectorAll<HTMLElement>('[data-settings-group]') ?? [])
       .find((element) => element.dataset.settingsGroup?.toLowerCase() === p.initialGroup.toLowerCase());
     section?.scrollIntoView({ block: 'start' });
   }, [p.initialGroup]);
-
-  const handleConfirmDefaultSms = () => {
-    setConfirmDefaultModal(false);
-    p.onChangeOperatingMode('default_sms');
-    p.onRequestRole();
-  };
 
   return (
     <div
@@ -220,7 +212,7 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 {p.operatingMode === 'companion' ? (
                   <button
                     type="button"
-                    onClick={() => setConfirmDefaultModal(true)}
+                    onClick={p.onRequestRole}
                     className="px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                   >
                     Switch to Default SMS App...
@@ -453,73 +445,88 @@ export function SettingsSheet(p: SettingsSheetProps) {
           </p>
         </div>
       </div>
+    </div>
+  );
+}
 
-      {/* Explicit Pop-Up Alert when choosing Default SMS App */}
-      {confirmDefaultModal && (
-        <div
-          className="fixed inset-0 z-[70] flex items-center justify-center p-4"
-          role="presentation"
-        >
-          <button
-            type="button"
-            aria-label="Cancel default SMS switch"
-            onClick={() => setConfirmDefaultModal(false)}
-            className="absolute inset-0 bg-black/60"
-          />
-          <div
-            role="alertdialog"
-            aria-modal="true"
-            aria-label="RCS Warning"
-            className="relative w-full max-w-md rounded-3xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 glass-sheet shadow-2xl p-6 space-y-4"
-          >
-            <div className="flex items-start gap-3">
-              <span className="w-10 h-10 rounded-2xl bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
-              </span>
-              <div>
-                <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  RCS chats will be turned off
-                </h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  Android only lets Google Messages run native Google Jibe RCS. Making{' '}
-                  <strong>snipt</strong> your Default SMS app pauses RCS chats on this number
-                  (switching back to Google Messages restores them). MMS receive is supported; MMS
-                  send is not yet supported.
-                </p>
-                <p className="mt-2 text-xs font-medium text-slate-700 dark:text-slate-200">
-                  Stay in <strong>Companion Mode</strong> if you want to keep Google Messages RCS
-                  active while still using Snipt’s offline finance, OTP vault, and translation.
-                </p>
-                <p className="mt-2 text-xs text-slate-700 dark:text-slate-200">
-                  Grant all permissions and notification access in Settings. Once Snipt is the default, you can turn off Google Messages notifications to avoid duplicates.
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-col sm:flex-row justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDefaultModal(false)}
-                className="px-4 py-2.5 text-xs font-semibold rounded-xl text-white snipt-accent-bg snipt-accent-on-solid"
-              >
-                Keep Companion Mode (RCS On)
-              </button>
-              {p.platform === 'android' && (
-                <button type="button" onClick={() => p.onOpenAndroidSettings('open_app_notification_settings', { package: 'com.google.android.apps.messaging' })}
-                  className="px-4 py-2.5 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700">
-                  Google Messages notifications
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleConfirmDefaultSms}
-                className="px-4 py-2.5 text-xs font-semibold rounded-xl border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-              >
-                Turn Off RCS &amp; Set Default
-              </button>
-            </div>
+export function ConfirmDefaultSmsModal({
+  platform,
+  onCancel,
+  onOpenNotifications,
+  onConfirm,
+}: {
+  platform: MessagingSettingsProps['platform'];
+  onCancel: () => void;
+  onOpenNotifications: () => void;
+  onConfirm: () => void;
+}) {
+  useBackLayer(true, onCancel);
+  return (
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4"
+      role="presentation"
+    >
+      <button
+        type="button"
+        aria-label="Cancel default SMS switch"
+        onClick={onCancel}
+        className="absolute inset-0 bg-black/60"
+      />
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label="RCS Warning"
+        className="relative w-full max-w-md rounded-3xl border border-amber-300 dark:border-amber-800 bg-white dark:bg-slate-900 glass-sheet shadow-2xl p-6 space-y-4"
+      >
+        <div className="flex items-start gap-3">
+          <span className="w-10 h-10 rounded-2xl bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+          </span>
+          <div>
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              RCS chats will be turned off
+            </h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Android only lets Google Messages run native Google Jibe RCS. Making{' '}
+              <strong>snipt</strong> your Default SMS app pauses RCS chats on this number
+              (switching back to Google Messages restores them). MMS receive is supported; MMS
+              send is not yet supported.
+            </p>
+            <p className="mt-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+              Stay in <strong>Companion Mode</strong> if you want to keep Google Messages RCS
+              active while still using Snipt’s offline finance, OTP vault, and translation.
+            </p>
+            <p className="mt-2 text-xs text-slate-700 dark:text-slate-200">
+              Grant all permissions and notification access in Settings. Once Snipt is the default, you can turn off Google Messages notifications to avoid duplicates.
+            </p>
           </div>
         </div>
-      )}
+        <div className="flex flex-col sm:flex-row justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-2.5 text-xs font-semibold rounded-xl text-white snipt-accent-bg snipt-accent-on-solid"
+          >
+            Keep Companion Mode (RCS On)
+          </button>
+          {platform === 'android' && (
+            <button
+              type="button"
+              onClick={onOpenNotifications}
+              className="px-4 py-2.5 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700"
+            >
+              Google Messages notifications
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="px-4 py-2.5 text-xs font-semibold rounded-xl border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+          >
+            Turn Off RCS &amp; Set Default
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

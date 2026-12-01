@@ -18,12 +18,40 @@ export function InboxDeleteBanner({ count, companionAndroid, onUndo }: {
   onUndo: () => void;
 }) {
   return (
-    <div role="status" className="fixed bottom-20 inset-x-4 z-50 mx-auto max-w-md rounded-xl bg-slate-900 text-white flex items-center justify-between gap-3 px-4 py-2 text-sm shadow-xl">
+    <div role="status" className="pointer-events-auto w-full rounded-xl bg-slate-900 text-white flex items-center justify-between gap-3 px-4 py-2 text-sm shadow-xl">
       <div>
         <span>Deleting {count} {count === 1 ? 'conversation' : 'conversations'}</span>
         {companionAndroid && <p className="text-xs text-slate-300">{COMPANION_DELETE_LINE}</p>}
       </div>
       <button type="button" onClick={onUndo} className="p-2 font-bold text-sky-200 shrink-0">Undo</button>
+    </div>
+  );
+}
+
+export function FloatingStatusStack({ deleteCount, companionAndroid, onUndo, notice }: {
+  deleteCount: number;
+  companionAndroid: boolean;
+  onUndo: () => void;
+  notice: string | null;
+}) {
+  if (!notice && deleteCount <= 0) return null;
+  return (
+    <div className="pointer-events-none fixed bottom-[calc(var(--inset-bottom,0px)+5rem)] md:bottom-6 inset-x-4 md:left-auto md:right-6 mx-auto md:mx-0 max-w-md md:w-96 z-50 flex flex-col gap-2">
+      {notice && (
+        <div
+          role="status"
+          className="pointer-events-auto px-4 py-3 text-xs font-medium whitespace-pre-line rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-lg"
+        >
+          {notice}
+        </div>
+      )}
+      {deleteCount > 0 && (
+        <InboxDeleteBanner
+          count={deleteCount}
+          companionAndroid={companionAndroid}
+          onUndo={onUndo}
+        />
+      )}
     </div>
   );
 }

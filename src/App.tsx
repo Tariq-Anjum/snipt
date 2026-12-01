@@ -76,6 +76,7 @@ import {
 import type { ManualTransaction, SavingsGoal, TransactionOverride } from './engine/personalFinance';
 import type { StockTrade } from './engine/stocks';
 import {
+  ConfirmDefaultSmsModal,
   SettingsSheet,
   type OperatingMode,
   type ThemeMode,
@@ -104,7 +105,7 @@ import { useMessagingPreferences } from './hooks/useMessagingPreferences';
 import { useAndroidMessaging } from './hooks/useAndroidMessaging';
 import { useInboxSelection } from './hooks/useInboxSelection';
 import { useInboxDelete } from './hooks/useInboxDelete';
-import { InboxDeleteBanner, InboxSelectionBar, companionDeleteNotice, isAndroidCompanion } from './components/InboxActions';
+import { FloatingStatusStack, InboxSelectionBar, companionDeleteNotice, isAndroidCompanion } from './components/InboxActions';
 import { ManualVault } from './components/ManualVault';
 import { PinnedReminders } from './components/PinnedReminders';
 import { popBack, subscribeBack, useBackLayer } from './utils/backStack';
@@ -602,6 +603,8 @@ export default function App() {
     });
   }, [platform, prefs.secureScreen]);
 
+  const [confirmDefaultModal, setConfirmDefaultModal] = useState(false);
+
   const handleRequestRole = async () => {
     try {
       await requestDefaultSmsRole(platform);
@@ -610,6 +613,27 @@ export default function App() {
     }
     refreshCaps();
     bump();
+  };
+
+  const handleChangeOperatingMode = (mode: OperatingMode) => {
+    if (platform === 'android') {
+      if (mode === 'companion') void openAndroidSettings('open_default_sms_app_settings');
+      return;
+    }
+    patchPrefs({ operatingMode: mode });
+    setNotice(
+      mode === 'companion'
+        ? 'RCS Companion Mode active. Google Messages keeps native E2E RCS.'
+        : 'Default SMS Mode selected. Google Messages RCS will turn off until switched back.'
+    );
+  };
+
+  const openDefaultSmsConfirm = () => setConfirmDefaultModal(true);
+
+  const handleConfirmDefaultSms = () => {
+    setConfirmDefaultModal(false);
+    handleChangeOperatingMode('default_sms');
+    void handleRequestRole();
   };
 
   useEffect(() => subscribeBack((depth) => setBackHandler(depth > 0, platform)), [platform]);
@@ -1191,7 +1215,7 @@ export default function App() {
               <ManualVault key={preferences['vault.lock']} platform={platform} defaultSmsRole={caps.defaultSmsRole} lock={preferences['vault.lock']} pending={vaultPending}
                 onChanged={onVaultChanged} onMoving={onVaultMoving} onLocked={clearVaultPending}
                 onSettings={() => openSettings('Vault & Backup')} onBack={() => changeInboxFilter('All')}
-                onRequestRole={handleRequestRole} onNotice={setNotice} />
+                onRequestRole={openDefaultSmsConfirm} onNotice={setNotice} />
             )}
             {activeTab === 'inbox' && (
               <div className={inboxFilter === 'Vault' ? 'hidden' : 'flex flex-1 min-w-0'}>
@@ -1448,18 +1472,7 @@ export default function App() {
                 patchPrefs({ autoTranslateToEnglish: !prefs.autoTranslateToEnglish })
               }
               operatingMode={prefs.operatingMode}
-              onChangeOperatingMode={(mode) => {
-                if (platform === 'android') {
-                  if (mode === 'companion') void openAndroidSettings('open_default_sms_app_settings');
-                  return;
-                }
-                patchPrefs({ operatingMode: mode });
-                setNotice(
-                  mode === 'companion'
-                    ? 'RCS Companion Mode active. Google Messages keeps native E2E RCS.'
-                    : 'Default SMS Mode selected. Google Messages RCS will turn off until switched back.'
-                );
-              }}
+              onChangeOperatingMode={handleChangeOperatingMode}
               contactsGranted={localContactsGranted}
               onToggleContactsGranted={handleToggleContactsGranted}
               secureScreen={platform === 'android' ? prefs.secureScreen : undefined}
@@ -1467,13 +1480,22 @@ export default function App() {
               widgetPreviews={platform === 'android' ? prefs.widgetPreviews : undefined}
               onToggleWidgetPreviews={() => patchPrefs({ widgetPreviews: !prefs.widgetPreviews })}
               defaultSmsRole={platform === 'android' ? caps.defaultSmsRole : undefined}
-              onRequestRole={handleRequestRole}
+              onRequestRole={openDefaultSmsConfirm}
               onOpenFinance={(section) => {
                 setFinanceSection(section);
                 setSettingsOpen(false);
                 setSelectedThread(null);
                 setActiveTab('finance');
               }}
+            />
+          )}
+
+          {confirmDefaultModal && (
+            <ConfirmDefaultSmsModal
+              platform={platform}
+              onCancel={() => setConfirmDefaultModal(false)}
+              onOpenNotifications={() => void openAndroidSettings('open_app_notification_settings', { package: 'com.google.android.apps.messaging' })}
+              onConfirm={handleConfirmDefaultSms}
             />
           )}
 
@@ -1490,21 +1512,12 @@ export default function App() {
             />
           )}
 
-          {inboxDelete.pending.length > 0 && (
-            <InboxDeleteBanner
-              count={inboxDelete.pending.length}
-              companionAndroid={companionAndroid}
-              onUndo={inboxDelete.undo}
-            />
-          )}
-          {notice && (
-            <div
-              role="status"
-              className="fixed bottom-24 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:w-96 z-50 px-4 py-3 text-xs font-medium whitespace-pre-line rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-lg"
-            >
-              {notice}
-            </div>
-          )}
+          <FloatingStatusStack
+            deleteCount={inboxDelete.pending.length}
+            companionAndroid={companionAndroid}
+            onUndo={inboxDelete.undo}
+            notice={notice}
+          />
         </div>
       </MotionConfig>
     </LazyMotion>
