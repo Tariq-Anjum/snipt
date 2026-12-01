@@ -161,7 +161,6 @@ impl Store {
         let tx = crate::write_tx(&mut self.conn)?;
         if let Some(vault) = vault {
             crate::vault::restore_archive_keys(&tx, vault)?;
-            crate::vault::restore_archive_unlinked_trades(&tx, vault)?;
         }
         let encrypted = |id| vault.and_then(|v| v.records.get(&id));
         let mut out = RestoreOutcome::default();
@@ -415,7 +414,7 @@ impl Store {
                 crate::portfolio::merge_portfolio(&tx, portfolio, &msg_map, false)?.skipped;
         }
         out.ingest.threads_touched = touched.len();
-        let scrub = crate::vault::seal_restored_threads(&tx, vault.is_some())?;
+        let scrub = crate::vault::seal_restored_threads(&tx)?;
         tx.commit()?;
         if scrub { self.scrub_vault_history()?; }
         Ok(out)

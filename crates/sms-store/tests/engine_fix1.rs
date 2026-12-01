@@ -212,20 +212,20 @@ fn legacy_import_merges_skips_invalid_and_is_idempotent() {
     })
     .to_string();
     let first = store.import_legacy_portfolio(&legacy, NOW).unwrap();
-    assert_eq!((first.imported, first.skipped, first.pending), (6, 7, 2));
+    assert_eq!((first.imported, first.skipped), (8, 7));
     let again = store.import_legacy_portfolio(&legacy, NOW).unwrap();
-    assert_eq!((again.imported, again.skipped, again.pending), (0, 7, 0));
+    assert_eq!((again.imported, again.skipped), (0, 7));
     let data = store.portfolio_data().unwrap();
     assert_eq!(data.stock_ltp["INFY"].price, 2000.0);
-    assert_eq!(data.stock_trades.len(), 1);
-    let trade = &data.stock_trades[0];
+    assert_eq!(data.stock_trades.len(), 3);
+    let trade = data.stock_trades.iter().find(|t| t.id == "trd-100").unwrap();
     assert_eq!(trade.id, "trd-100");
     assert_eq!(trade.source, sms_types::stocks::TradeSource::Manual);
     assert_eq!(trade.source_sms_id, None);
     assert_eq!(trade.source_body, None);
     let key = [42; 32];
     store.unlock_vault(&key).unwrap();
-    assert_eq!(store.portfolio_data().unwrap().stock_trades.len(), 1);
+    assert_eq!(store.portfolio_data().unwrap().stock_trades.len(), 3);
     let unlocked = store.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
     assert_eq!(unlocked.len(), 3);
     assert!(unlocked.iter().filter(|t| t.id != "trd-100").all(|t| {

@@ -1394,7 +1394,7 @@ impl Core {
         let archive = self.store.vault_archive()?;
         let vaulted = self.vaulted_message_ids()?;
         let mut payload = sms_crypto::MySmsBackupPayload {
-            schema_version: if archive.records.is_empty() && archive.unlinked_trades.is_empty() { 2 } else { 3 },
+            schema_version: if archive.records.is_empty() { 2 } else { 3 },
             app: "mySMS".into(),
             created_at_ms: now,
             provider: sms_crypto::CloudBackupProvider::default(),
@@ -1408,7 +1408,7 @@ impl Core {
             budget_limits: self.budget_limits()?,
             scan_schedule_day: String::new(),
             auto_translate_to_english: false,
-            portfolio: Some(self.store.portfolio_backup_data()?),
+            portfolio: Some(self.store.portfolio_data()?),
         };
         let legacy = |id| vaulted.contains(&id) && !archive.records.contains_key(&id);
         let before = payload.messages.len();
@@ -1419,7 +1419,7 @@ impl Core {
         }
         let present: std::collections::HashSet<_> = payload.messages.iter().map(|m| m.thread_id).collect();
         payload.vault_thread_ids.retain(|id| present.contains(id));
-        if !archive.records.is_empty() || !archive.unlinked_trades.is_empty() {
+        if !archive.records.is_empty() {
             payload.vault = Some(archive);
         }
         snapshot.commit().map_err(sms_store::StoreError::from)?;

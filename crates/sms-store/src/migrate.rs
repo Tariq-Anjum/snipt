@@ -40,7 +40,25 @@ const MIGRATIONS: &[Step] = &[
     Step::Sql("SELECT 1;"), // v16's link repair is superseded by v17.
     Step::SqlThen("SELECT 1;", remove_legacy_sms_trades),
     Step::Sql(schema::SCHEMA_V18),
+    Step::SqlThen("SELECT 1;", retire_unlinked_trades),
 ];
+
+fn retire_unlinked_trades(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let payloads: Vec<String> = tx
+        .prepare("SELECT payload FROM vault_unlinked_trades WHERE sealed = 0 ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for payload in payloads {
+        let mut t: sms_types::stocks::StockTrade = serde_json::from_str(&payload)?;
+        t.source_sms_id = None;
+        match portfolio::save_trade(tx, &t, false) {
+            Ok(_) | Err(StoreError::Invalid(_)) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    tx.execute_batch("DROP TABLE vault_unlinked_trades;")?;
+    Ok(())
+}
 
 fn remove_legacy_sms_trades(tx: &Transaction<'_>) -> Result<(), StoreError> {
     let mut removed = false;

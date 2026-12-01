@@ -182,6 +182,7 @@ pub struct VaultMessage {
 pub struct VaultArchive {
     pub keys: Vec<DropKey>,
     pub records: std::collections::BTreeMap<i64, VaultMessage>,
+    /// Written only by pre-release builds; restore refuses a non-empty list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unlinked_trades: Vec<VaultRecord>,
 }

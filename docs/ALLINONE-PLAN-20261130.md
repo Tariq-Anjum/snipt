@@ -77,6 +77,8 @@ while default), `messaging.sms.deliveryReports`, `messaging.mms.autoDownload`, `
 - Snipt removes legacy portfolio copies from WebView localStorage on a best-effort basis. Android's WebView manages compaction of its storage files, so app code cannot guarantee erasure of older bytes from those files.
 - The upgrade removes a legacy SMS trade only when a rebuilt SMS trade has the same stored message ID. Other linked trades follow their source messages into the vault.
 - An importer used only in pre-release test builds could save SMS trades as manual entries without a message ID. These entries may still appear while the vault is locked. On an affected test install, delete those manual trades from the portfolio or clear Snipt's app data to start fresh. This importer never shipped in a release.
+- A stock trade whose source message is not on this device (deleted, or a legacy trade whose message is missing) is an ordinary portfolio entry and stays visible while the vault is locked; trades linked to vault messages are sealed with them.
+- Pre-release test builds r7–r8 could keep unlinked trades in a separate vault table; the upgrade keeps the unsealed ones as ordinary trades and drops sealed ones, and backups from those builds that contain them are refused.
 - The vault suppresses message contents in Snipt notifications and clears existing notifications and widget previews after a move. Search supports an optional offset so select-all can page through every match.
 
 ## Slices
