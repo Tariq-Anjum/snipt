@@ -355,7 +355,7 @@ fn two_legacy_imports_for_a_vaulted_message_leave_existing_trades_intact() {
 }
 
 #[test]
-fn upgrade_removes_previous_legacy_sms_imports_and_scrubs_old_batch() {
+fn upgrade_keeps_manual_trades_and_removes_legacy_sms_duplicates() {
     let path = trade_db("legacy-cleanup");
     let key = [57; 32];
     let mut s = Store::open(&path, 330).unwrap();
@@ -366,7 +366,7 @@ fn upgrade_removes_previous_legacy_sms_imports_and_scrubs_old_batch() {
          VALUES ('st-mixed','PRIVSTOCK','NSE','BUY',5,1500,0,1795336200001,'sms',1,NULL,NULL),
                 ('st-linked','PRIVSTOCK','NSE','BUY',5,1500,0,1795336200002,'sms',2,NULL,NULL),
                 ('st-with-body','PRIVSTOCK','NSE','BUY',5,1500,0,1795336200001,'manual',NULL,
-                 'legacy raw copy','legacy note to scrub'),
+                 'manual saved text',NULL),
                 ('trd-user-entry','MANUAL','NSE','BUY',1,100,0,1795336200001,'manual',NULL,NULL,NULL),
                 ('st-manual','MANUAL','NSE','BUY',1,200,0,1795336200001,'manual',NULL,NULL,NULL),
                 ('manual-other','MANUAL','NSE','BUY',1,300,0,1795336200001,'manual',NULL,'manual text',NULL);",
@@ -374,28 +374,102 @@ fn upgrade_removes_previous_legacy_sms_imports_and_scrubs_old_batch() {
     s.unlock_vault(&key).unwrap();
     s.set_vaulted(&[1], true, &key).unwrap();
     s.connection().execute_batch(
-        "UPDATE messages SET vault_trades = json_set(vault_trades, '$.legacyTradeCiphertext', 'old encrypted batch')
-         WHERE id = 1;
-         INSERT INTO meta(key,value) VALUES ('legacy_vault_trades','pending');
+        "INSERT INTO meta(key,value) VALUES ('legacy_vault_trades','pending');
          PRAGMA user_version = 16;",
     ).unwrap();
     drop(s);
 
     let mut s = Store::open(&path, 330).unwrap();
     assert!(!s.vault_migration_pending().unwrap());
-    let locked: Vec<_> = s.portfolio_data().unwrap().stock_trades.into_iter().map(|trade| trade.id).collect();
-    assert_eq!(locked, ["trd-user-entry", "st-manual", "manual-other", "sms-trd-2-PRIVSTOCK"]);
+    let locked = s.portfolio_data().unwrap().stock_trades;
+    let ids: Vec<_> = locked.iter().map(|trade| trade.id.as_str()).collect();
+    assert_eq!(ids, ["st-with-body", "trd-user-entry", "st-manual", "manual-other", "sms-trd-2-PRIVSTOCK"]);
+    assert_eq!(locked[0].source_body.as_deref(), Some("manual saved text"));
     let unlocked = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
-    assert_eq!(unlocked.len(), 5);
+    assert_eq!(unlocked.len(), 6);
     assert!(unlocked.iter().any(|trade| trade.id == "sms-trd-1-PRIVSTOCK"));
     s.set_vaulted(&[1], false, &key).unwrap();
-    assert_eq!(s.portfolio_data().unwrap().stock_trades.len(), 5);
+    assert_eq!(s.portfolio_data().unwrap().stock_trades.len(), 6);
     drop(s);
 
     let bytes = std::fs::read(&path).unwrap();
-    for removed in ["legacy raw copy", "legacy note to scrub", "old encrypted batch", "legacy_vault_trades"] {
-        assert!(!bytes.windows(removed.len()).any(|part| part == removed.as_bytes()));
+    let removed = b"legacy_vault_trades";
+    assert!(!bytes.windows(removed.len()).any(|part| part == removed));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn upgrade_keeps_legacy_sms_trade_without_a_rebuilt_trade() {
+    let path = trade_db("legacy-without-replacement");
+    let key = [57; 32];
+    let mut s = Store::open(&path, 330).unwrap();
+    s.ingest_batch(&[sms(1, 1, BROKER, "Trade details are available in the app."),
+        sms(2, 2, BROKER, TRADE)]).unwrap();
+    s.connection().execute_batch(
+        "INSERT INTO stock_trades (id, symbol, exchange, side, quantity, price_per_share,
+                                  charges, timestamp_ms, source, source_sms_id, raw_sms)
+         VALUES ('st-linked', 'LEGACYONLY', 'NSE', 'BUY', 5, 1500, 0, 1795336200001, 'sms', 1, 'linked trade raw copy'),
+                ('st-unlinked', 'UNLINKED', 'NSE', 'BUY', 5, 1500, 0, 1795336200002, 'sms', NULL, NULL);
+         PRAGMA user_version = 16;",
+    ).unwrap();
+    drop(s);
+
+    let mut s = Store::open(&path, 330).unwrap();
+    let trades = s.portfolio_data().unwrap().stock_trades;
+    assert_eq!(trades.len(), 3);
+    assert_eq!((trades[0].id.as_str(), trades[0].source_sms_id), ("st-linked", Some(1)));
+    assert_eq!((trades[2].id.as_str(), trades[2].source_sms_id), ("st-unlinked", None));
+    s.unlock_vault(&key).unwrap();
+    assert!(!s.set_vaulted(&[1], true, &key).unwrap().database_cleanup_failed);
+    assert_eq!(s.portfolio_data().unwrap().stock_trades, trades[1..]);
+    assert!(s.vault_archive().unwrap().records[&1].trades.is_some());
+    assert_eq!(s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades, trades);
+    drop(s);
+
+    let bytes = std::fs::read(&path).unwrap();
+    for text in ["LEGACYONLY", "linked trade raw copy"] {
+        assert!(!bytes.windows(text.len()).any(|part| part == text.as_bytes()));
     }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn upgrade_preserves_an_older_encrypted_trade_batch_without_a_replacement() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+    use sms_crypto::message_vault::{drop_seal, seal};
+
+    let path = trade_db("old-encrypted-trade-batch");
+    let key = [57; 32];
+    let mut s = Store::open(&path, 330).unwrap();
+    let message = sms(1, 1, BROKER, TRADE);
+    s.ingest_batch(std::slice::from_ref(&message)).unwrap();
+    s.unlock_vault(&key).unwrap();
+    s.set_vaulted(&[1], true, &key).unwrap();
+    let mut record = s.vault_archive().unwrap().records[&1].trades.clone().unwrap();
+    let mut aad = b"snipt/vault/record/v1".to_vec();
+    aad.extend(record.message_id.to_be_bytes());
+    aad.extend(record.thread_id.to_be_bytes());
+    aad.extend(b"/trades");
+    record.ciphertext = B64.encode(seal(&key, &aad, b"[]").unwrap());
+    aad.extend(b"/legacy");
+    let mut trade = legacy_trade(&message);
+    trade["sourceSmsId"] = message.id.into();
+    let batch = serde_json::to_vec(&[trade]).unwrap();
+    record.legacy_trade_ciphertext = Some(B64.encode(drop_seal(&record.public, &aad, &batch).unwrap()));
+    s.connection().execute("UPDATE messages SET vault_trades = ?1 WHERE id = 1",
+        [serde_json::to_string(&record).unwrap()]).unwrap();
+    s.connection().execute_batch("PRAGMA user_version = 16;").unwrap();
+    drop(s);
+
+    let mut s = Store::open(&path, 330).unwrap();
+    assert!(s.portfolio_data().unwrap().stock_trades.is_empty());
+    assert_eq!(s.vault_archive().unwrap().records[&1].trades.as_ref(), Some(&record));
+    let trades = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
+    assert_eq!(trades.len(), 1);
+    assert_eq!((trades[0].id.as_str(), trades[0].source_sms_id), ("st-legacy", Some(1)));
+    s.set_vaulted(&[1], false, &key).unwrap();
+    assert_eq!(s.portfolio_data().unwrap().stock_trades, trades);
+    drop(s);
     std::fs::remove_file(path).unwrap();
 }
 

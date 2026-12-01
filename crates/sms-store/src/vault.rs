@@ -5,12 +5,12 @@ use sms_crypto::message_vault::{
     self as crypto, DropKey, Key, VaultArchive, VaultMessage, VaultPart, VaultRecord,
 };
 use sms_types::{ExtractedOtp, ExtractedReminder, ExtractedTransaction, ParsedSms, RawSms};
-use sms_types::stocks::StockTrade;
+use sms_types::stocks::{StockTrade, TradeSource};
 use zeroize::Zeroizing;
 
 use crate::{
     Result, Store, StoreError,
-    portfolio::{remap_trade, save_trade, trades_for_sms},
+    portfolio::{has_sms_trade_id, remap_trade, save_trade, trades_for_sms},
     query::{PARSED_COLS, RAW_COLS, parsed_from_row},
     threads::recompute_thread,
 };
@@ -131,6 +131,7 @@ pub(crate) fn record(
         thread_id: sms.thread_id,
         drop_box: key.is_none(),
         ciphertext: String::new(),
+        legacy_trade_ciphertext: None,
     };
     seal_record(&mut record, &aad(sms.id, sms.thread_id, part), key, content)?;
     Ok(serde_json::to_string(&record)?)
@@ -257,6 +258,7 @@ fn save_sealed_trades(
     key: Option<&Key>,
 ) -> Result<()> {
     let aad = trade_aad(&record);
+    record.legacy_trade_ciphertext = None;
     seal_record(&mut record, &aad, key, &trades)?;
     conn.execute("UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
         params![id, serde_json::to_string(&record)?])?;
@@ -298,9 +300,26 @@ fn trades_record(conn: &Connection, id: i64) -> Result<Option<VaultRecord>> {
 }
 
 fn open_trades(conn: &Connection, id: i64, record: &VaultRecord, key: &Key) -> Result<Vec<StockTrade>> {
-    let mut trades: Vec<StockTrade> = open_record(conn, record, &trade_aad(record), key)?;
-    // Older releases could also seal legacy imports in the main trade record.
-    trades.retain(|trade| crate::portfolio::has_sms_trade_id(&trade.id));
+    let mut aad = trade_aad(record);
+    let mut trades: Vec<StockTrade> = open_record(conn, record, &aad, key)?;
+    if let Some(ciphertext) = &record.legacy_trade_ciphertext {
+        aad.extend(b"/legacy");
+        let private = read_drop_key(conn, &record.public)?.open(key)?;
+        let plain = crypto::drop_open(&private, &record.public, &aad, &decode(ciphertext)?)?;
+        for trade in serde_json::from_slice::<Vec<StockTrade>>(&plain)? {
+            if !trades.iter().any(|existing| existing.id == trade.id) {
+                trades.push(trade);
+            }
+        }
+    }
+    let rebuilt_ids: std::collections::HashSet<_> = trades.iter()
+        .filter(|trade| trade.source == TradeSource::Sms && has_sms_trade_id(&trade.id))
+        .filter_map(|trade| trade.source_sms_id)
+        .collect();
+    trades.retain(|trade| {
+        trade.source != TradeSource::Sms || has_sms_trade_id(&trade.id)
+            || trade.source_sms_id.is_none_or(|id| !rebuilt_ids.contains(&id))
+    });
     let legacy_content: Option<Content> = if trades.iter().any(|trade| trade.source_body.is_none()) {
         message_record(conn, id)?.map(|message| decrypt(conn, &message, None, key)).transpose()?
     } else {
@@ -311,7 +330,9 @@ fn open_trades(conn: &Connection, id: i64, record: &VaultRecord, key: &Key) -> R
             trade.source_body.get_or_insert_with(|| content.raw_copies.iter()
                 .find(|(id, _)| *id == trade.id).map_or(&content.body, |(_, raw)| raw).clone());
         }
-        remap_trade(trade, id);
+        if trade.source_sms_id.is_some() {
+            remap_trade(trade, id);
+        }
     }
     Ok(trades)
 }

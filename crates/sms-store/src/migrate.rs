@@ -42,22 +42,18 @@ const MIGRATIONS: &[Step] = &[
 ];
 
 fn remove_legacy_sms_trades(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    // Native ingest uses sms-trd-/sms-div-. Older st- imports could keep the
-    // raw SMS after changing the source to manual.
     let removed = tx.execute(
         "DELETE FROM stock_trades
-         WHERE id NOT GLOB 'sms-trd-*' AND id NOT GLOB 'sms-div-*'
-           AND (source = 'sms' OR source_sms_id IS NOT NULL
-                OR (raw_sms IS NOT NULL AND id GLOB 'st-*'))",
-        [],
-    )?;
-    let scrubbed = tx.execute(
-        "UPDATE messages SET vault_trades = json_remove(vault_trades, '$.legacyTradeCiphertext')
-         WHERE json_type(vault_trades, '$.legacyTradeCiphertext') IS NOT NULL",
+         WHERE source = 'sms' AND id NOT GLOB 'sms-trd-*' AND id NOT GLOB 'sms-div-*'
+           AND EXISTS (
+               SELECT 1 FROM stock_trades AS rebuilt
+               WHERE rebuilt.source_sms_id = stock_trades.source_sms_id AND rebuilt.source = 'sms'
+                 AND (rebuilt.id GLOB 'sms-trd-*' OR rebuilt.id GLOB 'sms-div-*')
+           )",
         [],
     )?;
     tx.execute("DELETE FROM meta WHERE key = 'legacy_vault_trades'", [])?;
-    if removed + scrubbed > 0 {
+    if removed > 0 {
         crate::vault::mark_scrub_pending(tx)?;
     }
     Ok(())
