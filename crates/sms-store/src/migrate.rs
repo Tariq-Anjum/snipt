@@ -39,6 +39,7 @@ const MIGRATIONS: &[Step] = &[
     ),
     Step::Sql("SELECT 1;"), // v16's link repair is superseded by v17.
     Step::SqlThen("SELECT 1;", remove_legacy_sms_trades),
+    Step::Sql(schema::SCHEMA_V18),
 ];
 
 fn remove_legacy_sms_trades(tx: &Transaction<'_>) -> Result<(), StoreError> {

@@ -5,12 +5,17 @@ use sms_crypto::message_vault::{
     self as crypto, DropKey, Key, VaultArchive, VaultMessage, VaultPart, VaultRecord,
 };
 use sms_types::{ExtractedOtp, ExtractedReminder, ExtractedTransaction, ParsedSms, RawSms};
+use sms_types::portfolio_data::PortfolioMergeReport;
 use sms_types::stocks::{StockTrade, TradeSource};
 use zeroize::Zeroizing;
 
 use crate::{
     Result, Store, StoreError,
-    portfolio::{has_sms_trade_id, legacy_trade_is_replaced, remap_trade, save_trade, trades_for_sms},
+    portfolio::{
+        encoded_sms_trade_id, has_sms_trade_id, legacy_trade_is_replaced, push_unique_trade,
+        remap_trade, same_trade_details, save_trade, trades_for_sms, try_next_unique_trade_id,
+        validate_trade,
+    },
     query::{PARSED_COLS, RAW_COLS, parsed_from_row},
     threads::recompute_thread,
 };
@@ -245,12 +250,79 @@ fn trade_aad(record: &VaultRecord) -> Vec<u8> {
     bytes
 }
 
+fn unlinked_trade_aad() -> &'static [u8] {
+    b"snipt/vault/unlinked-trades/v1"
+}
+
 pub(crate) fn import_sealed_trades(conn: &Connection, id: i64, trades: &[StockTrade]) -> Result<()> {
     if conn.prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND vault_trades IS NOT NULL")?.exists([id])? {
-        return Ok(());
+        return import_sealed_legacy_trades(conn, id, trades);
     }
     let anchor = message_record(conn, id)?.ok_or(StoreError::Invalid("missing encrypted vault message"))?;
     save_sealed_trades(conn, id, serde_json::from_str(&anchor)?, trades, None)
+}
+
+pub(crate) fn import_unlinked_sms_trades(
+    conn: &Connection,
+    trades: &[StockTrade],
+    report: &mut PortfolioMergeReport,
+) -> Result<()> {
+    let mut valid = Vec::new();
+    for trade in trades {
+        if validate_trade(trade).is_ok() {
+            valid.push(trade.clone());
+        } else {
+            report.skipped += 1;
+        }
+    }
+    if valid.is_empty() {
+        return Ok(());
+    }
+    if let Some(public) = active_public(conn)? {
+        let mut record = VaultRecord {
+            public,
+            message_id: 0,
+            thread_id: 0,
+            drop_box: true,
+            ciphertext: String::new(),
+            legacy_trade_ciphertext: None,
+            legacy_trade_batches: Vec::new(),
+        };
+        seal_record(&mut record, unlinked_trade_aad(), None, &valid)?;
+        conn.execute(
+            "INSERT INTO vault_unlinked_trades(sealed, payload) VALUES (1, ?1)",
+            [serde_json::to_string(&record)?],
+        )?;
+        report.imported += valid.len();
+        return Ok(());
+    }
+    if conn.prepare_cached("SELECT 1 FROM vault_threads LIMIT 1")?.exists([])? {
+        return Err(StoreError::Invalid(
+            "Unlock the vault to finish setting up encrypted delivery",
+        ));
+    }
+    let mut existing: Vec<StockTrade> = conn
+        .prepare_cached("SELECT payload FROM vault_unlinked_trades WHERE sealed = 0 ORDER BY id")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .map(|row| Ok(serde_json::from_str(&row?)?))
+        .collect::<Result<_>>()?;
+    for mut trade in valid {
+        if let Some(prev) = existing.iter().find(|e| e.id == trade.id) {
+            if same_trade_details(prev, &trade) {
+                continue;
+            }
+            trade.id = try_next_unique_trade_id(&trade.id, |cand| {
+                Ok(existing.iter().any(|e| e.id == cand))
+            })?;
+        }
+        conn.execute(
+            "INSERT INTO vault_unlinked_trades(sealed, payload) VALUES (0, ?1)",
+            [serde_json::to_string(&trade)?],
+        )?;
+        existing.push(trade);
+        report.imported += 1;
+    }
+    Ok(())
 }
 
 pub(crate) fn import_sealed_legacy_trades(conn: &Connection, id: i64, trades: &[StockTrade]) -> Result<()> {
@@ -327,9 +399,7 @@ fn open_trades(conn: &Connection, id: i64, record: &VaultRecord, key: &Key) -> R
         for ciphertext in record.legacy_trade_ciphertext.iter().chain(&record.legacy_trade_batches) {
             let plain = crypto::drop_open(&private, &record.public, &aad, &decode(ciphertext)?)?;
             for trade in serde_json::from_slice::<Vec<StockTrade>>(&plain)? {
-                if !trades.iter().any(|existing| existing.id == trade.id) {
-                    trades.push(trade);
-                }
+                push_unique_trade(&mut trades, trade);
             }
         }
     }
@@ -359,9 +429,7 @@ fn open_trades(conn: &Connection, id: i64, record: &VaultRecord, key: &Key) -> R
 }
 
 pub(crate) fn hide_trade(conn: &Connection, trade_id: &str, hidden: bool, key: &Key) -> Result<()> {
-    let id = trade_id.strip_prefix("sms-trd-").or_else(|| trade_id.strip_prefix("sms-div-"))
-        .and_then(|rest| rest.split_once('-'))
-        .and_then(|(id, _)| id.parse::<i64>().ok());
+    let id = encoded_sms_trade_id(trade_id);
     let mut stmt = conn.prepare_cached(
         "SELECT id FROM messages WHERE vault_trades IS NOT NULL AND (?1 IS NULL OR id = ?1)",
     )?;
@@ -376,7 +444,40 @@ pub(crate) fn hide_trade(conn: &Connection, trade_id: &str, hidden: bool, key: &
         if let Some(trade) = trades.iter_mut().find(|trade| trade.id == trade_id) {
             trade.hidden = hidden;
             save_sealed_trades(conn, candidate, record, &trades, Some(key))?;
-            break;
+            return Ok(());
+        }
+    }
+    if id.is_none() {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, payload FROM vault_unlinked_trades WHERE sealed = 1 ORDER BY id",
+        )?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (row_id, payload) in rows {
+            let mut record: VaultRecord = serde_json::from_str(&payload)?;
+            if record.message_id != 0 || record.thread_id != 0 {
+                return Err(crypto::VaultCipherError.into());
+            }
+            let mut list: Vec<StockTrade> = match open_record(conn, &record, unlinked_trade_aad(), key) {
+                Ok(list) => list,
+                Err(StoreError::VaultCipher(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            let mut updated = false;
+            for trade in &mut list {
+                if trade.id == trade_id {
+                    trade.hidden = hidden;
+                    updated = true;
+                }
+            }
+            if updated {
+                seal_record(&mut record, unlinked_trade_aad(), Some(key), &list)?;
+                conn.execute(
+                    "UPDATE vault_unlinked_trades SET payload = ?2 WHERE id = ?1",
+                    params![row_id, serde_json::to_string(&record)?],
+                )?;
+            }
         }
     }
     Ok(())
@@ -573,7 +674,8 @@ impl Store {
         for id in &ids {
             seal_message(&tx, *id, &public, Some(key))?;
         }
-        if !ids.is_empty() {
+        let unlinked_sealed = seal_unlinked_trades(&tx, &public, key)?;
+        if !ids.is_empty() || unlinked_sealed {
             mark_scrub_pending(&tx)?;
         }
         tx.commit()?;
@@ -650,6 +752,7 @@ impl Store {
              DELETE FROM messages WHERE thread_id IN (SELECT thread_id FROM vault_threads);
              DELETE FROM threads WHERE thread_id IN (SELECT thread_id FROM vault_threads);
              DELETE FROM vault_threads;
+             DELETE FROM vault_unlinked_trades;
              DELETE FROM vault_keys;",
         )?;
         mark_scrub_pending(&tx)?;
@@ -708,15 +811,96 @@ impl Store {
             let id = id?;
             if let Some(record) = trades_record(conn, id)? {
                 match open_trades(conn, id, &record, key) {
-                    Ok(mut revealed) => trades.append(&mut revealed),
+                    Ok(revealed) => {
+                        for trade in revealed {
+                            push_unique_trade(&mut trades, trade);
+                        }
+                    }
                     Err(StoreError::VaultCipher(_)) => {} // A restored record may require the original key.
                     Err(error) => return Err(error),
                 }
             }
         }
+        let mut stmt = conn.prepare_cached(
+            "SELECT payload FROM vault_unlinked_trades WHERE sealed = 1 ORDER BY id",
+        )?;
+        for payload in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            let record: VaultRecord = serde_json::from_str(&payload?)?;
+            if record.message_id != 0 || record.thread_id != 0 {
+                return Err(crypto::VaultCipherError.into());
+            }
+            match open_record::<Vec<StockTrade>>(conn, &record, unlinked_trade_aad(), key) {
+                Ok(revealed) => {
+                    for trade in revealed {
+                        push_unique_trade(&mut trades, trade);
+                    }
+                }
+                Err(StoreError::VaultCipher(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(trades)
     }
 
+}
+
+fn seal_unlinked_trades(tx: &Transaction<'_>, public: &Key, key: &Key) -> Result<bool> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT id, sealed, payload FROM vault_unlinked_trades ORDER BY id",
+    )?;
+    let rows: Vec<(i64, i64, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if rows.is_empty() {
+        return Ok(false);
+    }
+    let mut has_unsealed = false;
+    let mut readable_ids = Vec::new();
+    let mut merged = Vec::new();
+    for (row_id, sealed, payload) in rows {
+        if sealed == 0 {
+            has_unsealed = true;
+            readable_ids.push(row_id);
+            push_unique_trade(&mut merged, serde_json::from_str(&payload)?);
+        } else {
+            let record: VaultRecord = serde_json::from_str(&payload)?;
+            if record.message_id != 0 || record.thread_id != 0 {
+                return Err(crypto::VaultCipherError.into());
+            }
+            match open_record::<Vec<StockTrade>>(tx, &record, unlinked_trade_aad(), key) {
+                Ok(revealed) => {
+                    readable_ids.push(row_id);
+                    for trade in revealed {
+                        push_unique_trade(&mut merged, trade);
+                    }
+                }
+                Err(StoreError::VaultCipher(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    if has_unsealed || readable_ids.len() > 1 {
+        for row_id in readable_ids {
+            tx.execute("DELETE FROM vault_unlinked_trades WHERE id = ?1", [row_id])?;
+        }
+        if !merged.is_empty() {
+            let mut record = VaultRecord {
+                public: *public,
+                message_id: 0,
+                thread_id: 0,
+                drop_box: false,
+                ciphertext: String::new(),
+                legacy_trade_ciphertext: None,
+                legacy_trade_batches: Vec::new(),
+            };
+            seal_record(&mut record, unlinked_trade_aad(), Some(key), &merged)?;
+            tx.execute(
+                "INSERT INTO vault_unlinked_trades(sealed, payload) VALUES (1, ?1)",
+                [serde_json::to_string(&record)?],
+            )?;
+        }
+    }
+    Ok(has_unsealed)
 }
 
 fn keys(conn: &Connection) -> Result<Vec<DropKey>> {
@@ -839,9 +1023,17 @@ impl Store {
                 },
             );
         }
+        let mut unlinked_trades = Vec::new();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT payload FROM vault_unlinked_trades WHERE sealed = 1 ORDER BY id",
+        )?;
+        for payload in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            unlinked_trades.push(serde_json::from_str(&payload?)?);
+        }
         Ok(VaultArchive {
             keys: keys(&self.conn)?,
             records,
+            unlinked_trades,
         })
     }
 
@@ -933,12 +1125,40 @@ pub(crate) fn validate_archive(
     {
         return Err(invalid);
     }
+    for r in &vault.unlinked_trades {
+        if r.message_id != 0
+            || r.thread_id != 0
+            || !publics.contains(&r.public)
+            || r.ciphertext.len() < if r.drop_box { 80 } else { 40 }
+            || r.legacy_trade_ciphertext.is_some()
+            || !r.legacy_trade_batches.is_empty()
+        {
+            return Err(invalid);
+        }
+    }
     Ok(())
 }
 
 pub(crate) fn restore_archive_keys(tx: &Transaction<'_>, vault: &VaultArchive) -> Result<()> {
     for k in &vault.keys {
         add_key(tx, k, false)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn restore_archive_unlinked_trades(
+    tx: &Transaction<'_>,
+    vault: &VaultArchive,
+) -> Result<()> {
+    for record in &vault.unlinked_trades {
+        let json = serde_json::to_string(record)?;
+        tx.execute(
+            "INSERT INTO vault_unlinked_trades(sealed, payload)
+             SELECT 1, ?1 WHERE NOT EXISTS (
+                 SELECT 1 FROM vault_unlinked_trades WHERE sealed = 1 AND payload = ?1
+             )",
+            [json],
+        )?;
     }
     Ok(())
 }

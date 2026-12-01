@@ -161,6 +161,7 @@ impl Store {
         let tx = crate::write_tx(&mut self.conn)?;
         if let Some(vault) = vault {
             crate::vault::restore_archive_keys(&tx, vault)?;
+            crate::vault::restore_archive_unlinked_trades(&tx, vault)?;
         }
         let encrypted = |id| vault.and_then(|v| v.records.get(&id));
         let mut out = RestoreOutcome::default();

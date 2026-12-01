@@ -36,7 +36,7 @@ fn symbol_valid(symbol: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'&' | b'-' | b'.' | b'_'))
 }
 
-fn validate_trade(trade: &StockTrade) -> Result<()> {
+pub(crate) fn validate_trade(trade: &StockTrade) -> Result<()> {
     if !id_valid(&trade.id)
         || !symbol_valid(&trade.symbol)
         || !is_valid_timestamp_ms(trade.timestamp_ms)
@@ -52,24 +52,86 @@ fn validate_trade(trade: &StockTrade) -> Result<()> {
     Ok(())
 }
 
+fn load_trade_by_id(conn: &Connection, id: &str) -> Result<Option<StockTrade>> {
+    conn.prepare_cached(&format!("{TRADE_JSON} WHERE id = ?1"))?
+        .query_row([id], |row| row.get::<_, String>(0))
+        .optional()?
+        .map(|json| Ok(serde_json::from_str(&json)?))
+        .transpose()
+}
+
+fn trade_id_exists(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM stock_trades WHERE id = ?1")?
+        .exists([id])?)
+}
+
+fn insert_trade(conn: &Connection, id: &str, trade: &StockTrade) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO stock_trades(id,symbol,company_name,exchange,side,quantity,price_per_share,
+          charges,broker,timestamp_ms,source,source_sms_id,raw_sms,note,hidden)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+    )?
+    .execute(params![
+        id,
+        trade.symbol.to_ascii_uppercase(),
+        trade.company_name,
+        enum_str(&trade.exchange),
+        enum_str(&trade.side),
+        trade.quantity,
+        trade.price,
+        trade.fees,
+        trade.broker,
+        trade.timestamp_ms,
+        enum_str(&trade.source),
+        trade.source_sms_id,
+        trade.source_body,
+        trade.note,
+        trade.hidden
+    ])?;
+    Ok(())
+}
+
 /// Writes one trade; returns whether a row was inserted or updated.
 pub(crate) fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -> Result<bool> {
     validate_trade(trade)?;
-    // A conflict never changes `hidden`: re-ingesting an SMS the user hid keeps it hidden.
-    let changed = conn.prepare_cached(
-        "INSERT INTO stock_trades(id,symbol,company_name,exchange,side,quantity,price_per_share,
-          charges,broker,timestamp_ms,source,source_sms_id,raw_sms,note,hidden)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?16)
-         ON CONFLICT(id) DO UPDATE SET symbol=excluded.symbol,company_name=excluded.company_name,
-          exchange=excluded.exchange,side=excluded.side,quantity=excluded.quantity,
-          price_per_share=excluded.price_per_share,charges=excluded.charges,broker=excluded.broker,
-          timestamp_ms=excluded.timestamp_ms,source=excluded.source,source_sms_id=excluded.source_sms_id,
-          raw_sms=excluded.raw_sms,note=excluded.note WHERE ?15 AND stock_trades.source_sms_id IS NULL",
-    )?.execute(params![trade.id, trade.symbol.to_ascii_uppercase(), trade.company_name,
-        enum_str(&trade.exchange), enum_str(&trade.side), trade.quantity, trade.price, trade.fees,
-        trade.broker, trade.timestamp_ms, enum_str(&trade.source), trade.source_sms_id,
-        trade.source_body, trade.note, replace, trade.hidden && trade.source_sms_id.is_some()])?;
-    Ok(changed > 0)
+    if let Some(existing) = load_trade_by_id(conn, &trade.id)? {
+        if replace && existing.source == TradeSource::Manual && existing.source_sms_id.is_none() {
+            let changed = conn.prepare_cached(
+                "UPDATE stock_trades SET symbol=?2,company_name=?3,exchange=?4,side=?5,quantity=?6,
+                  price_per_share=?7,charges=?8,broker=?9,timestamp_ms=?10,source=?11,source_sms_id=?12,
+                  raw_sms=?13,note=?14 WHERE id=?1",
+            )?.execute(params![
+                trade.id, trade.symbol.to_ascii_uppercase(), trade.company_name,
+                enum_str(&trade.exchange), enum_str(&trade.side), trade.quantity, trade.price, trade.fees,
+                trade.broker, trade.timestamp_ms, enum_str(&trade.source), trade.source_sms_id,
+                trade.source_body, trade.note
+            ])?;
+            return Ok(changed > 0);
+        }
+        if !replace {
+            if same_trade_details(&existing, trade) {
+                return Ok(false);
+            }
+            // A conflict never changes `hidden` on re-ingest; restoring a hidden SMS trade applies it.
+            if has_sms_trade_id(&trade.id)
+                && trade.source == TradeSource::Sms
+                && same_trade_details_ignoring_hidden(&existing, trade)
+            {
+                if !existing.hidden && trade.hidden && trade.source_sms_id.is_some() {
+                    conn.prepare_cached(
+                        "UPDATE stock_trades SET hidden = 1 WHERE id = ?1 AND source_sms_id IS NOT NULL",
+                    )?.execute([&trade.id])?;
+                }
+                return Ok(false);
+            }
+        }
+        let fresh_id = try_next_unique_trade_id(&trade.id, |cand| trade_id_exists(conn, cand))?;
+        insert_trade(conn, &fresh_id, trade)?;
+        return Ok(true);
+    }
+    insert_trade(conn, &trade.id, trade)?;
+    Ok(true)
 }
 
 pub(crate) fn ingest_stock(conn: &Connection, sms: &RawSms, analysis: &Analysis) -> Result<()> {
@@ -250,16 +312,82 @@ pub(crate) fn has_sms_trade_id(id: &str) -> bool {
     id.starts_with("sms-trd-") || id.starts_with("sms-div-")
 }
 
+pub(crate) fn encoded_sms_trade_id(trade_id: &str) -> Option<i64> {
+    trade_id
+        .strip_prefix("sms-trd-")
+        .or_else(|| trade_id.strip_prefix("sms-div-"))
+        .and_then(|rest| rest.split_once('-'))
+        .and_then(|(id, _)| id.parse::<i64>().ok())
+        .filter(|&id| id > 0)
+}
+
+pub(crate) fn same_trade_details_ignoring_hidden(a: &StockTrade, b: &StockTrade) -> bool {
+    a.symbol.eq_ignore_ascii_case(&b.symbol)
+        && a.company_name == b.company_name
+        && a.exchange == b.exchange
+        && a.side == b.side
+        && a.quantity == b.quantity
+        && a.price == b.price
+        && a.fees == b.fees
+        && a.timestamp_ms == b.timestamp_ms
+        && a.broker == b.broker
+        && a.note == b.note
+        && a.source == b.source
+        && a.source_sms_id == b.source_sms_id
+        && a.source_body == b.source_body
+}
+
+pub(crate) fn same_trade_details(a: &StockTrade, b: &StockTrade) -> bool {
+    same_trade_details_ignoring_hidden(a, b) && a.hidden == b.hidden
+}
+
+pub(crate) fn try_next_unique_trade_id<F>(id: &str, mut exists: F) -> Result<String>
+where
+    F: FnMut(&str) -> Result<bool>,
+{
+    let base = id
+        .strip_prefix("sms-")
+        .map(|rest| format!("st-{rest}"))
+        .unwrap_or_else(|| id.to_string());
+    let mut prefix = base.as_str();
+    if prefix.len() > 240 {
+        let mut end = 240;
+        while !prefix.is_char_boundary(end) {
+            end -= 1;
+        }
+        prefix = &prefix[..end];
+    }
+    if base != id && !has_sms_trade_id(&base) && !exists(&base)? {
+        return Ok(base);
+    }
+    for suffix in 2_u64.. {
+        let candidate = format!("{prefix}-{suffix}");
+        if !has_sms_trade_id(&candidate) && !exists(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    unreachable!()
+}
+
+pub(crate) fn push_unique_trade(trades: &mut Vec<StockTrade>, mut trade: StockTrade) {
+    if let Some(existing) = trades.iter().find(|existing| existing.id == trade.id) {
+        if same_trade_details(existing, &trade) {
+            return;
+        }
+        trade.id = try_next_unique_trade_id(&trade.id, |cand| {
+            Ok(trades.iter().any(|existing| existing.id == cand))
+        })
+        .expect("infallible");
+    }
+    trades.push(trade);
+}
+
 pub(crate) fn legacy_trade_is_replaced(trade: &StockTrade, candidates: &[StockTrade]) -> bool {
-    trade.source_sms_id.is_some() && candidates.iter().any(|rebuilt| {
-        rebuilt.source == TradeSource::Sms && has_sms_trade_id(&rebuilt.id)
-            && rebuilt.source_sms_id == trade.source_sms_id
-            && rebuilt.symbol.eq_ignore_ascii_case(&trade.symbol)
-            && rebuilt.side == trade.side
-            && rebuilt.quantity == trade.quantity
-            && rebuilt.price == trade.price
-            && rebuilt.timestamp_ms == trade.timestamp_ms
-    })
+    trade.source == TradeSource::Sms
+        && trade.source_sms_id.is_some()
+        && candidates.iter().any(|rebuilt| {
+            has_sms_trade_id(&rebuilt.id) && same_trade_details(trade, rebuilt)
+        })
 }
 
 pub(crate) fn linked_legacy_sms_trades(conn: &Connection) -> Result<Vec<StockTrade>> {
@@ -290,7 +418,9 @@ impl Store {
             ) ORDER BY timestamp_ms,rowid"
         ))?;
         if let Some(key) = key {
-            stock_trades.extend(self.vault_trades(key)?);
+            for trade in self.vault_trades(key)? {
+                push_unique_trade(&mut stock_trades, trade);
+            }
             stock_trades.sort_by_key(|trade| trade.timestamp_ms);
         }
         let stock_ltp = read_rows::<(String, StockLtp)>(
@@ -501,12 +631,6 @@ fn merge_trades(
             }
         }
         tally(save_trade(conn, &trade, false), report)?;
-        if trade.hidden && trade.source_sms_id.is_some() {
-            conn.execute(
-                "UPDATE stock_trades SET hidden = 1 WHERE id = ?1 AND source_sms_id IS NOT NULL",
-                [&trade.id],
-            )?;
-        }
     }
     for (id, trades) in protected {
         if legacy {
@@ -595,7 +719,8 @@ impl Store {
         }
         data.epf_balance = root.get("epfBalance").and_then(Value::as_f64);
         let tx = write_tx(&mut self.conn)?;
-        data.stock_trades = legacy_trades(&tx, &root, &mut skipped)?;
+        let (linked_or_manual, unlinked_sms) = legacy_trades(&tx, &root, &mut skipped)?;
+        data.stock_trades = linked_or_manual;
         // Overrides of SMS transactions ("sms-<id>") keep their id when that message is stored here.
         let mut message_ids: HashMap<_, _> = data.stock_trades.iter()
             .filter_map(|trade| trade.source_sms_id.map(|id| (id, id)))
@@ -617,6 +742,7 @@ impl Store {
         }
         skipped += unknown.len();
         let mut report = merge_portfolio(&tx, &data, &message_ids, true)?;
+        crate::vault::import_unlinked_sms_trades(&tx, &unlinked_sms, &mut report)?;
         tx.commit()?;
         report.skipped += skipped;
         Ok(report)
@@ -629,38 +755,64 @@ struct LegacyTrade {
     #[serde(flatten)]
     trade: StockTrade,
     source_message_id: Option<Value>,
+    raw_sms_hash: Option<Value>,
 }
 
-fn legacy_trades(conn: &Connection, root: &Value, skipped: &mut usize) -> Result<Vec<StockTrade>> {
-    let mut trades = Vec::new();
+fn parse_message_id(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+        .filter(|&id| id > 0)
+}
+
+fn legacy_trades(
+    conn: &Connection,
+    root: &Value,
+    skipped: &mut usize,
+) -> Result<(Vec<StockTrade>, Vec<StockTrade>)> {
+    let mut linked_or_manual = Vec::new();
+    let mut unlinked_sms = Vec::new();
     for legacy in lenient_list::<LegacyTrade>(root, "stockTrades", skipped) {
         let mut trade = legacy.trade;
-        trade.source_sms_id = trade.source_sms_id.or_else(|| {
-            let id = legacy.source_message_id?;
-            id.as_i64().or_else(|| id.as_str()?.parse().ok())
-        });
-        if let Some(id) = trade.source_sms_id.filter(|&id| id > 0) {
-            if legacy_trade_is_replaced(&trade, &trades_for_sms(conn, id)?) {
-                continue;
+        let is_sms = trade.source == TradeSource::Sms
+            || trade.source_sms_id.is_some()
+            || legacy.source_message_id.as_ref().is_some_and(|v| !v.is_null())
+            || legacy.raw_sms_hash.as_ref().is_some_and(|v| !v.is_null())
+            || has_sms_trade_id(&trade.id);
+        if is_sms {
+            let candidates = [
+                trade.source_sms_id.filter(|&id| id > 0),
+                legacy.source_message_id.as_ref().and_then(parse_message_id),
+                encoded_sms_trade_id(&trade.id),
+            ];
+            let mut resolved = None;
+            for candidate in candidates.into_iter().flatten() {
+                if row_exists(conn, candidate)? {
+                    resolved = Some(candidate);
+                    break;
+                }
             }
-            if !row_exists(conn, id)? {
-                trade.source_sms_id = None;
-            }
-        } else {
-            trade.source_sms_id = None;
-        }
-        if trade.source_sms_id.is_some() {
             trade.source = TradeSource::Sms;
+            trade.source_sms_id = resolved;
+            // A retained legacy trade can have the same ID as a different rebuilt trade.
+            if has_sms_trade_id(&trade.id) {
+                trade.id.replace_range(..4, "st-");
+            }
+            if let Some(id) = trade.source_sms_id {
+                if legacy_trade_is_replaced(&trade, &trades_for_sms(conn, id)?) {
+                    continue;
+                }
+                linked_or_manual.push(trade);
+            } else {
+                unlinked_sms.push(trade);
+            }
         } else {
             trade.source = TradeSource::Manual;
+            trade.source_sms_id = None;
             trade.source_body = None;
             trade.hidden = false;
+            linked_or_manual.push(trade);
         }
-        // A retained legacy trade can have the same ID as a different rebuilt trade.
-        if has_sms_trade_id(&trade.id) {
-            trade.id.replace_range(..4, "st-");
-        }
-        trades.push(trade);
     }
-    Ok(trades)
+    Ok((linked_or_manual, unlinked_sms))
 }

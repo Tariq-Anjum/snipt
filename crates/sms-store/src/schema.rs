@@ -382,3 +382,11 @@ CREATE TRIGGER messages_au AFTER UPDATE OF body, search_extra, vault_record ON m
         SELECT new.id, new.body, new.search_extra WHERE new.vault_record IS NULL;
 END;
 "#;
+
+pub const SCHEMA_V18: &str = r#"
+CREATE TABLE IF NOT EXISTS vault_unlinked_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sealed INTEGER NOT NULL CHECK (sealed IN (0, 1)),
+    payload TEXT NOT NULL
+);
+"#;
