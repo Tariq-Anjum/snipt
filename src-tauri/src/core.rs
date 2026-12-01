@@ -23,7 +23,7 @@ use crate::error::{CmdError, CmdResult, RestoreError};
 
 mod mms;
 mod vault_session;
-use vault_session::VaultSession;
+use vault_session::{HeldRestore, PendingRestore, VaultSession};
 pub use mms::{MmsImage, MmsIngestOut, MmsNoticeOut, MmsRetrieved, TRUNCATED_NOTE};
 /// MMS wire types (JNI / tests).
 pub mod mms_types {
@@ -46,13 +46,6 @@ const KEY_PERIOD: &str = "budget_period";
 /// Longest a native vault session can stay open without being renewed (matches the Kotlin key timeout).
 const VAULT_SESSION_MAX_MS: u64 = 5 * 60_000;
 
-/// A picked backup refused only because the vault was locked (Android) or an ambiguous trade match needs duplicate cleanup: kept for one resume.
-struct PendingRestore {
-    content: Zeroizing<String>,
-    passphrase: Zeroizing<String>,
-    until: std::time::Instant,
-}
-
 pub struct Core {
     store: Store,
     vault: OtpVault,
@@ -70,6 +63,17 @@ pub struct Core {
     /// store). A send cannot start on them meanwhile (R5 #3).
     deleting: std::collections::HashSet<i64>,
     pending_restore: Option<PendingRestore>,
+    pending_restore_ttl_ms: u64,
+    next_restore_id: u64,
+    emitter: Option<Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>>,
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        if let Some(mut s) = self.vault_session.take() {
+            s.suppress_lock_event();
+        }
+    }
 }
 
 /// Shared handle stored in Tauri state.
@@ -454,7 +458,32 @@ impl Core {
             vault_session: None,
             deleting: std::collections::HashSet::new(),
             pending_restore: None,
+            pending_restore_ttl_ms: VAULT_SESSION_MAX_MS,
+            next_restore_id: 1,
+            emitter: None,
         }
+    }
+
+    pub fn set_emitter(&mut self, emitter: Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>) {
+        self.emitter = Some(emitter);
+    }
+
+    fn lock_notifier(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        self.emitter.clone().map(|emit| -> Box<dyn FnOnce() + Send> {
+            Box::new(move || emit("vault-locked", serde_json::json!({})))
+        })
+    }
+
+    /// Test seam: cap the held-restore TTL (clamped to `VAULT_SESSION_MAX_MS`).
+    pub fn set_restore_hold_ttl_ms(&mut self, ttl_ms: u64) {
+        self.pending_restore_ttl_ms = ttl_ms.min(VAULT_SESSION_MAX_MS);
+    }
+
+    /// Test seam: true only if the held-restore slot has not been cleared/zeroized.
+    pub fn pending_restore_present_raw(&self) -> bool {
+        self.pending_restore
+            .as_ref()
+            .is_some_and(PendingRestore::is_present_raw)
     }
 
     pub fn capabilities(&self) -> Capabilities {
@@ -500,14 +529,24 @@ impl Core {
     pub fn set_vault_session_with_wrap(
         &mut self, ttl_ms: u64, key: Option<Zeroizing<Key>>, native_wrap: Option<&str>,
     ) -> CmdResult<()> {
-        self.vault_session = None;
         if ttl_ms > 0 {
+            if let Some(mut old) = self.vault_session.take() {
+                old.suppress_lock_event();
+            }
             let key = key.ok_or_else(CmdError::vault_locked)?;
             self.store.unlock_vault_with_wrap(&key, native_wrap)?;
+            let on_lock = self.lock_notifier();
             self.vault_session = Some(
-                VaultSession::new(key, ttl_ms.min(VAULT_SESSION_MAX_MS))
+                VaultSession::new(key, ttl_ms.min(VAULT_SESSION_MAX_MS), on_lock)
                     .map_err(|_| CmdError("Could not start the vault session".into()))?,
             );
+        } else if self.vault_session.take().is_some()
+            && !self
+                .pending_restore
+                .as_ref()
+                .is_some_and(PendingRestore::is_reserved)
+        {
+            self.pending_restore = None;
         }
         Ok(())
     }
@@ -1550,11 +1589,7 @@ impl Core {
         passphrase: Zeroizing<String>,
     ) -> Result<Option<RestoreReport>, RestoreError> {
         self.pending_restore = None;
-        self.hold_or_restore(
-            content,
-            passphrase,
-            std::time::Instant::now() + std::time::Duration::from_millis(VAULT_SESSION_MAX_MS),
-        )
+        self.hold_or_restore(content, passphrase, None)
     }
 
     /// `proceed=false` drops the held backup. `proceed=true` runs it once with the session key now open.
@@ -1567,36 +1602,155 @@ impl Core {
             return Ok(None);
         }
         let p = pending
-            .filter(|p| std::time::Instant::now() < p.until)
+            .and_then(|p| p.take_if_valid())
             .ok_or_else(|| CmdError("No restore is waiting. Choose the backup again.".into()))?;
-        self.hold_or_restore(p.content, p.passphrase, p.until)
+        self.hold_or_restore(p.content, p.passphrase, Some(p.until))
+    }
+
+    /// Step (a)+(b) of candidate deletion: verify the held restore is present, unexpired, and
+    /// owns `candidate_id`, reserve the message and extend/reserve the held restore before any
+    /// provider or store deletion occurs.
+    pub fn begin_restore_delete(
+        &mut self,
+        restore_id: u64,
+        candidate_id: i64,
+    ) -> Result<(Vec<ProviderRef>, Vec<ProviderRef>), RestoreError> {
+        let ttl = self.pending_restore_ttl_ms;
+        let check = self
+            .pending_restore
+            .as_ref()
+            .ok_or("No restore is waiting. Choose the backup again.")
+            .and_then(|p| p.begin_delete(restore_id, candidate_id, ttl));
+        if let Err(msg) = check {
+            if self
+                .pending_restore
+                .as_ref()
+                .is_some_and(|p| !p.is_present_raw())
+            {
+                self.pending_restore = None;
+            }
+            return Err(CmdError(msg.into()).into());
+        }
+        let (_reserved, busy) = self.reserve_delete(&[candidate_id])?;
+        if !busy.is_empty() {
+            if let Some(p) = &self.pending_restore {
+                p.set_reserved(false, Some(ttl));
+            }
+            return Err(CmdError("This message is currently being sent; try again.".into()).into());
+        }
+        match (self.provider_refs(&[candidate_id]), self.mms_refs(&[candidate_id])) {
+            (Ok(sms), Ok(mms)) => Ok((sms, mms)),
+            (Err(e), _) | (_, Err(e)) => {
+                self.cancel_restore_delete(candidate_id);
+                Err(e.into())
+            }
+        }
+    }
+
+    pub fn cancel_restore_delete(&mut self, candidate_id: i64) {
+        self.release_delete(&[candidate_id]);
+        if let Some(p) = &self.pending_restore {
+            p.set_reserved(false, Some(self.pending_restore_ttl_ms));
+        }
+    }
+
+    /// Step (c)+(d) of candidate deletion: delete the reserved candidate and retry the held restore.
+    pub fn finish_restore_delete(
+        &mut self,
+        candidate_id: i64,
+    ) -> Result<Option<RestoreReport>, RestoreError> {
+        self.release_delete(&[candidate_id]);
+        if !self
+            .pending_restore
+            .as_ref()
+            .is_some_and(PendingRestore::is_reserved)
+        {
+            return Err(CmdError("No restore is waiting. Choose the backup again.".into()).into());
+        }
+        let deleted = self.delete_messages(&[candidate_id])?;
+        let kept = self.existing(&[candidate_id])?;
+        if deleted == 0 || !kept.is_empty() {
+            if let Some(p) = &self.pending_restore {
+                p.set_reserved(false, Some(self.pending_restore_ttl_ms));
+            }
+            return Err(
+                CmdError("Could not delete the message from the system SMS store; it is kept. Try again.".into())
+                    .into(),
+            );
+        }
+        self.backup_restore_resume(true)
+    }
+
+    /// Atomically verify/reserve the held restore, delete one duplicate candidate, and retry.
+    pub fn restore_delete_candidate(
+        &mut self,
+        restore_id: u64,
+        candidate_id: i64,
+    ) -> Result<Option<RestoreReport>, RestoreError> {
+        self.begin_restore_delete(restore_id, candidate_id)?;
+        self.finish_restore_delete(candidate_id)
+    }
+
+    fn set_pending_restore(
+        &mut self,
+        restore_id: u64,
+        content: Zeroizing<String>,
+        passphrase: Zeroizing<String>,
+        candidate_ids: Vec<i64>,
+        until: std::time::Instant,
+    ) -> Result<(), RestoreError> {
+        if std::time::Instant::now() >= until {
+            self.pending_restore = None;
+            return Err(CmdError("No restore is waiting. Choose the backup again.".into()).into());
+        }
+        self.pending_restore = Some(
+            PendingRestore::new(HeldRestore {
+                restore_id,
+                content,
+                passphrase,
+                candidate_ids,
+                until,
+                reserved: false,
+            })
+            .map_err(|_| CmdError("Could not hold the restore session".into()))?,
+        );
+        Ok(())
     }
 
     fn hold_or_restore(
         &mut self,
         content: Zeroizing<String>,
         passphrase: Zeroizing<String>,
-        until: std::time::Instant,
+        until: Option<std::time::Instant>,
     ) -> Result<Option<RestoreReport>, RestoreError> {
+        let ttl = self.pending_restore_ttl_ms;
+        let deadline = || {
+            until.unwrap_or_else(|| {
+                std::time::Instant::now() + std::time::Duration::from_millis(ttl)
+            })
+        };
         match self.backup_restore(&content, &passphrase) {
             Err(RestoreError::Message { ref message })
                 if self.caps.platform == "android"
                     && message.contains(sms_store::UNLOCK_TO_MERGE) =>
             {
-                self.pending_restore = Some(PendingRestore {
-                    content,
-                    passphrase,
-                    until,
-                });
+                self.set_pending_restore(0, content, passphrase, Vec::new(), deadline())?;
                 Ok(None)
             }
-            Err(e @ RestoreError::AmbiguousTradeSource { .. }) => {
-                self.pending_restore = Some(PendingRestore {
-                    content,
-                    passphrase,
-                    until,
-                });
-                Err(e)
+            Err(RestoreError::AmbiguousTradeSource {
+                message,
+                candidates,
+                ..
+            }) => {
+                let restore_id = self.next_restore_id;
+                self.next_restore_id = self.next_restore_id.wrapping_add(1).max(1);
+                let candidate_ids: Vec<i64> = candidates.iter().map(|c| c.message_id).collect();
+                self.set_pending_restore(restore_id, content, passphrase, candidate_ids, deadline())?;
+                Err(RestoreError::AmbiguousTradeSource {
+                    message,
+                    restore_id,
+                    candidates,
+                })
             }
             other => other.map(Some),
         }
@@ -1665,4 +1819,89 @@ fn locked_vault_finance(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn vault_session_emits_lock_event_on_expiry_and_close_but_not_replace_or_drop() {
+        let mut c = Core::new(Store::open_in_memory(330).unwrap());
+        let events = Arc::new(AtomicUsize::new(0));
+        let events_cb = Arc::clone(&events);
+        c.set_emitter(Arc::new(move |name, _| {
+            if name == "vault-locked" {
+                events_cb.fetch_add(1, Ordering::SeqCst);
+            }
+        }));
+
+        // Replacing an open session does not fire vault-locked.
+        c.set_vault_session(60_000, Some(Zeroizing::new([1u8; 32]))).unwrap();
+        c.set_vault_session(60_000, Some(Zeroizing::new([1u8; 32]))).unwrap();
+        assert_eq!(events.load(Ordering::SeqCst), 0);
+
+        // Explicit close (or app pause) emits vault-locked once.
+        c.set_vault_session(0, None).unwrap();
+        assert_eq!(events.load(Ordering::SeqCst), 1);
+
+        // Closing again when already locked is a no-op.
+        c.set_vault_session(0, None).unwrap();
+        assert_eq!(events.load(Ordering::SeqCst), 1);
+
+        // Session expiry timer emits vault-locked while idle.
+        c.set_vault_session(40, Some(Zeroizing::new([1u8; 32]))).unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(!c.vault_session_open());
+        assert_eq!(events.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn pending_restore_clears_at_deadline_and_on_open_session_lock_only() {
+        let mut c = Core::with_capabilities(
+            Store::open_in_memory(330).unwrap(),
+            Capabilities {
+                platform: "android",
+                can_send: true,
+                read_only: false,
+                ..platform_capabilities()
+            },
+        );
+        c.set_restore_hold_ttl_ms(50);
+
+        // Held while locked (waiting for biometric/PIN after picker): closing an already-closed
+        // session (as Android onPause does during ConfirmCredential) must keep the hold.
+        c.set_pending_restore(
+            1,
+            Zeroizing::new("backup-bytes".into()),
+            Zeroizing::new("secret-pass".into()),
+            vec![10],
+            std::time::Instant::now() + Duration::from_millis(50),
+        )
+        .unwrap();
+        assert!(c.pending_restore_present_raw());
+        c.set_vault_session(0, None).unwrap();
+        assert!(c.pending_restore_present_raw());
+
+        // Idle past deadline: scheduled timer clears/zeroizes without any resume call.
+        std::thread::sleep(Duration::from_millis(130));
+        assert!(!c.pending_restore_present_raw());
+
+        // Held while vault session is open (duplicate chooser): locking the session clears it immediately.
+        c.set_restore_hold_ttl_ms(60_000);
+        c.set_vault_session(60_000, Some(Zeroizing::new([9u8; 32]))).unwrap();
+        c.set_pending_restore(
+            2,
+            Zeroizing::new("backup-bytes".into()),
+            Zeroizing::new("secret-pass".into()),
+            vec![10],
+            std::time::Instant::now() + Duration::from_millis(60_000),
+        )
+        .unwrap();
+        assert!(c.pending_restore_present_raw());
+        c.set_vault_session(0, None).unwrap();
+        assert!(!c.pending_restore_present_raw());
+    }
 }

@@ -60,8 +60,10 @@ impl From<sms_crypto::VaultError> for CmdError {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "code", rename_all = "camelCase")]
 pub enum RestoreError {
+    #[serde(rename_all = "camelCase")]
     AmbiguousTradeSource {
         message: String,
+        restore_id: u64,
         candidates: Vec<sms_store::DuplicateCandidate>,
     },
     #[serde(rename = "error")]
@@ -95,6 +97,7 @@ impl From<sms_store::StoreError> for RestoreError {
         match e {
             sms_store::StoreError::AmbiguousTradeSource(candidates) => Self::AmbiguousTradeSource {
                 message: sms_store::AMBIGUOUS_TRADE_SOURCE.into(),
+                restore_id: 0,
                 candidates,
             },
             other => Self::Message {

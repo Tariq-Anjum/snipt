@@ -10,3 +10,6 @@ export const vaultReveal = (payload: EncryptedOtpPayload): Promise<string> =>
 
 /** store.ts `purgeExpiredOtpMessages` (TTL rule); returns the number purged. */
 export const purgeExpiredOtps = (): Promise<number> => call('purge_expired_otps');
+
+/** Native query: true only while the core message-vault session key is open. */
+export const vaultSessionOpen = (): Promise<boolean> => call('vault_session_open');

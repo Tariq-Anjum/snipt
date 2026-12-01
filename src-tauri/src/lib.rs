@@ -49,6 +49,16 @@ pub fn run() {
         };
         #[cfg(not(target_os = "android"))]
         let state = AppState::open(dir.join(DB_FILE))?;
+        {
+            use tauri::Emitter;
+            let handle = app.handle().clone();
+            state.with_core(|c| {
+                c.set_emitter(std::sync::Arc::new(move |event, payload| {
+                    let _ = handle.emit(event, payload);
+                }));
+                Ok(())
+            })?;
+        }
         app.manage(state);
         #[cfg(target_os = "android")]
         commands::sync_widget_vault_on_start(app.handle(), &app.state::<AppState>());

@@ -1,12 +1,11 @@
-import { AmbiguousTradeSourceError, backupRestoreResume } from './backup';
-import { deleteMessages, messagesPage } from './messages';
+import { AmbiguousTradeSourceError, backupRestoreResume, restoreDeleteCandidate } from './backup';
+import { messagesPage } from './messages';
 import { getThread, setThreadsVaulted, vaultThreadIds, type VaultMoveOutcome } from './threads';
 import { cleanLegacyTrades } from '../engine/legacyPortfolio';
 import { biometricUnlock, vaultKey, vaultLock, vaultPin, vaultReset } from './telephony';
 import type {
   AttachmentMeta,
   Capabilities,
-  DeleteOutcome,
   NativeVaultResult,
   RestoreReport,
   ThreadRow,
@@ -90,34 +89,27 @@ export const restoreUnlockMode = async (): Promise<'pin' | 'biometric'> =>
   (await vaultKey('android')).mode === 'pin' ? 'pin' : 'biometric';
 
 export interface DuplicateRetryDeps {
-  deleteMessages: (ids: number[]) => Promise<DeleteOutcome>;
-  resume: (proceed: boolean) => Promise<RestoreReport | null>;
+  restoreDeleteCandidate: (restoreId: number, candidateId: number) => Promise<RestoreReport | null>;
   lock: (platform: VaultPlatform) => Promise<unknown>;
 }
 
-/** Delete the chosen duplicate message via the existing delete-message path, then retry the held restore. */
+/** Verify the held restore is unexpired, delete the chosen duplicate, and retry in one native call; locks afterwards unless another ambiguity keeps the chooser open. */
 export async function deleteDuplicateAndRetry(
-  messageId: number,
-  unlocked: boolean,
+  restoreId: number,
+  candidateId: number,
   deps: DuplicateRetryDeps = {
-    deleteMessages,
-    resume: backupRestoreResume,
+    restoreDeleteCandidate,
     lock: lockNativeVault,
   },
 ): Promise<RestoreReport | null> {
   let keepUnlocked = false;
   try {
-    const outcome = await deps.deleteMessages([messageId]);
-    if (outcome.failedIds.includes(messageId)) {
-      keepUnlocked = unlocked;
-      throw new Error('Could not delete the message from the system SMS store; it is kept. Try again.');
-    }
-    return await deps.resume(true);
+    return await deps.restoreDeleteCandidate(restoreId, candidateId);
   } catch (err) {
-    if (unlocked && err instanceof AmbiguousTradeSourceError) keepUnlocked = true;
+    if (err instanceof AmbiguousTradeSourceError) keepUnlocked = true;
     throw err;
   } finally {
-    if (unlocked && !keepUnlocked) await deps.lock('android').catch(() => {});
+    if (!keepUnlocked) await deps.lock('android').catch(() => {});
   }
 }
 

@@ -478,6 +478,10 @@ export async function dispatch(cmd: string, a: Args): Promise<unknown> {
       );
     case 'vault_reveal':
       return decryptOtpCode(a.payload);
+    case 'vault_session_open':
+      return false;
+    case 'restore_delete_candidate':
+      return null;
     case 'translate':
       return translateSmsToEnglish(a.text);
     case 'backup_create': {

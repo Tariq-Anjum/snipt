@@ -156,6 +156,7 @@ export function onNativeEvents(handlers: {
   compose?: () => void;
   'default-role-changed'?: (payload: { held: boolean }) => void;
   'companion-message'?: (payload: CompanionMessageEvent) => void;
+  'vault-locked'?: () => void;
 }): () => void {
   if (!isTauri()) return () => {};
   const offs: Array<() => void> = [];

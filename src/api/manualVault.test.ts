@@ -119,25 +119,43 @@ test('unlockAndResumeRestore unlocks, resumes, locks, and handles errors and amb
   assert.deepEqual(callsF, ['status', 'unlock', 'resume']);
 });
 
-test('deleteDuplicateAndRetry deletes via deleteMessages, retries held restore, and locks after', async () => {
+test('deleteDuplicateAndRetry calls only restoreDeleteCandidate and locks except on repeated ambiguity', async () => {
   const calls: string[] = [];
-  const report = await deleteDuplicateAndRetry(42, true, {
-    deleteMessages: async (ids) => { calls.push(`del:${ids.join(',')}`); return { deleted: 1, failedIds: [] }; },
-    resume: async (proceed) => { calls.push(`resume:${proceed}`); return SAMPLE_REPORT; },
+  const report = await deleteDuplicateAndRetry(7, 42, {
+    restoreDeleteCandidate: async (restoreId, candidateId) => {
+      calls.push(`restoreDeleteCandidate:${restoreId}:${candidateId}`);
+      return SAMPLE_REPORT;
+    },
     lock: async (p) => { calls.push(`lock:${p}`); },
   });
   assert.deepEqual(report, SAMPLE_REPORT);
-  assert.deepEqual(calls, ['del:42', 'resume:true', 'lock:android']);
+  assert.deepEqual(calls, ['restoreDeleteCandidate:7:42', 'lock:android']);
 
-  // Failed provider delete keeps the chooser and unlock active without calling resume
+  // Repeated ambiguity keeps the session open for the next choice
+  const callsAmb: string[] = [];
+  await assert.rejects(
+    deleteDuplicateAndRetry(7, 42, {
+      restoreDeleteCandidate: async () => {
+        callsAmb.push('restoreDeleteCandidate');
+        throw new AmbiguousTradeSourceError('ambiguous', [], 8);
+      },
+      lock: async () => { callsAmb.push('lock'); },
+    }),
+    AmbiguousTradeSourceError,
+  );
+  assert.deepEqual(callsAmb, ['restoreDeleteCandidate']);
+
+  // Any other error (expired hold or failed provider delete) locks and propagates
   const callsFail: string[] = [];
   await assert.rejects(
-    deleteDuplicateAndRetry(42, true, {
-      deleteMessages: async () => { callsFail.push('del'); return { deleted: 0, failedIds: [42] }; },
-      resume: async () => { callsFail.push('resume'); return SAMPLE_REPORT; },
-      lock: async () => { callsFail.push('lock'); },
+    deleteDuplicateAndRetry(7, 42, {
+      restoreDeleteCandidate: async () => {
+        callsFail.push('restoreDeleteCandidate');
+        throw new Error('No restore is waiting. Choose the backup again.');
+      },
+      lock: async (p) => { callsFail.push(`lock:${p}`); },
     }),
-    /Could not delete/,
+    /Choose the backup again/,
   );
-  assert.deepEqual(callsFail, ['del']);
+  assert.deepEqual(callsFail, ['restoreDeleteCandidate', 'lock:android']);
 });

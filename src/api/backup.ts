@@ -39,6 +39,10 @@ export const backupRestorePicked = (passphrase: string): Promise<BackupRestored>
 export const backupRestoreResume = (proceed: boolean): Promise<RestoreReport | null> =>
   call('backup_restore_resume', { proceed });
 
+/** Verify the held restore is unexpired, delete one duplicate candidate, and retry in one native call. */
+export const restoreDeleteCandidate = (restoreId: number, candidateId: number): Promise<RestoreReport | null> =>
+  call('restore_delete_candidate', { restoreId, candidateId });
+
 /** Dev-browser fallback "save": browser download of the encrypted string. */
 export function downloadText(filename: string, content: string): void {
   const blob = new Blob([content], { type: 'application/octet-stream' });
