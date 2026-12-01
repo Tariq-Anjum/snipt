@@ -296,19 +296,18 @@ pub(crate) fn import_unlinked_sms_trades(
         report.imported += valid.len();
         return Ok(());
     }
-    if conn.prepare_cached("SELECT 1 FROM vault_threads LIMIT 1")?.exists([])? {
+    if conn
+        .prepare_cached("SELECT 1 FROM vault_threads UNION ALL SELECT 1 FROM vault_keys LIMIT 1")?
+        .exists([])?
+    {
         return Err(StoreError::Invalid(
             "Unlock the vault to finish setting up encrypted delivery",
         ));
     }
-    let mut existing: Vec<StockTrade> = conn
-        .prepare_cached("SELECT payload FROM vault_unlinked_trades WHERE sealed = 0 ORDER BY id")?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .map(|row| Ok(serde_json::from_str(&row?)?))
-        .collect::<Result<_>>()?;
+    let mut existing = pending_unlinked_trades(conn)?;
     for mut trade in valid {
-        if let Some(prev) = existing.iter().find(|e| e.id == trade.id) {
-            if same_trade_details(prev, &trade) {
+        if existing.iter().any(|e| e.id == trade.id) {
+            if existing.iter().any(|e| same_trade_details(e, &trade)) {
                 continue;
             }
             trade.id = try_next_unique_trade_id(&trade.id, |cand| {
@@ -320,9 +319,16 @@ pub(crate) fn import_unlinked_sms_trades(
             [serde_json::to_string(&trade)?],
         )?;
         existing.push(trade);
-        report.imported += 1;
+        report.pending += 1;
     }
     Ok(())
+}
+
+pub(crate) fn pending_unlinked_trades(conn: &Connection) -> Result<Vec<StockTrade>> {
+    conn.prepare_cached("SELECT payload FROM vault_unlinked_trades WHERE sealed = 0 ORDER BY id")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .map(|row| Ok(serde_json::from_str(&row?)?))
+        .collect()
 }
 
 pub(crate) fn import_sealed_legacy_trades(conn: &Connection, id: i64, trades: &[StockTrade]) -> Result<()> {
@@ -632,7 +638,10 @@ impl Store {
     pub fn vault_migration_pending(&self) -> Result<bool> {
         Ok(self.conn.prepare_cached(
             "SELECT 1 FROM meta WHERE key = 'vault_scrub'
-             UNION ALL SELECT 1 FROM messages m JOIN vault_threads v USING(thread_id) WHERE m.vault_record IS NULL LIMIT 1",
+             UNION ALL SELECT 1 FROM messages m JOIN vault_threads v USING(thread_id) WHERE m.vault_record IS NULL
+             UNION ALL SELECT 1 FROM vault_unlinked_trades
+                 WHERE sealed = 0 AND (EXISTS (SELECT 1 FROM vault_keys) OR EXISTS (SELECT 1 FROM vault_threads))
+             LIMIT 1",
         )?.exists([])?)
     }
 

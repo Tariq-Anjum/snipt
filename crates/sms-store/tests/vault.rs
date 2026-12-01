@@ -338,7 +338,11 @@ fn legacy_sms_trade_survives_when_its_message_was_deleted() {
     s.delete_messages(&[message.id]).unwrap();
     let mut trade = legacy_trade(&message);
     trade["sourceSmsId"] = message.id.into();
-    assert_eq!(import_legacy_trade(&mut s, trade, message.timestamp_ms), (1, 0));
+    let report = s.import_legacy_portfolio(
+        &serde_json::json!({"stockTrades": [trade]}).to_string(),
+        message.timestamp_ms,
+    ).unwrap();
+    assert_eq!((report.imported, report.skipped, report.pending), (0, 0, 1));
     assert!(s.portfolio_data().unwrap().stock_trades.is_empty());
     let key = [57; 32];
     s.unlock_vault(&key).unwrap();
@@ -669,17 +673,31 @@ fn id_collision_with_different_details_keeps_both() {
     first["id"] = "trd-dup".into();
     first["source"] = "manual".into();
     first["fees"] = 10.into();
-    assert_eq!(import_legacy_trade(&mut s, first.clone(), message.timestamp_ms), (1, 0));
-    // Identical duplicate is deduplicated.
-    assert_eq!(import_legacy_trade(&mut s, first.clone(), message.timestamp_ms), (0, 0));
-    // Same id with different details keeps both under a fresh unique id.
-    first["fees"] = 20.into();
-    assert_eq!(import_legacy_trade(&mut s, first, message.timestamp_ms), (1, 0));
+    let mut second = first.clone();
+    second["fees"] = 20.into();
+    let batch = serde_json::json!({"stockTrades": [first.clone(), second.clone()]}).to_string();
+    let report = s.import_legacy_portfolio(&batch, message.timestamp_ms).unwrap();
+    assert_eq!((report.imported, report.skipped, report.pending), (2, 0, 0));
+    // Re-importing the exact same colliding batch skips both as duplicates.
+    let retry = s.import_legacy_portfolio(&batch, message.timestamp_ms).unwrap();
+    assert_eq!((retry.imported, retry.skipped, retry.pending), (0, 0, 0));
     let manual_dups: Vec<_> = s.portfolio_data().unwrap().stock_trades
         .into_iter().filter(|t| t.id == "trd-dup" || t.id.starts_with("trd-dup-")).collect();
     assert_eq!(manual_dups.len(), 2);
     assert_ne!(manual_dups[0].id, manual_dups[1].id);
     assert_eq!((manual_dups[0].fees, manual_dups[1].fees), (10.0, 20.0));
+
+    // Same for pending unlinked SMS trades before any vault exists.
+    let mut u1 = legacy_trade(&message);
+    u1["id"] = "st-udup".into();
+    u1["fees"] = 11.into();
+    let mut u2 = u1.clone();
+    u2["fees"] = 22.into();
+    let unlinked_batch = serde_json::json!({"stockTrades": [u1, u2]}).to_string();
+    let u_report = s.import_legacy_portfolio(&unlinked_batch, message.timestamp_ms).unwrap();
+    assert_eq!((u_report.imported, u_report.skipped, u_report.pending), (0, 0, 2));
+    let u_retry = s.import_legacy_portfolio(&unlinked_batch, message.timestamp_ms).unwrap();
+    assert_eq!((u_retry.imported, u_retry.skipped, u_retry.pending), (0, 0, 0));
 
     // Same for encrypted legacy batches inside the vault (`open_trades`).
     s.unlock_vault(&key).unwrap();
@@ -690,10 +708,14 @@ fn id_collision_with_different_details_keeps_both() {
     v1["fees"] = 30.into();
     let mut v2 = v1.clone();
     v2["fees"] = 40.into();
-    assert_eq!(import_legacy_trade(&mut s, v1.clone(), message.timestamp_ms), (1, 0));
-    assert_eq!(import_legacy_trade(&mut s, v1, message.timestamp_ms), (1, 0));
-    assert_eq!(import_legacy_trade(&mut s, v2, message.timestamp_ms), (1, 0));
-    let vault_dups: Vec<_> = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades
+    let v_batch = serde_json::json!({"stockTrades": [v1, v2]}).to_string();
+    assert_eq!(s.import_legacy_portfolio(&v_batch, message.timestamp_ms).unwrap().imported, 2);
+    assert_eq!(s.import_legacy_portfolio(&v_batch, message.timestamp_ms).unwrap().imported, 2);
+    let unlocked = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
+    let unlinked_dups: Vec<_> = unlocked.iter()
+        .filter(|t| t.id == "st-udup" || t.id.starts_with("st-udup-")).collect();
+    assert_eq!(unlinked_dups.len(), 2);
+    let vault_dups: Vec<_> = unlocked
         .into_iter().filter(|t| t.id == "st-vdup" || t.id.starts_with("st-vdup-")).collect();
     assert_eq!(vault_dups.len(), 2);
     assert_ne!(vault_dups[0].id, vault_dups[1].id);
@@ -788,6 +810,56 @@ fn sms_trade_with_no_link_stays_hidden_while_locked() {
     ).unwrap();
     let hidden_after = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
     assert!(hidden_after.iter().find(|t| t.id == hide_id).unwrap().hidden);
+
+    drop(s);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn pending_unlinked_trade_reports_pending_and_seals_and_scrubs_when_vault_is_created() {
+    let path = trade_db("pending-seal");
+    let key = [57; 32];
+    let mut s = Store::open(&path, 330).unwrap();
+    let message = sms(99, 99, BROKER, TRADE);
+    let mut pending = legacy_trade(&message);
+    pending["id"] = "sms-trd-99-PRIVSTOCK".into();
+    pending["note"] = "pending secret note".into();
+    let payload = serde_json::json!({"stockTrades": [pending]}).to_string();
+
+    let first = s.import_legacy_portfolio(&payload, message.timestamp_ms).unwrap();
+    assert_eq!((first.imported, first.skipped, first.pending), (0, 0, 1));
+    let retry = s.import_legacy_portfolio(&payload, message.timestamp_ms).unwrap();
+    assert_eq!((retry.imported, retry.skipped, retry.pending), (0, 0, 0));
+    assert!(s.portfolio_data().unwrap().stock_trades.is_empty());
+    assert!(s.vault_archive().unwrap().unlinked_trades.is_empty());
+    assert_eq!(s.portfolio_backup_data().unwrap().stock_trades.len(), 1);
+    assert!(!s.vault_migration_pending().unwrap());
+
+    // Creating the vault (PIN setup calls unlock_vault_with_wrap) seals and scrubs immediately.
+    s.unlock_vault_with_wrap(&key, Some("pin-wrap")).unwrap();
+    assert!(!s.vault_migration_pending().unwrap());
+    let unsealed_count: i64 = s.connection()
+        .query_row("SELECT COUNT(*) FROM vault_unlinked_trades WHERE sealed = 0", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(unsealed_count, 0);
+    assert_eq!(s.vault_archive().unwrap().unlinked_trades.len(), 1);
+    assert_eq!(s.portfolio_backup_data().unwrap().stock_trades.len(), 0);
+    for file in [&path, &path.with_extension("sqlite-wal")] {
+        if let Ok(bytes) = std::fs::read(file) {
+            for secret in ["PRIVSTOCK", "pending secret note"] {
+                assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
+            }
+        }
+    }
+    let revealed = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
+    assert_eq!(revealed.len(), 1);
+    assert_eq!(revealed[0].note.as_deref(), Some("pending secret note"));
+
+    // Once a vault key exists (even before unlock after restore), plaintext unlinked storage is refused.
+    let archive = s.vault_archive().unwrap();
+    let mut restored = Store::open_in_memory(330).unwrap();
+    restored.restore_merge_with_vault(&RestoreInput::default(), None, Some(&archive)).unwrap();
+    assert!(restored.import_legacy_portfolio(&payload, message.timestamp_ms).is_err());
 
     drop(s);
     std::fs::remove_file(path).unwrap();

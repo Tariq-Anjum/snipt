@@ -1,4 +1,5 @@
 import { defaultSavingsGoals, type ManualTransaction, type SavingsGoal, type TransactionOverride } from './personalFinance';
+import type { PortfolioMergeReport } from './portfolioMerge';
 import { createSeedStockTrades, type StockTrade } from './stocks';
 
 /** localStorage keys the pre-database UI used for the portfolio. */
@@ -125,8 +126,8 @@ export function cleanLegacyTrades(storage: LegacyStorage, messageIds?: readonly 
 /** The done flag is written after both import and local cleanup succeed. */
 export async function runLegacyPortfolioImport(
   storage: LegacyStorage,
-  importFn: (json: string) => Promise<{ imported: number; skipped: number }>
-): Promise<{ imported: number; skipped: number } | null> {
+  importFn: (json: string) => Promise<PortfolioMergeReport>
+): Promise<PortfolioMergeReport | null> {
   const done = storage.getItem(LEGACY_PORTFOLIO_DONE_KEY);
   const json = done ? null : collectLegacyPortfolio(storage);
   const report = json ? await importFn(json) : null;

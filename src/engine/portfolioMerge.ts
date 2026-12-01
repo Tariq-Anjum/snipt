@@ -9,6 +9,8 @@ export interface PortfolioMergeReport {
   imported: number;
   /** Records dropped because they failed validation. */
   skipped: number;
+  /** Unlinked SMS trades saved unsealed until a vault key is created. */
+  pending?: number;
 }
 
 const MAX_TIMESTAMP_MS = 8_640_000_000_000_000;

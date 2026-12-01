@@ -66,6 +66,9 @@ pub struct PortfolioMergeReport {
     pub imported: usize,
     /// Records dropped because they failed validation.
     pub skipped: usize,
+    /// Unlinked SMS trades saved unsealed until a vault key is created.
+    #[serde(default)]
+    pub pending: usize,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

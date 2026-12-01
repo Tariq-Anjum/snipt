@@ -1408,7 +1408,7 @@ impl Core {
             budget_limits: self.budget_limits()?,
             scan_schedule_day: String::new(),
             auto_translate_to_english: false,
-            portfolio: Some(self.store.portfolio_data()?),
+            portfolio: Some(self.store.portfolio_backup_data()?),
         };
         let legacy = |id| vaulted.contains(&id) && !archive.records.contains_key(&id);
         let before = payload.messages.len();

@@ -66,6 +66,22 @@ fn trade_id_exists(conn: &Connection, id: &str) -> Result<bool> {
         .exists([id])?)
 }
 
+fn matching_trade_exists(conn: &Connection, trade: &StockTrade) -> Result<bool> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "{TRADE_JSON} WHERE UPPER(symbol) = ?1 AND timestamp_ms = ?2"
+    ))?;
+    for row in stmt.query_map(
+        params![trade.symbol.to_ascii_uppercase(), trade.timestamp_ms],
+        |row| row.get::<_, String>(0),
+    )? {
+        let candidate: StockTrade = serde_json::from_str(&row?)?;
+        if same_trade_details(&candidate, trade) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn insert_trade(conn: &Connection, id: &str, trade: &StockTrade) -> Result<()> {
     conn.prepare_cached(
         "INSERT INTO stock_trades(id,symbol,company_name,exchange,side,quantity,price_per_share,
@@ -123,6 +139,9 @@ pub(crate) fn save_trade(conn: &Connection, trade: &StockTrade, replace: bool) -
                         "UPDATE stock_trades SET hidden = 1 WHERE id = ?1 AND source_sms_id IS NOT NULL",
                     )?.execute([&trade.id])?;
                 }
+                return Ok(false);
+            }
+            if matching_trade_exists(conn, trade)? {
                 return Ok(false);
             }
         }
@@ -370,8 +389,8 @@ where
 }
 
 pub(crate) fn push_unique_trade(trades: &mut Vec<StockTrade>, mut trade: StockTrade) {
-    if let Some(existing) = trades.iter().find(|existing| existing.id == trade.id) {
-        if same_trade_details(existing, &trade) {
+    if trades.iter().any(|existing| existing.id == trade.id) {
+        if trades.iter().any(|existing| same_trade_details(existing, &trade)) {
             return;
         }
         trade.id = try_next_unique_trade_id(&trade.id, |cand| {
@@ -408,6 +427,18 @@ pub(crate) fn remap_trade(trade: &mut StockTrade, id: i64) {
 impl Store {
     pub fn portfolio_data(&self) -> Result<PortfolioData> {
         self.portfolio_data_with_vault(None)
+    }
+
+    pub fn portfolio_backup_data(&self) -> Result<PortfolioData> {
+        let mut data = self.portfolio_data()?;
+        let pending = crate::vault::pending_unlinked_trades(&self.conn)?;
+        if !pending.is_empty() {
+            for trade in pending {
+                push_unique_trade(&mut data.stock_trades, trade);
+            }
+            data.stock_trades.sort_by_key(|trade| trade.timestamp_ms);
+        }
+        Ok(data)
     }
 
     pub fn portfolio_data_with_vault(&self, key: Option<&Key>) -> Result<PortfolioData> {
@@ -614,6 +645,7 @@ fn merge_trades(
     report: &mut PortfolioMergeReport,
 ) -> Result<()> {
     let mut protected = HashMap::<i64, Vec<StockTrade>>::new();
+    let mut unlinked_sms = Vec::new();
     for trade in trades {
         let mut trade = trade.clone();
         if let Some(source) = trade.source_sms_id {
@@ -629,6 +661,9 @@ fn merge_trades(
                 }
                 continue;
             }
+        } else if !legacy && trade.source == TradeSource::Sms {
+            unlinked_sms.push(trade);
+            continue;
         }
         tally(save_trade(conn, &trade, false), report)?;
     }
@@ -639,6 +674,9 @@ fn merge_trades(
         } else {
             crate::vault::import_sealed_trades(conn, id, &trades)?;
         }
+    }
+    if !unlinked_sms.is_empty() {
+        crate::vault::import_unlinked_sms_trades(conn, &unlinked_sms, report)?;
     }
     Ok(())
 }

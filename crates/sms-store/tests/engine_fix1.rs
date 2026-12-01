@@ -212,9 +212,9 @@ fn legacy_import_merges_skips_invalid_and_is_idempotent() {
     })
     .to_string();
     let first = store.import_legacy_portfolio(&legacy, NOW).unwrap();
-    assert_eq!((first.imported, first.skipped), (8, 7));
+    assert_eq!((first.imported, first.skipped, first.pending), (6, 7, 2));
     let again = store.import_legacy_portfolio(&legacy, NOW).unwrap();
-    assert_eq!((again.imported, again.skipped), (0, 7));
+    assert_eq!((again.imported, again.skipped, again.pending), (0, 7, 0));
     let data = store.portfolio_data().unwrap();
     assert_eq!(data.stock_ltp["INFY"].price, 2000.0);
     assert_eq!(data.stock_trades.len(), 1);
