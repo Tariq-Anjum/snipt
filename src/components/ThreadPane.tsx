@@ -41,6 +41,7 @@ import {
 import { acquireVaultSecure, companionReply } from '../api/telephony';
 import { MmsAttachments } from './MmsAttachments';
 import { OtpCopyLabel } from './OtpCopyLabel';
+import { companionDeleteNotice, isAndroidCompanion } from './InboxActions';
 import { useThreadMessages, useTranslation } from '../hooks/data';
 import { CATEGORY_LIST } from '../engine/types';
 import { formatSenderKindLabel } from '../engine/dlt';
@@ -71,6 +72,7 @@ interface ThreadPaneProps {
   resolvedContactName?: string | null;
   isUnsavedNumber?: boolean;
   onSaveContact?: (input: { name: string; phone: string }) => void;
+  onNotice?: (message: string) => void;
 }
 
 const SEND_STATUS_LABEL: Record<SendStatus, string> = {
@@ -415,6 +417,7 @@ export function ThreadPane({
   resolvedContactName,
   isUnsavedNumber = false,
   onSaveContact,
+  onNotice,
 }: ThreadPaneProps) {
   const [showInspector, setShowInspector] = useState(false);
   const [saveContactOpen, setSaveContactOpen] = useState(false);
@@ -534,6 +537,9 @@ export function ThreadPane({
             ? 'Could not delete the message from the system SMS store; it is kept. Try again.'
             : null
         );
+        if (r.failedIds.length === 0 && r.deleted > 0 && isAndroidCompanion(caps.platform, caps.defaultSmsRole)) {
+          onNotice?.(companionDeleteNotice('Message deleted from Snipt.', caps.platform, caps.defaultSmsRole));
+        }
         onChanged();
       })
       .catch(() => {

@@ -75,6 +75,7 @@ interface InboxViewProps {
   onSaveContact: (input: { name: string; phone: string }) => void;
   onOpenNewMessage: () => void;
   onOpenSimulate?: () => void;
+  onNotice?: (message: string) => void;
 }
 
 const COLLECTIONS = ['RCS', 'Starred', 'Archived'] as const;
@@ -405,6 +406,7 @@ export function InboxView({
   onSaveContact,
   onOpenNewMessage,
   onOpenSimulate,
+  onNotice,
 }: InboxViewProps) {
   const collection = COLLECTIONS.find((entry) => entry === activeFilter);
   const backendFilter: InboxFilter = collection ?? 'All';
@@ -605,6 +607,7 @@ export function InboxView({
             replyFocus={replyFocus}
             companionReplyAvailable={companionReplyAvailable}
             companionKey={companionKey}
+            onNotice={onNotice}
           />
         )}
       </section>

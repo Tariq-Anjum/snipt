@@ -104,7 +104,7 @@ import { useMessagingPreferences } from './hooks/useMessagingPreferences';
 import { useAndroidMessaging } from './hooks/useAndroidMessaging';
 import { useInboxSelection } from './hooks/useInboxSelection';
 import { useInboxDelete } from './hooks/useInboxDelete';
-import { InboxSelectionBar } from './components/InboxActions';
+import { InboxDeleteBanner, InboxSelectionBar, companionDeleteNotice, isAndroidCompanion } from './components/InboxActions';
 import { ManualVault } from './components/ManualVault';
 import { PinnedReminders } from './components/PinnedReminders';
 import { popBack, subscribeBack, useBackLayer } from './utils/backStack';
@@ -879,11 +879,14 @@ export default function App() {
         bump();
       });
 
+  const companionAndroid = isAndroidCompanion(platform, caps.defaultSmsRole);
   const handleDeleteOne = (id: number) =>
     deleteMessages([id])
       .then((r) => {
         if (r.failedIds.length > 0)
           setNotice('Could not delete the message from the system SMS store; it is kept. Try again.');
+        else if (r.deleted > 0 && companionAndroid)
+          setNotice(companionDeleteNotice('Message deleted from Snipt.', platform, caps.defaultSmsRole));
         bump();
       })
       .catch(() => {
@@ -1185,9 +1188,10 @@ export default function App() {
             className="flex-1 flex min-h-0 overflow-hidden"
           >
             {activeTab === 'inbox' && inboxFilter === 'Vault' && (
-              <ManualVault key={preferences['vault.lock']} platform={platform} lock={preferences['vault.lock']} pending={vaultPending}
+              <ManualVault key={preferences['vault.lock']} platform={platform} defaultSmsRole={caps.defaultSmsRole} lock={preferences['vault.lock']} pending={vaultPending}
                 onChanged={onVaultChanged} onMoving={onVaultMoving} onLocked={clearVaultPending}
-                onSettings={() => openSettings('Vault & Backup')} onBack={() => changeInboxFilter('All')} />
+                onSettings={() => openSettings('Vault & Backup')} onBack={() => changeInboxFilter('All')}
+                onRequestRole={handleRequestRole} onNotice={setNotice} />
             )}
             {activeTab === 'inbox' && (
               <div className={inboxFilter === 'Vault' ? 'hidden' : 'flex flex-1 min-w-0'}>
@@ -1223,6 +1227,7 @@ export default function App() {
                   setSelectedThread((prev) => (prev ? { ...prev, ...patch } : prev))
                 }
                 onChanged={bump}
+                onNotice={setNotice}
                 counts={counts}
                 caps={caps}
                 onCopyOtp={handleCopyOtp}
@@ -1486,15 +1491,16 @@ export default function App() {
           )}
 
           {inboxDelete.pending.length > 0 && (
-            <div role="status" className="fixed bottom-20 inset-x-4 z-50 mx-auto max-w-md rounded-xl bg-slate-900 text-white flex items-center justify-between px-4 py-2 text-sm shadow-xl">
-              <span>Deleting {inboxDelete.pending.length} {inboxDelete.pending.length === 1 ? 'conversation' : 'conversations'}</span>
-              <button type="button" onClick={inboxDelete.undo} className="p-2 font-bold text-sky-200">Undo</button>
-            </div>
+            <InboxDeleteBanner
+              count={inboxDelete.pending.length}
+              companionAndroid={companionAndroid}
+              onUndo={inboxDelete.undo}
+            />
           )}
           {notice && (
             <div
               role="status"
-              className="fixed bottom-24 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:w-96 z-50 px-4 py-3 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-lg"
+              className="fixed bottom-24 md:bottom-6 left-4 right-4 md:left-auto md:right-6 md:w-96 z-50 px-4 py-3 text-xs font-medium whitespace-pre-line rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-lg"
             >
               {notice}
             </div>

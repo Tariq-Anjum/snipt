@@ -1,5 +1,32 @@
 import { CheckSquare, Forward, LockKeyhole, Reply, Trash2, X } from 'lucide-react';
 import type { SwipeAction } from '../api/messagingPreferences';
+import type { Capabilities } from '../api/types';
+
+export const COMPANION_DELETE_LINE = 'Your main texting app still has its copy.';
+
+export function isAndroidCompanion(platform: Capabilities['platform'], defaultSmsRole: boolean): boolean {
+  return platform === 'android' && !defaultSmsRole;
+}
+
+export function companionDeleteNotice(base: string, platform: Capabilities['platform'], defaultSmsRole: boolean): string {
+  return isAndroidCompanion(platform, defaultSmsRole) ? `${base}\n${COMPANION_DELETE_LINE}` : base;
+}
+
+export function InboxDeleteBanner({ count, companionAndroid, onUndo }: {
+  count: number;
+  companionAndroid: boolean;
+  onUndo: () => void;
+}) {
+  return (
+    <div role="status" className="fixed bottom-20 inset-x-4 z-50 mx-auto max-w-md rounded-xl bg-slate-900 text-white flex items-center justify-between gap-3 px-4 py-2 text-sm shadow-xl">
+      <div>
+        <span>Deleting {count} {count === 1 ? 'conversation' : 'conversations'}</span>
+        {companionAndroid && <p className="text-xs text-slate-300">{COMPANION_DELETE_LINE}</p>}
+      </div>
+      <button type="button" onClick={onUndo} className="p-2 font-bold text-sky-200 shrink-0">Undo</button>
+    </div>
+  );
+}
 
 export const INBOX_ACTIONS = [
   { id: 'reply', label: 'Reply', icon: Reply },

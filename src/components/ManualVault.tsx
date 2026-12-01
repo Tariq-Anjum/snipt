@@ -13,9 +13,11 @@ import {
   type VaultConversation,
 } from '../api/manualVault';
 import type { Capabilities } from '../api/types';
+import { companionDeleteNotice, isAndroidCompanion } from './InboxActions';
 
-export function ManualVault({ platform, lock, pending, onChanged, onMoving, onLocked, onSettings, onBack }: {
+export function ManualVault({ platform, defaultSmsRole, lock, pending, onChanged, onMoving, onLocked, onSettings, onBack, onRequestRole, onNotice }: {
   platform: Capabilities['platform'];
+  defaultSmsRole: boolean;
   lock: 'pin' | 'biometric';
   /** Conversations waiting to be moved in: ids only, so no message text outlives a lock. */
   pending: number[];
@@ -26,7 +28,10 @@ export function ManualVault({ platform, lock, pending, onChanged, onMoving, onLo
   onLocked: () => void;
   onSettings: () => void;
   onBack: () => void;
+  onRequestRole: () => void;
+  onNotice?: (message: string) => void;
 }) {
+  const companionAndroid = isAndroidCompanion(platform, defaultSmsRole);
   const [entries, setEntries] = useState<VaultConversation[] | null>(null);
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
@@ -133,7 +138,12 @@ export function ManualVault({ platform, lock, pending, onChanged, onMoving, onLo
 
   async function deleteVaultMessage(messageId: number): Promise<string[]> {
     const result = await deleteMessages([messageId]);
-    if (result.deleted > 0) onChanged();
+    if (result.deleted > 0) {
+      onChanged();
+      if (result.failedIds.length === 0 && companionAndroid) {
+        onNotice?.(companionDeleteNotice('Message deleted from Snipt.', platform, defaultSmsRole));
+      }
+    }
     return result.failedIds.length > 0
       ? ['Could not delete the message from the system SMS store; it is kept. Try again.']
       : [];
@@ -166,6 +176,14 @@ export function ManualVault({ platform, lock, pending, onChanged, onMoving, onLo
           <h2 className="flex items-center gap-2 text-lg font-bold"><LockKeyhole size={18} />Vault</h2>
           {entries && <button type="button" onClick={lockVault} className="text-xs font-semibold">Lock</button>}
         </div>
+        {companionAndroid && (
+          <div role="note" className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 p-3 space-y-2 text-amber-950 dark:text-amber-100">
+            <p>Snipt isn&apos;t your main texting app, so messages in the Vault can still be read in your main texting app, and deleting here removes only Snipt&apos;s copy. To fully hide and delete messages, make Snipt your default SMS app.</p>
+            <button type="button" onClick={onRequestRole} className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3 py-1.5 text-xs font-semibold">
+              Make Snipt default
+            </button>
+          </div>
+        )}
         {warnings.map((warning) => <p key={warning} role="alert" className="text-red-700 dark:text-red-300">{warning}</p>)}
         {migrationPending && <p role="status">Unlock the vault once to encrypt conversations saved before this update.</p>}
         {platform !== 'android' ? (
