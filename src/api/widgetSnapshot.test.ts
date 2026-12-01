@@ -86,6 +86,7 @@ test('buildWidgetSnapshot produces v2 snapshot, masks OTPs, and resolves contact
     assert.ok(!JSON.stringify(snap).includes('849201'));
     assert.equal(snap.latest[1].title, 'Aarav Mehta');
     assert.equal(snap.latest[1].unread, true);
+    assert.equal(snap.latest[1].unreadCount, 1);
     assert.equal(snap.budget?.daysLeft, 9);
     assert.equal(snap.budget?.categories.length, 3);
 });

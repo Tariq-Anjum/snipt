@@ -16,6 +16,7 @@ export interface WidgetItem {
   body: string;
   ts: number;
   unread: boolean;
+  unreadCount?: number;
   otp: boolean;
 }
 
@@ -87,6 +88,7 @@ function toWidgetItem(
     body: t.latestHasOtp ? 'Verification code' : previews ? t.preview : 'New message',
     ts: t.latestTs,
     unread: t.unreadCount > 0,
+    unreadCount: Math.max(0, t.unreadCount),
     otp: t.latestHasOtp,
   };
 }

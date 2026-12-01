@@ -88,6 +88,10 @@ impl<R: Runtime> Telephony<R> {
         Err(Error::Unsupported)
     }
 
+    pub fn sync_widget_vault(&self, _ids: ThreadIds) -> crate::Result<VaultPreviewCleanup> {
+        Err(Error::Unsupported)
+    }
+
     pub fn provider_mark_read(&self, _ids: ProviderIds) -> crate::Result<ProviderResults> {
         Err(Error::Unsupported)
     }

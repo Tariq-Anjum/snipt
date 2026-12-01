@@ -803,3 +803,32 @@ fn tab_unread_counts_sums_beyond_first_six_threads_and_skips_vault_and_spam() {
     assert_eq!(unread.get(&sms_types::InboxTab::All).copied(), Some(8));
     assert!(!unread.contains_key(&sms_types::InboxTab::Vault));
 }
+
+#[test]
+fn incoming_otp_on_banking_thread_moves_whole_unread_count_to_otp() {
+    let mut c = Core::with_capabilities(Store::open_in_memory(330).unwrap(), phone_caps());
+    let base = now() - 120_000;
+    c.ingest_incoming(
+        &incoming_at("AX-HDFCBK-T", "INR 500 debited from A/c XX1024.", base),
+        Some(1),
+    )
+    .unwrap();
+    c.ingest_incoming(
+        &incoming_at("AX-HDFCBK-T", "INR 200 debited from A/c XX1024.", base + 1000),
+        Some(2),
+    )
+    .unwrap();
+    let before = c.tab_unread_counts(None).unwrap();
+    assert_eq!(before.get(&sms_types::InboxTab::Banking).copied(), Some(2));
+    assert_eq!(before.get(&sms_types::InboxTab::Otp).copied(), Some(0));
+
+    c.ingest_incoming(
+        &incoming_at("AX-HDFCBK-T", "482913 is your OTP for NetBanking login.", now()),
+        Some(3),
+    )
+    .unwrap();
+    let after = c.tab_unread_counts(None).unwrap();
+    assert_eq!(after.get(&sms_types::InboxTab::Banking).copied(), Some(0));
+    assert_eq!(after.get(&sms_types::InboxTab::Otp).copied(), Some(3));
+    assert_eq!(after.get(&sms_types::InboxTab::All).copied(), Some(3));
+}

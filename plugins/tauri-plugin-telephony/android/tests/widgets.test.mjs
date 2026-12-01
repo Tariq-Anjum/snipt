@@ -254,9 +254,48 @@ test('background incoming SMS updates per-tab unread count and items using core 
   const receiver = kt('SmsDeliverReceiver');
   const jni = readFileSync(new URL('../../../../src-tauri/src/jni_bridge.rs', import.meta.url), 'utf8');
   assert.match(jni, /inbox_tab:\s*sms_types::InboxTab/);
+  assert.match(jni, /tab_unread:\s*Option<std::collections::BTreeMap<sms_types::InboxTab,\s*i64>>/);
+  assert.match(jni, /c\.tab_unread_counts\(None\)/);
   assert.match(receiver, /o\.optString\("inboxTab",\s*""\)/);
+  assert.match(receiver, /o\.optJSONObject\("tabUnread"\)/);
   assert.match(
     widgets,
-    /fun noteIncoming\([\s\S]*inboxTab: String = ""[\s\S]*if \(hasOtp\) snap\.put\("newestOtpMs", ts\)[\s\S]*val targetTab = when \{[\s\S]*hasOtp -> "OTP"[\s\S]*inboxTab in ALLOWED_TABS && inboxTab != "All" -> inboxTab[\s\S]*tabObj\.put\("unread", tabObj\.optInt\("unread", 0\) \+ 1\)/
+    /fun noteIncoming\([\s\S]*inboxTab: String = ""[\s\S]*tabUnread: JSONObject\? = null[\s\S]*if \(hasOtp\) snap\.put\("newestOtpMs", ts\)[\s\S]*val targetTab = when \{[\s\S]*hasOtp -> "OTP"[\s\S]*inboxTab in ALLOWED_TABS && inboxTab != "All" -> inboxTab[\s\S]*removeThreadItem\(oldObj, threadId\)[\s\S]*tabObj\.put\("unread", tabObj\.optInt\("unread", 0\) \+ movedUnread \+ 1\)/
+  );
+  assert.match(widgets, /if \(tabUnread != null\) \{[\s\S]*obj\.put\("unread", maxOf\(0, tabUnread\.optInt\(tab, 0\)\)\)/);
+});
+
+test('vault/widget consistency: replaceVaulted + syncVaulted push full vault membership on startup and restore', () => {
+  const widgets = kt('SniptWidgets');
+  const plugin = kt('TelephonyPlugin');
+  const lib = readFileSync(new URL('../../../../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  const commands = readFileSync(new URL('../../../../src-tauri/src/commands/mod.rs', import.meta.url), 'utf8');
+  assert.match(widgets, /fun replaceVaulted\(ctx: Context, threadIds: List<Long>\): Boolean/);
+  assert.match(widgets, /fun syncVaulted\(ctx: Context, threadIds: List<Long>\): Boolean[\s\S]*replaceVaulted\(ctx, threadIds\)[\s\S]*clearPreviews\(ctx\)/);
+  assert.match(plugin, /fun syncWidgetVault\(invoke: Invoke\)[\s\S]*SniptWidgets\.syncVaulted\(ctx, ids\)/);
+  assert.match(lib, /sync_widget_vault_on_start/);
+  assert.match(commands, /run_restore_collecting_vault[\s\S]*finish_restore_sync/);
+});
+
+test('OTP expiry race: renderSms reads snapshot inside synchronized(this) lock and syncs alarm from safeSnap', () => {
+  const widgets = kt('SniptWidgets');
+  assert.doesNotMatch(widgets, /fun renderSms\([^)]*load\(ctx\)/);
+  assert.doesNotMatch(widgets, /fun refreshAll\([^)]*load\(ctx\)/);
+  assert.doesNotMatch(widgets, /fun renderBudget\([^)]*load\(ctx\)/);
+  assert.match(
+    widgets,
+    /fun renderSms\([\s\S]*synchronized\(this\) \{[\s\S]*val snap = passedSnap \?: load\(ctx\)[\s\S]*val safeSnap = snap\?\.let \{ filterSnapshot\(it, vaultedSet\(prefs\)\) \}[\s\S]*syncOtpExpiryAlarm\(ctx, safeSnap, now, hasSmsWidgets = hasSmsWidgets\)/
+  );
+});
+
+test('Android 10-11 page flip clears row 2 on both outgoing and incoming pages before setDisplayedChild', () => {
+  const widgets = kt('SniptWidgets');
+  assert.match(
+    widgets,
+    /private fun clearOverflowRows\(rv: RemoteViews, page: Int, fromRow: Int, layoutRows: Int\)[\s\S]*for \(i in fromRow until layoutRows\) \{\s*clearRow\(/
+  );
+  assert.match(
+    widgets,
+    /if \(!flip\) \{\s*\/\/ Keep the hidden page clear[\s\S]*clearPage\(rv, 1 - targetPage, layoutRows\)\s*\} else if \(maxRows < layoutRows\) \{[\s\S]*clearOverflowRows\(rv, 1 - targetPage, maxRows, layoutRows\)\s*\}\s*rv\.setDisplayedChild\(R\.id\.snipt_w_flipper, targetPage\)/
   );
 });

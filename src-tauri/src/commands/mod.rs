@@ -218,6 +218,48 @@ async fn cancel_notifications_for_vault<R: Runtime>(
         .and_then(Result::ok)
 }
 
+#[cfg(target_os = "android")]
+async fn sync_widget_vault<R: Runtime>(
+    app: &AppHandle<R>,
+    thread_ids: Vec<i64>,
+) -> Option<VaultPreviewCleanup> {
+    native(app, move |a| a.telephony().sync_widget_vault(ThreadIds { thread_ids }))
+        .await
+        .and_then(Result::ok)
+}
+
+#[cfg(not(target_os = "android"))]
+async fn sync_widget_vault<R: Runtime>(
+    _app: &AppHandle<R>,
+    _thread_ids: Vec<i64>,
+) -> Option<VaultPreviewCleanup> {
+    None
+}
+
+#[cfg(any(target_os = "android", test))]
+fn run_sync_attempts(
+    thread_ids: Vec<i64>,
+    mut attempt: impl FnMut(Vec<i64>) -> Option<VaultPreviewCleanup>,
+) {
+    for _ in 0..2 {
+        if attempt(thread_ids.clone()).is_some_and(|done| done.widgets_cleared) {
+            break;
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn sync_widget_vault_on_start<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
+    let Ok(thread_ids) = state.with_core(|c| c.vault_thread_ids()) else {
+        return;
+    };
+    run_sync_attempts(thread_ids, |ids| {
+        app.telephony()
+            .sync_widget_vault(ThreadIds { thread_ids: ids })
+            .ok()
+    });
+}
+
 async fn finish_vault_move<F>(
     saved: sms_store::VaultMove,
     clear_previews: bool,
@@ -235,46 +277,56 @@ where
     }
 }
 
-fn track_vault_restore(
-    core: &mut crate::core::Core,
-    f: impl FnOnce(&mut crate::core::Core) -> Result<Option<RestoreReport>, RestoreError>,
-) -> Result<Option<(RestoreReport, Vec<i64>, bool)>, RestoreError> {
-    let before: HashSet<i64> = core
-        .vault_thread_ids()
-        .map_err(RestoreError::from)?
-        .into_iter()
-        .collect();
-    let Some(report) = f(core)? else {
-        return Ok(None);
-    };
-    let after = core.vault_thread_ids().map_err(RestoreError::from)?;
-    let vault_changed = after.iter().any(|id| !before.contains(id));
-    Ok(Some((report, after, vault_changed)))
+struct RestoreRun<T> {
+    result: Result<T, RestoreError>,
+    vault_threads: Result<Vec<i64>, CmdError>,
 }
 
-fn backup_restore_tracking_vault(
+fn run_restore_collecting_vault<T>(
     core: &mut crate::core::Core,
-    content: &str,
-    passphrase: &str,
-) -> Result<(RestoreReport, Vec<i64>, bool), RestoreError> {
-    Ok(track_vault_restore(core, |c| c.backup_restore(content, passphrase).map(Some))?
-        .expect("Some(report) always yields Some"))
+    f: impl FnOnce(&mut crate::core::Core) -> Result<T, RestoreError>,
+) -> RestoreRun<T> {
+    let result = f(core);
+    let vault_threads = core.vault_thread_ids();
+    RestoreRun {
+        result,
+        vault_threads,
+    }
 }
 
-async fn finish_backup_restore<F>(
-    restored: (RestoreReport, Vec<i64>, bool),
+async fn finish_restore_sync<T, F>(
+    run: RestoreRun<T>,
+    run_cleanup: bool,
     android: bool,
     mut attempt: impl FnMut(Vec<i64>) -> F,
-) -> RestoreReport
+) -> Result<T, RestoreError>
 where
     F: std::future::Future<Output = Option<VaultPreviewCleanup>>,
 {
-    let (report, vault_threads, vault_changed) = restored;
-    let _ = clear_vault_previews(android && vault_changed && !vault_threads.is_empty(), || {
-        attempt(vault_threads.clone())
-    })
-    .await;
-    report
+    let mut widget_error: Option<RestoreError> = None;
+    if android && run_cleanup {
+        match run.vault_threads {
+            Ok(vault_threads) => {
+                let cleared = clear_vault_previews(true, || attempt(vault_threads.clone())).await;
+                if !cleared.widgets_cleared {
+                    widget_error = Some(
+                        CmdError("Could not clear home-screen widget previews after restore.".into())
+                            .into(),
+                    );
+                }
+            }
+            Err(e) => {
+                widget_error = Some(e.into());
+            }
+        }
+    }
+    match run.result {
+        Ok(val) => match widget_error {
+            Some(err) => Err(err),
+            None => Ok(val),
+        },
+        Err(err) => Err(err),
+    }
 }
 
 async fn run_backup_restore<R: Runtime>(
@@ -283,13 +335,17 @@ async fn run_backup_restore<R: Runtime>(
     content: String,
     passphrase: Zeroizing<String>,
 ) -> Result<RestoreReport, RestoreError> {
-    let restored = state
-        .run_with(move |c| backup_restore_tracking_vault(c, &content, &passphrase))
+    let run = state
+        .run_with(move |c| {
+            Ok::<_, RestoreError>(run_restore_collecting_vault(c, |c| {
+                c.backup_restore(&content, &passphrase)
+            }))
+        })
         .await?;
-    Ok(finish_backup_restore(restored, cfg!(target_os = "android"), |thread_ids| {
-        cancel_notifications_for_vault(app, thread_ids)
+    finish_restore_sync(run, true, cfg!(target_os = "android"), |thread_ids| {
+        sync_widget_vault(app, thread_ids)
     })
-    .await)
+    .await
 }
 
 #[tauri::command]
@@ -711,22 +767,18 @@ pub async fn backup_restore_picked<R: Runtime>(
             report: None,
         });
     };
-    let restored = state
+    let run = state
         .run_with(move |c| {
-            track_vault_restore(c, |c| {
+            Ok::<_, RestoreError>(run_restore_collecting_vault(c, |c| {
                 c.backup_restore_or_hold(Zeroizing::new(content), passphrase)
-            })
+            }))
         })
         .await?;
-    let report = match restored {
-        Some(res) => Some(
-            finish_backup_restore(res, cfg!(target_os = "android"), |thread_ids| {
-                cancel_notifications_for_vault(&app, thread_ids)
-            })
-            .await,
-        ),
-        None => None,
-    };
+    let run_cleanup = !matches!(run.result, Ok(None));
+    let report = finish_restore_sync(run, run_cleanup, cfg!(target_os = "android"), |thread_ids| {
+        sync_widget_vault(&app, thread_ids)
+    })
+    .await?;
     Ok(BackupRestored {
         cancelled: false,
         name,
@@ -743,18 +795,18 @@ pub async fn backup_restore_resume<R: Runtime>(
     state: State<'_, AppState>,
     proceed: bool,
 ) -> Result<Option<RestoreReport>, RestoreError> {
-    let restored = state
-        .run_with(move |c| track_vault_restore(c, |c| c.backup_restore_resume(proceed)))
+    let run = state
+        .run_with(move |c| {
+            Ok::<_, RestoreError>(run_restore_collecting_vault(c, |c| {
+                c.backup_restore_resume(proceed)
+            }))
+        })
         .await?;
-    match restored {
-        Some(res) => Ok(Some(
-            finish_backup_restore(res, cfg!(target_os = "android"), |thread_ids| {
-                cancel_notifications_for_vault(&app, thread_ids)
-            })
-            .await,
-        )),
-        None => Ok(None),
-    }
+    let run_cleanup = !matches!(run.result, Ok(None));
+    finish_restore_sync(run, run_cleanup, cfg!(target_os = "android"), |thread_ids| {
+        sync_widget_vault(&app, thread_ids)
+    })
+    .await
 }
 
 /// Build capabilities, updated on Android with the shell's live status
@@ -904,9 +956,10 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
 #[cfg(test)]
 mod tests {
     use super::{
-        VaultPreviewCleanup, backup_restore_tracking_vault, finish_backup_restore,
-        finish_vault_move,
+        VaultPreviewCleanup, finish_restore_sync, finish_vault_move, run_restore_collecting_vault,
+        run_sync_attempts,
     };
+    use crate::error::{CmdError, RestoreError};
     use sms_store::{IncomingSms, Store};
     use zeroize::Zeroizing;
 
@@ -928,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_restore_with_vaulted_thread_invokes_shared_widget_cleanup() {
+    fn backup_restore_syncs_current_vault_set_on_success_retry_partial_failure_and_startup() {
         let mut source = crate::core::Core::new(Store::open_in_memory(0).unwrap());
         source
             .set_vault_session(60_000, Some(Zeroizing::new([7; 32])))
@@ -971,29 +1024,31 @@ mod tests {
             .unwrap();
         let plain_backup = plain_source.backup_create("correct horse").unwrap();
 
-        // Restoring a non-vault backup must not trigger vault widget cleanup.
+        // 1. Even a non-vault restore pushes the store's current vault set (empty) and clears previews.
         let mut target = crate::core::Core::new(Store::open_in_memory(0).unwrap());
-        let plain_res =
-            backup_restore_tracking_vault(&mut target, &plain_backup.content, "correct horse")
-                .unwrap();
-        assert!(!plain_res.2);
+        let plain_run = run_restore_collecting_vault(&mut target, |c| {
+            c.backup_restore(&plain_backup.content, "correct horse")
+        });
+        assert!(plain_run.result.is_ok());
+        assert_eq!(plain_run.vault_threads.as_ref().unwrap(), &Vec::<i64>::new());
         let mut called = Vec::new();
-        tauri::async_runtime::block_on(finish_backup_restore(plain_res, true, |ids| {
+        tauri::async_runtime::block_on(finish_restore_sync(plain_run, true, true, |ids| {
             called.push(ids);
             std::future::ready(Some(VaultPreviewCleanup {
                 notifications_cleared: true,
                 widgets_cleared: true,
             }))
-        }));
-        assert!(called.is_empty());
+        }))
+        .unwrap();
+        assert_eq!(called, vec![Vec::<i64>::new()]);
 
-        // Restoring a backup with a vaulted thread invokes the shared cleanup with the updated vault set.
-        let vaulted_res =
-            backup_restore_tracking_vault(&mut target, &vaulted_backup.content, "correct horse")
-                .unwrap();
-        assert!(vaulted_res.2);
-        assert_eq!(vaulted_res.1.len(), 1);
-        let expected_ids = vaulted_res.1.clone();
+        // 2. Restoring a backup with a vaulted thread pushes the updated vault set (with retry on failure).
+        let vaulted_run = run_restore_collecting_vault(&mut target, |c| {
+            c.backup_restore(&vaulted_backup.content, "correct horse")
+        });
+        let expected_ids = vaulted_run.vault_threads.as_ref().unwrap().clone();
+        assert_eq!(expected_ids.len(), 1);
+        called.clear();
         let mut replies = [
             None,
             Some(VaultPreviewCleanup {
@@ -1002,25 +1057,94 @@ mod tests {
             }),
         ]
         .into_iter();
-        tauri::async_runtime::block_on(finish_backup_restore(vaulted_res, true, |ids| {
+        tauri::async_runtime::block_on(finish_restore_sync(vaulted_run, true, true, |ids| {
             called.push(ids);
             std::future::ready(replies.next().expect("at most two attempts"))
-        }));
-        assert_eq!(called, vec![expected_ids.clone(), expected_ids]);
+        }))
+        .unwrap();
+        assert_eq!(called, vec![expected_ids.clone(), expected_ids.clone()]);
 
-        // Re-restoring the same backup leaves vault membership unchanged and does not re-trigger.
-        let repeat_res =
-            backup_restore_tracking_vault(&mut target, &vaulted_backup.content, "correct horse")
-                .unwrap();
-        assert!(!repeat_res.2);
+        // 3. Re-restoring when vault membership is unchanged STILL pushes + clears + refreshes.
+        let repeat_run = run_restore_collecting_vault(&mut target, |c| {
+            c.backup_restore(&vaulted_backup.content, "correct horse")
+        });
         called.clear();
-        tauri::async_runtime::block_on(finish_backup_restore(repeat_res, true, |ids| {
+        tauri::async_runtime::block_on(finish_restore_sync(repeat_run, true, true, |ids| {
             called.push(ids);
             std::future::ready(Some(VaultPreviewCleanup {
                 notifications_cleared: true,
                 widgets_cleared: true,
             }))
-        }));
-        assert!(called.is_empty());
+        }))
+        .unwrap();
+        assert_eq!(called, vec![expected_ids.clone()]);
+
+        // 4. Partial failure after commit (e.g. DB cleanup fails after restore commits) STILL runs widget cleanup.
+        let mut partial_target = crate::core::Core::new(Store::open_in_memory(0).unwrap());
+        let partial_run = run_restore_collecting_vault::<crate::core::RestoreReport>(
+            &mut partial_target,
+            |c| {
+                c.backup_restore(&vaulted_backup.content, "correct horse")?;
+                Err(RestoreError::Message {
+                    message: "db cleanup failed after commit".into(),
+                })
+            },
+        );
+        let partial_ids = partial_run.vault_threads.as_ref().unwrap().clone();
+        assert_eq!(partial_ids.len(), 1);
+        called.clear();
+        let partial_err = tauri::async_runtime::block_on(finish_restore_sync(
+            partial_run,
+            true,
+            true,
+            |ids| {
+                called.push(ids);
+                std::future::ready(Some(VaultPreviewCleanup {
+                    notifications_cleared: true,
+                    widgets_cleared: true,
+                }))
+            },
+        ))
+        .unwrap_err();
+        assert_eq!(called, vec![partial_ids]);
+        assert!(partial_err.message().contains("db cleanup failed"));
+
+        // 5. If both widget cleanup attempts fail, restore returns an error (not success).
+        let fail_run = run_restore_collecting_vault(&mut target, |c| {
+            c.backup_restore(&vaulted_backup.content, "correct horse")
+        });
+        called.clear();
+        let widget_err = tauri::async_runtime::block_on(finish_restore_sync(
+            fail_run,
+            true,
+            true,
+            |ids| {
+                called.push(ids);
+                std::future::ready(Some(VaultPreviewCleanup {
+                    notifications_cleared: true,
+                    widgets_cleared: false,
+                }))
+            },
+        ))
+        .unwrap_err();
+        assert_eq!(called, vec![expected_ids.clone(), expected_ids.clone()]);
+        assert!(widget_err.message().contains("widget"));
+
+        // 6. Startup helper pushes current vault set and retries once if first attempt fails.
+        called.clear();
+        let mut start_replies = [
+            None,
+            Some(VaultPreviewCleanup {
+                notifications_cleared: true,
+                widgets_cleared: true,
+            }),
+        ]
+        .into_iter();
+        run_sync_attempts(expected_ids.clone(), |ids| {
+            called.push(ids);
+            start_replies.next().flatten()
+        });
+        assert_eq!(called, vec![expected_ids.clone(), expected_ids]);
+        let _ = CmdError("keep import".into());
     }
 }

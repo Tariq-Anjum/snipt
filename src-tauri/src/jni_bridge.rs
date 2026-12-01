@@ -143,6 +143,10 @@ struct IngestOut {
     reconciled: bool,
     category: sms_types::Category,
     inbox_tab: sms_types::InboxTab,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tab_unread: Option<std::collections::BTreeMap<sms_types::InboxTab, i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unread_total: Option<i64>,
     /// Landed in a vaulted thread: title, body and address are empty and no action may be posted.
     vaulted: bool,
 }
@@ -157,11 +161,18 @@ fn ingest_replayed(input: &IngestIn) -> CmdResult<Option<IngestOut>> {
 
 fn ingest_receipt(input: &IngestIn, replay: bool) -> CmdResult<Option<IngestOut>> {
     state()?.with_core(|c| {
-        Ok(native_receipt::ingest(c, input, replay)?.map(|(result, reconciled)| {
-            let mut out = ingest_out(result);
-            out.reconciled = reconciled;
-            out
-        }))
+        Ok(match native_receipt::ingest(c, input, replay)? {
+            Some((result, reconciled)) => {
+                let mut out = ingest_out(result);
+                out.reconciled = reconciled;
+                if out.notify && !out.vaulted {
+                    out.tab_unread = c.tab_unread_counts(None).ok();
+                    out.unread_total = c.inbox_counts(None).ok().map(|i| i.unread);
+                }
+                Some(out)
+            }
+            None => None,
+        })
     })
 }
 
@@ -197,6 +208,8 @@ fn ingest_out(r: crate::core::IncomingResult) -> IngestOut {
         } else {
             r.thread.inbox_tab
         },
+        tab_unread: None,
+        unread_total: None,
         vaulted: n.vaulted,
     }
 }

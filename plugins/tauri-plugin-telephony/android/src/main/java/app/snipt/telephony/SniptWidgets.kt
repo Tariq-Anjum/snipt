@@ -114,6 +114,27 @@ object SniptWidgets {
         }
     }
 
+    /** Replaces the widget vaulted-thread set with the store's current vault membership. */
+    fun replaceVaulted(ctx: Context, threadIds: List<Long>): Boolean {
+        synchronized(this) {
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val next = HashSet<String>()
+            for (id in threadIds) {
+                if (id > 0L) next.add(id.toString())
+            }
+            return prefs.edit().putStringSet(KEY_VAULTED, next).commit()
+        }
+    }
+
+    /** Pushes the store's current vault membership and clears/refreshes all widget previews. */
+    fun syncVaulted(ctx: Context, threadIds: List<Long>): Boolean {
+        synchronized(this) {
+            val vaultedWritten = replaceVaulted(ctx, threadIds)
+            val cleared = clearPreviews(ctx)
+            return vaultedWritten && cleared
+        }
+    }
+
     private fun vaultedSet(prefs: SharedPreferences): Set<Long> =
         prefs.getStringSet(KEY_VAULTED, emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
 
@@ -207,6 +228,33 @@ object SniptWidgets {
         parent.put(key, next)
     }
 
+    private fun removeThreadItem(tabObj: JSONObject, threadId: Long): JSONObject? {
+        val old = tabObj.optJSONArray("items") ?: return null
+        val next = JSONArray()
+        var removed: JSONObject? = null
+        for (i in 0 until old.length()) {
+            val prev = old.optJSONObject(i) ?: continue
+            if (removed == null && prev.optLong("threadId", 0L) == threadId) {
+                removed = prev
+                continue
+            }
+            next.put(prev)
+        }
+        if (removed != null) tabObj.put("items", next)
+        return removed
+    }
+
+    private fun findThreadUnread(items: JSONArray?, threadId: Long): Int {
+        if (items == null) return 0
+        for (i in 0 until items.length()) {
+            val o = items.optJSONObject(i) ?: continue
+            if (o.optLong("threadId", 0L) == threadId) {
+                return maxOf(0, o.optInt("unreadCount", if (o.optBoolean("unread", false)) 1 else 0))
+            }
+        }
+        return 0
+    }
+
     /** Called by the SMS receiver after a successful ingest (no UI running). */
     fun noteIncoming(
         ctx: Context,
@@ -218,6 +266,8 @@ object SniptWidgets {
         msgId: Long = 0L,
         address: String = "",
         inboxTab: String = "",
+        tabUnread: JSONObject? = null,
+        unreadTotal: Int = -1,
     ) {
         synchronized(this) {
             val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -225,7 +275,7 @@ object SniptWidgets {
             if (threadId > 0L && threadId in vaulted) return
             val base = load(ctx) ?: JSONObject().put("v", 2).put("previews", true).put("unread", 0)
             val snap = filterSnapshot(base, vaulted)
-            snap.put("unread", snap.optInt("unread") + 1)
+            snap.put("unread", if (unreadTotal >= 0) unreadTotal else snap.optInt("unread") + 1)
             val shown = if (hasOtp) ctx.getString(R.string.snipt_widget_code) else body
             val item = JSONObject()
                 .put("title", clip(title))
@@ -243,12 +293,43 @@ object SniptWidgets {
                 inboxTab in ALLOWED_TABS && inboxTab != "All" -> inboxTab
                 else -> ""
             }
+            val tabsObj = snap.optJSONObject("tabs") ?: JSONObject().also { snap.put("tabs", it) }
+            var movedUnread = 0
+            if (threadId > 0L) {
+                for (tab in TAB_ORDER) {
+                    if (tab == "All" || tab == targetTab) continue
+                    val oldObj = tabsObj.optJSONObject(tab) ?: continue
+                    val removed = removeThreadItem(oldObj, threadId)
+                    if (removed != null) {
+                        val prevCount = maxOf(
+                            0,
+                            removed.optInt("unreadCount", if (removed.optBoolean("unread", false)) 1 else 0),
+                        )
+                        movedUnread += prevCount
+                        if (tabUnread == null && prevCount > 0) {
+                            oldObj.put("unread", maxOf(0, oldObj.optInt("unread", 0) - prevCount))
+                        }
+                    }
+                }
+            }
             if (targetTab.isNotEmpty()) {
-                val tabsObj = snap.optJSONObject("tabs") ?: JSONObject().also { snap.put("tabs", it) }
                 val tabObj = tabsObj.optJSONObject(targetTab)
                     ?: JSONObject().put("unread", 0).put("items", JSONArray()).also { tabsObj.put(targetTab, it) }
-                tabObj.put("unread", tabObj.optInt("unread", 0) + 1)
+                val sameTabPrev = if (threadId > 0L) findThreadUnread(tabObj.optJSONArray("items"), threadId) else 0
+                item.put("unreadCount", maxOf(movedUnread, sameTabPrev) + 1)
+                if (tabUnread == null) {
+                    tabObj.put("unread", tabObj.optInt("unread", 0) + movedUnread + 1)
+                }
                 prependItem(tabObj, "items", item)
+            }
+            if (tabUnread != null) {
+                for (tab in TAB_ORDER) {
+                    if (tab == "All") continue
+                    val obj = tabsObj.optJSONObject(tab) ?: continue
+                    if (tabUnread.has(tab)) {
+                        obj.put("unread", maxOf(0, tabUnread.optInt(tab, 0)))
+                    }
+                }
             }
             snap.put("updatedAt", ts)
             prefs.edit().putString(KEY, snap.toString()).apply()
@@ -368,8 +449,10 @@ object SniptWidgets {
     }
 
     fun cancelOtpExpiryAlarm(ctx: Context) {
-        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-        am.cancel(otpExpiryPendingIntent(ctx))
+        synchronized(this) {
+            val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+            am.cancel(otpExpiryPendingIntent(ctx))
+        }
     }
 
     private fun syncOtpExpiryAlarm(ctx: Context, snap: JSONObject?, now: Long, hasSmsWidgets: Boolean) {
@@ -385,8 +468,10 @@ object SniptWidgets {
 
     fun selectTab(ctx: Context, widgetId: Int, tab: String) {
         if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID || tab !in ALLOWED_TABS) return
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("tab_$widgetId", tab).apply()
-        renderSms(ctx, AppWidgetManager.getInstance(ctx), intArrayOf(widgetId), flip = true)
+        synchronized(this) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("tab_$widgetId", tab).apply()
+            renderSms(ctx, AppWidgetManager.getInstance(ctx), intArrayOf(widgetId), flip = true)
+        }
     }
 
     fun removeWidgetPrefs(ctx: Context, ids: IntArray) {
@@ -406,13 +491,16 @@ object SniptWidgets {
         null
     }
 
-    fun refreshAll(ctx: Context, snap: JSONObject? = load(ctx), flipSms: Boolean = false) {
-        val mgr = AppWidgetManager.getInstance(ctx)
-        val sms = mgr.getAppWidgetIds(ComponentName(ctx, SmsWidgetProvider::class.java))
-        if (sms.isNotEmpty()) renderSms(ctx, mgr, sms, snap, flipSms)
-        else cancelOtpExpiryAlarm(ctx)
-        val budget = mgr.getAppWidgetIds(ComponentName(ctx, BudgetWidgetProvider::class.java))
-        if (budget.isNotEmpty()) renderBudget(ctx, mgr, budget, snap)
+    fun refreshAll(ctx: Context, passedSnap: JSONObject? = null, flipSms: Boolean = false) {
+        synchronized(this) {
+            val snap = passedSnap ?: load(ctx)
+            val mgr = AppWidgetManager.getInstance(ctx)
+            val sms = mgr.getAppWidgetIds(ComponentName(ctx, SmsWidgetProvider::class.java))
+            if (sms.isNotEmpty()) renderSms(ctx, mgr, sms, snap, flipSms)
+            else cancelOtpExpiryAlarm(ctx)
+            val budget = mgr.getAppWidgetIds(ComponentName(ctx, BudgetWidgetProvider::class.java))
+            if (budget.isNotEmpty()) renderBudget(ctx, mgr, budget, snap)
+        }
     }
 
     private fun openApp(ctx: Context, tab: String, req: Int, threadId: Long = -1L): PendingIntent? {
@@ -516,11 +604,12 @@ object SniptWidgets {
         ctx: Context,
         mgr: AppWidgetManager,
         ids: IntArray,
-        snap: JSONObject? = load(ctx),
+        passedSnap: JSONObject? = null,
         flip: Boolean = false,
     ) {
         synchronized(this) {
             val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val snap = passedSnap ?: load(ctx)
             val now = System.currentTimeMillis()
             val safeSnap = snap?.let { filterSnapshot(it, vaultedSet(prefs)) }
             val tabs = visibleTabs(ctx, safeSnap, now)
@@ -732,6 +821,9 @@ object SniptWidgets {
         if (!flip) {
             // Keep the hidden page clear of stale data when updating in place (e.g. Vault move or resize).
             clearPage(rv, 1 - targetPage, layoutRows)
+        } else if (maxRows < layoutRows) {
+            // Compact Android 10-11 flip: clear row 2 on the outgoing page too before setDisplayedChild animates.
+            clearOverflowRows(rv, 1 - targetPage, maxRows, layoutRows)
         }
         rv.setDisplayedChild(R.id.snipt_w_flipper, targetPage)
         return rv
@@ -769,6 +861,19 @@ object SniptWidgets {
         rv.setViewVisibility(emptyId, View.GONE)
         rv.setTextViewText(emptyId, "")
         for (i in 0 until layoutRows) {
+            clearRow(rv, rows[i], avatars[i], titles[i], dots[i], times[i], bodies[i], copies[i])
+        }
+    }
+
+    private fun clearOverflowRows(rv: RemoteViews, page: Int, fromRow: Int, layoutRows: Int) {
+        val rows = if (page == 0) ROW_A else ROW_B
+        val avatars = if (page == 0) AVATAR_A else AVATAR_B
+        val titles = if (page == 0) TITLE_A else TITLE_B
+        val dots = if (page == 0) DOT_A else DOT_B
+        val times = if (page == 0) TIME_A else TIME_B
+        val bodies = if (page == 0) BODY_A else BODY_B
+        val copies = if (page == 0) COPY_A else COPY_B
+        for (i in fromRow until layoutRows) {
             clearRow(rv, rows[i], avatars[i], titles[i], dots[i], times[i], bodies[i], copies[i])
         }
     }
@@ -888,7 +993,8 @@ object SniptWidgets {
 
     // ---- Budget widget ----------------------------------------------------
 
-    fun renderBudget(ctx: Context, mgr: AppWidgetManager, ids: IntArray, snap: JSONObject? = load(ctx)) {
+    fun renderBudget(ctx: Context, mgr: AppWidgetManager, ids: IntArray, passedSnap: JSONObject? = null) {
+        val snap = passedSnap ?: synchronized(this) { load(ctx) }
         val b = snap?.optJSONObject("budget")
         val accent = parseAccent(snap)
         for (widgetId in ids) {

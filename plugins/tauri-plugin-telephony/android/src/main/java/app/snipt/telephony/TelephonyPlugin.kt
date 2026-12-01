@@ -611,8 +611,33 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
                 false
             }
             val widgets = try {
-                SniptWidgets.markVaulted(ctx, a.threadIds.toList(), true)
-                SniptWidgets.clearPreviews(ctx)
+                val vaulted = SniptWidgets.markVaulted(ctx, a.threadIds.toList(), true)
+                SniptWidgets.clearPreviews(ctx) && vaulted
+            } catch (_: RuntimeException) {
+                false
+            }
+            invoke.resolve(JSObject().put("notificationsCleared", notifications).put("widgetsCleared", widgets))
+        }.start()
+    }
+
+    /** Recomputes widget vault membership from the store's current set and clears previews. */
+    @Command
+    fun syncWidgetVault(invoke: Invoke) {
+        val a = invoke.parseArgs(ThreadIdsArgs::class.java)
+        val ctx = activity.applicationContext
+        Thread {
+            val ids = a.threadIds.toList()
+            val notifications = if (ids.isEmpty()) {
+                true
+            } else {
+                try {
+                    Notifier.cancelThreads(ctx, ids)
+                } catch (_: RuntimeException) {
+                    false
+                }
+            }
+            val widgets = try {
+                SniptWidgets.syncVaulted(ctx, ids)
             } catch (_: RuntimeException) {
                 false
             }

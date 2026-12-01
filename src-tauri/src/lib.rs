@@ -50,6 +50,8 @@ pub fn run() {
         #[cfg(not(target_os = "android"))]
         let state = AppState::open(dir.join(DB_FILE))?;
         app.manage(state);
+        #[cfg(target_os = "android")]
+        commands::sync_widget_vault_on_start(app.handle(), &app.state::<AppState>());
         Ok(())
     });
     commands::register(builder)
