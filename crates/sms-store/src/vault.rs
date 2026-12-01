@@ -136,6 +136,7 @@ pub(crate) fn record(
         ciphertext: String::new(),
         legacy_trade_ciphertext: None,
         legacy_trade_batches: Vec::new(),
+        merged: Vec::new(),
     };
     seal_record(&mut record, &aad(sms.id, sms.thread_id, part), key, content)?;
     Ok(serde_json::to_string(&record)?)
@@ -281,6 +282,7 @@ fn save_sealed_trades(
     let aad = trade_aad(&record);
     record.legacy_trade_ciphertext = None;
     record.legacy_trade_batches.clear();
+    record.merged.clear();
     seal_record(&mut record, &aad, key, &trades)?;
     conn.execute("UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
         params![id, serde_json::to_string(&record)?])?;
@@ -321,19 +323,121 @@ fn trades_record(conn: &Connection, id: i64) -> Result<Option<VaultRecord>> {
     }).transpose()
 }
 
-fn open_trades(conn: &Connection, id: i64, record: &VaultRecord, key: &Key) -> Result<Vec<StockTrade>> {
-    let mut aad = trade_aad(record);
-    let mut trades: Vec<StockTrade> = open_record(conn, record, &aad, key)?;
+fn open_trade_entry(
+    conn: &Connection,
+    record: &VaultRecord,
+    aad: &[u8],
+    key: &Key,
+    trades: &mut Vec<StockTrade>,
+) -> Result<()> {
+    for trade in open_record::<Vec<StockTrade>>(conn, record, aad, key)? {
+        push_unique_trade(trades, trade);
+    }
     if record.legacy_trade_ciphertext.is_some() || !record.legacy_trade_batches.is_empty() {
-        aad.extend(b"/legacy");
+        let mut legacy_aad = aad.to_vec();
+        legacy_aad.extend(b"/legacy");
         let private = read_drop_key(conn, &record.public)?.open(key)?;
-        for ciphertext in record.legacy_trade_ciphertext.iter().chain(&record.legacy_trade_batches) {
-            let plain = crypto::drop_open(&private, &record.public, &aad, &decode(ciphertext)?)?;
+        for ciphertext in record
+            .legacy_trade_ciphertext
+            .iter()
+            .chain(&record.legacy_trade_batches)
+        {
+            let plain =
+                crypto::drop_open(&private, &record.public, &legacy_aad, &decode(ciphertext)?)?;
             for trade in serde_json::from_slice::<Vec<StockTrade>>(&plain)? {
-                push_unique_trade(&mut trades, trade);
+                push_unique_trade(trades, trade);
             }
         }
     }
+    Ok(())
+}
+
+fn open_trade_record(
+    conn: &Connection,
+    record: &VaultRecord,
+    key: &Key,
+) -> Result<Vec<StockTrade>> {
+    let aad = trade_aad(record);
+    let mut trades = Vec::new();
+    open_trade_entry(conn, record, &aad, key, &mut trades)?;
+    for e in &record.merged {
+        if e.message_id != record.message_id
+            || e.thread_id != record.thread_id
+            || e.public != record.public
+            || !e.merged.is_empty()
+        {
+            return Err(crypto::VaultCipherError.into());
+        }
+        open_trade_entry(conn, e, &aad, key, &mut trades)?;
+    }
+    Ok(trades)
+}
+
+pub(crate) fn merge_restored_trades(
+    conn: &Connection,
+    id: i64,
+    incoming: Option<&VaultRecord>,
+) -> Result<()> {
+    let Some(incoming) = incoming else {
+        return Ok(());
+    };
+    let Some(mut local) = trades_record(conn, id)? else {
+        conn.execute(
+            "UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(incoming)?],
+        )?;
+        return Ok(());
+    };
+    let mut local_head = local.clone();
+    local_head.merged.clear();
+    let mut head = incoming.clone();
+    let tail = std::mem::take(&mut head.merged);
+    let mut changed = false;
+    for r in std::iter::once(head).chain(tail) {
+        if r != local_head && !local.merged.contains(&r) {
+            local.merged.push(r);
+            changed = true;
+        }
+    }
+    if changed {
+        conn.execute(
+            "UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
+            params![id, serde_json::to_string(&local)?],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn sealed_body(
+    conn: &Connection,
+    record: &VaultRecord,
+    key: &Key,
+) -> Result<Option<String>> {
+    match open_record::<Content>(
+        conn,
+        record,
+        &aad(record.message_id, record.thread_id, None),
+        key,
+    ) {
+        Ok(content) => Ok(Some(content.body)),
+        Err(StoreError::VaultCipher(_))
+        | Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn archive_trades(
+    conn: &Connection,
+    v: &VaultMessage,
+    key: &Key,
+) -> Result<Vec<StockTrade>> {
+    v.trades
+        .as_ref()
+        .map_or_else(|| Ok(Vec::new()), |t| open_trade_record(conn, t, key))
+}
+
+fn open_trades(conn: &Connection, id: i64, record: &VaultRecord, key: &Key) -> Result<Vec<StockTrade>> {
+    let mut trades = open_trade_record(conn, record, key)?;
     for index in (0..trades.len()).rev() {
         let trade = &trades[index];
         if trade.source == TradeSource::Sms && !has_sms_trade_id(&trade.id)
@@ -762,6 +866,7 @@ pub(crate) fn write_thumbnail(tx: &Transaction<'_>, part: i64, bytes: &[u8]) -> 
             public,
             drop_box: true,
             ciphertext: B64.encode(sealed),
+            merged: Vec::new(),
             ..part_record
         };
         tx.execute(
@@ -919,14 +1024,26 @@ pub(crate) fn validate_archive(
             || !m.body.is_empty()
             || m.rcs_rich_card.is_some()
             || !valid(anchor)
-            || sealed.trades.as_ref().is_some_and(|r| !valid(r) || r.public != anchor.public)
+            || !anchor.merged.is_empty()
+            || sealed.trades.as_ref().is_some_and(|r| {
+                !valid(r)
+                    || r.public != anchor.public
+                    || r.merged
+                        .iter()
+                        .any(|e| !valid(e) || e.public != anchor.public || !e.merged.is_empty())
+            })
             || sealed
                 .finance
                 .as_ref()
                 .is_some_and(|t| *t != finance_only(t))
             || sealed.parts.len() > crate::mms::MAX_ATTACHMENTS
             || sealed.parts.iter().any(|p| {
-                p.seq >= 1 << 31 || !valid(&p.record) || p.thumb.as_ref().is_some_and(|r| !valid(r))
+                p.seq >= 1 << 31
+                    || !valid(&p.record)
+                    || !p.record.merged.is_empty()
+                    || p.thumb
+                        .as_ref()
+                        .is_some_and(|r| !valid(r) || !r.merged.is_empty())
             })
         {
             return Err(invalid);
@@ -1005,4 +1122,115 @@ pub(crate) fn mark_scrub_pending(conn: &Connection) -> Result<()> {
         [],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sms_types::stocks::{StockExchange, TradeSide};
+
+    fn test_sms(id: i64, thread_id: i64) -> RawSms {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "threadId": thread_id, "simSlot": 0, "sender": "AX-ZERODHA-T",
+            "body": "BOUGHT 5 INFY", "timestampMs": 1_795_336_200_000_i64 + id,
+            "isKnownContact": false, "isOutgoing": false
+        })).unwrap()
+    }
+
+    fn test_trade(id: &str, msg_id: i64, fees: f64) -> StockTrade {
+        StockTrade {
+            id: id.into(),
+            symbol: "INFY".into(),
+            company_name: None,
+            exchange: StockExchange::Nse,
+            side: TradeSide::Buy,
+            quantity: 5.0,
+            price: 1500.0,
+            fees,
+            timestamp_ms: 1_795_336_200_001,
+            broker: Some("Zerodha".into()),
+            note: None,
+            source: TradeSource::Sms,
+            source_sms_id: Some(msg_id),
+            source_body: Some("BOUGHT 5 INFY".into()),
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn merge_restored_trades_repeat_is_byte_identical() {
+        let mut s = Store::open_in_memory(330).unwrap();
+        let sms = test_sms(1, 1);
+        s.ingest_batch(std::slice::from_ref(&sms)).unwrap();
+        let key = [41; 32];
+        s.unlock_vault(&key).unwrap();
+        s.set_vaulted(&[1], true, &key).unwrap();
+
+        let anchor: VaultRecord =
+            serde_json::from_str(&message_record(&s.conn, 1).unwrap().unwrap()).unwrap();
+        let mut incoming = anchor.clone();
+        seal_record(
+            &mut incoming,
+            &trade_aad(&anchor),
+            Some(&key),
+            &[test_trade("st-1", 1, 15.0)],
+        ).unwrap();
+
+        merge_restored_trades(&s.conn, 1, Some(&incoming)).unwrap();
+        let first: String = s.conn
+            .query_row("SELECT vault_trades FROM messages WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        merge_restored_trades(&s.conn, 1, Some(&incoming)).unwrap();
+        let second: String = s.conn
+            .query_row("SELECT vault_trades FROM messages WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn open_trade_record_rejects_mismatched_merged_thread_id() {
+        let mut s = Store::open_in_memory(330).unwrap();
+        let sms = test_sms(1, 1);
+        s.ingest_batch(std::slice::from_ref(&sms)).unwrap();
+        let key = [42; 32];
+        s.unlock_vault(&key).unwrap();
+        s.set_vaulted(&[1], true, &key).unwrap();
+
+        let anchor: VaultRecord =
+            serde_json::from_str(&message_record(&s.conn, 1).unwrap().unwrap()).unwrap();
+        let mut root = anchor.clone();
+        seal_record(&mut root, &trade_aad(&anchor), Some(&key), &Vec::<StockTrade>::new()).unwrap();
+        let mut bad = root.clone();
+        bad.thread_id = 999;
+        root.merged.push(bad);
+
+        let err = open_trade_record(&s.conn, &root, &key).unwrap_err();
+        assert!(matches!(err, StoreError::VaultCipher(_)));
+    }
+
+    #[test]
+    fn validate_archive_rejects_nested_merged() {
+        let mut s = Store::open_in_memory(330).unwrap();
+        let sms = test_sms(1, 1);
+        s.ingest_batch(std::slice::from_ref(&sms)).unwrap();
+        let key = [43; 32];
+        s.unlock_vault(&key).unwrap();
+        s.set_vaulted(&[1], true, &key).unwrap();
+        let mut archive = s.vault_archive().unwrap();
+        let mut messages = s.all_messages().unwrap();
+        let mut trades_rec = archive.records[&1].record.clone();
+        let aad = trade_aad(&trades_rec);
+        seal_record(
+            &mut trades_rec,
+            &aad,
+            Some(&key),
+            &[test_trade("st-1", 1, 10.0)],
+        ).unwrap();
+        let mut nested = trades_rec.clone();
+        nested.merged.push(trades_rec.clone());
+        trades_rec.merged.push(nested);
+        archive.records.get_mut(&1).unwrap().trades = Some(trades_rec);
+        messages[0].body.clear();
+        assert!(validate_archive(&archive, &messages, &[1]).is_err());
+    }
 }

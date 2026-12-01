@@ -1496,7 +1496,7 @@ impl Core {
         }
         // One atomic merge: validated first, id collisions remapped, nothing
         // written if anything is invalid.
-        let o = self.store.restore_merge_with_vault(
+        let o = self.store.restore_merge_with_key(
             &sms_store::RestoreInput {
                 messages: &p.messages,
                 archived_thread_ids: &p.archived_thread_ids,
@@ -1507,6 +1507,7 @@ impl Core {
             },
             p.portfolio.as_ref(),
             p.vault.as_ref(),
+            self.message_vault_key().as_deref(),
         )?;
         Ok(RestoreReport {
             ingest: o.ingest,

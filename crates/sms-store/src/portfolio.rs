@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sms_crypto::message_vault::Key;
 use sms_engine::stocks::parse_stock_sms;
 use sms_engine::{
@@ -330,18 +331,19 @@ pub(crate) fn same_trade_details(a: &StockTrade, b: &StockTrade) -> bool {
     same_trade_details_ignoring_hidden(a, b) && a.hidden == b.hidden
 }
 
-fn trade_fingerprint(t: &StockTrade) -> String {
+fn trade_digest(t: &StockTrade) -> String {
     let mut norm = t.clone();
     norm.id = String::new();
     norm.hidden = false;
     norm.symbol = norm.symbol.to_ascii_uppercase();
-    let bytes = serde_json::to_vec(&norm).expect("StockTrade serialization cannot fail");
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    format!("{h:016x}")
+    let mut hasher = Sha256::new();
+    hasher.update(t.id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(serde_json::to_vec(&norm).expect("StockTrade serialization cannot fail"));
+    hasher.finalize()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub(crate) fn derived_trade_id(t: &StockTrade) -> String {
@@ -349,11 +351,11 @@ pub(crate) fn derived_trade_id(t: &StockTrade) -> String {
         .id
         .strip_prefix("sms-")
         .map_or_else(|| t.id.clone(), |rest| format!("st-{rest}"));
-    let mut end = base.len().min(230);
+    let mut end = base.len().min(200);
     while !base.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}~{}", &base[..end], trade_fingerprint(t))
+    format!("{}~{}", &base[..end], trade_digest(t))
 }
 
 /// R2: same id + same details (ignoring hidden) is the same record; a different record under a
@@ -624,6 +626,58 @@ pub(crate) fn merge_portfolio(
     Ok(report)
 }
 
+fn place_one_trade(
+    conn: &Connection,
+    mapped: i64,
+    mut trade: StockTrade,
+    legacy: bool,
+    protected: &mut HashMap<i64, Vec<StockTrade>>,
+    report: &mut PortfolioMergeReport,
+) -> Result<()> {
+    remap_trade(&mut trade, mapped);
+    if crate::vault::needs_sealed_trade(conn, mapped, legacy)? {
+        if validate_trade(&trade).is_ok() {
+            protected.entry(mapped).or_default().push(trade);
+        } else {
+            report.skipped += 1;
+        }
+    } else {
+        tally(save_trade(conn, &trade, false), report)?;
+    }
+    Ok(())
+}
+
+fn flush_sealed_trades(
+    conn: &Connection,
+    protected: HashMap<i64, Vec<StockTrade>>,
+    legacy: bool,
+    report: &mut PortfolioMergeReport,
+) -> Result<()> {
+    for (id, trades) in protected {
+        if legacy {
+            crate::vault::import_sealed_legacy_trades(conn, id, &trades)?;
+            report.imported += trades.len();
+        } else {
+            crate::vault::import_sealed_trades(conn, id, &trades)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn place_message_trades(
+    conn: &Connection,
+    mapped: i64,
+    trades: Vec<StockTrade>,
+    legacy: bool,
+) -> Result<()> {
+    let mut protected = HashMap::new();
+    let mut report = PortfolioMergeReport::default();
+    for trade in trades {
+        place_one_trade(conn, mapped, trade, legacy, &mut protected, &mut report)?;
+    }
+    flush_sealed_trades(conn, protected, legacy, &mut report)
+}
+
 fn merge_trades(
     conn: &Connection,
     trades: &[StockTrade],
@@ -644,27 +698,12 @@ fn merge_trades(
                 }
                 continue;
             };
-            remap_trade(&mut trade, mapped);
-            if crate::vault::needs_sealed_trade(conn, mapped, legacy)? {
-                if validate_trade(&trade).is_ok() {
-                    protected.entry(mapped).or_default().push(trade);
-                } else {
-                    report.skipped += 1;
-                }
-                continue;
-            }
-        }
-        tally(save_trade(conn, &trade, false), report)?;
-    }
-    for (id, trades) in protected {
-        if legacy {
-            crate::vault::import_sealed_legacy_trades(conn, id, &trades)?;
-            report.imported += trades.len();
+            place_one_trade(conn, mapped, trade, legacy, &mut protected, report)?;
         } else {
-            crate::vault::import_sealed_trades(conn, id, &trades)?;
+            tally(save_trade(conn, &trade, false), report)?;
         }
     }
-    Ok(())
+    flush_sealed_trades(conn, protected, legacy, report)
 }
 
 fn row_exists(conn: &Connection, message_id: i64) -> Result<bool> {
@@ -842,7 +881,7 @@ mod tests {
     use sms_types::stocks::StockExchange;
 
     #[test]
-    fn trade_fingerprint_is_pinned_and_derived_id_is_bounded() {
+    fn trade_digest_is_pinned_and_derived_id_is_bounded() {
         let trade = StockTrade {
             id: format!("sms-trd-42-{}", "A".repeat(250)),
             symbol: "infy".into(),
@@ -860,13 +899,15 @@ mod tests {
             source_body: Some("BOUGHT 5 INFY".into()),
             hidden: true,
         };
-        let fp = trade_fingerprint(&trade);
-        let mut expected = trade.clone();
-        expected.id = "other-id".into();
-        expected.hidden = false;
-        expected.symbol = "INFY".into();
-        assert_eq!(fp, trade_fingerprint(&expected));
-        assert_eq!(fp, "9ebb127d59319368");
+        let digest = trade_digest(&trade);
+        let mut same_id_variant = trade.clone();
+        same_id_variant.hidden = false;
+        same_id_variant.symbol = "INFY".into();
+        assert_eq!(digest, trade_digest(&same_id_variant));
+        let mut other_id = same_id_variant;
+        other_id.id = "other-id".into();
+        assert_ne!(digest, trade_digest(&other_id));
+        assert_eq!(digest, "9b3388946998befe142a2011af4b17f6");
         let derived = derived_trade_id(&trade);
         assert!(derived.starts_with("st-trd-42-"));
         assert!(derived.len() <= 256);

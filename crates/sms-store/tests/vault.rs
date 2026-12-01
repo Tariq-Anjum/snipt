@@ -200,7 +200,14 @@ fn restored_mms_keeps_its_authenticated_ids_across_local_id_collisions() {
         Some("wrapped-test-key")
     );
     let messages = source.all_messages().unwrap();
-    let mut target = store();
+    let mut target = Store::open_in_memory(330).unwrap();
+    target
+        .ingest_batch(&[
+            sms(1, 1, "VM-OTHER-T", "Local colliding message."),
+            sms(2, 2, "VM-FKART-T", "Your order has been delivered."),
+            sms(3, 3, "AX-TESTBK-T", "INR 50 credited to A/c XX1024."),
+        ])
+        .unwrap();
     let restored = target
         .restore_merge_with_vault(
             &RestoreInput {
@@ -235,7 +242,9 @@ fn restored_mms_keeps_its_authenticated_ids_across_local_id_collisions() {
 
 #[test]
 fn a_move_removes_plaintext_from_the_database_file_and_wal() {
-    let dir = std::env::temp_dir().join(format!("snipt-vault-scrub-{}", std::process::id()));
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("snipt-vault-scrub-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("messages.db");
     let mut s = Store::open(&path, 330).unwrap();
@@ -267,7 +276,8 @@ const BROKER: &str = "AX-ZERODHA-T";
 
 fn trade_db(name: &str) -> std::path::PathBuf {
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    std::env::temp_dir().join(format!("snipt-{name}-{}-{nonce}.sqlite", std::process::id()))
+    std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("snipt-{name}-{}-{nonce}.sqlite", std::process::id()))
 }
 
 fn legacy_trade(message: &RawSms) -> serde_json::Value {
@@ -792,8 +802,12 @@ fn make_backup(s: &Store) -> TestBackup {
     }
 }
 
-fn restore_backup(target: &mut Store, b: &TestBackup) -> sms_store::RestoreOutcome {
-    target.restore_merge_with_vault(
+fn restore_backup_with_key(
+    target: &mut Store,
+    b: &TestBackup,
+    key: Option<&[u8; 32]>,
+) -> sms_store::Result<sms_store::RestoreOutcome> {
+    target.restore_merge_with_key(
         &RestoreInput {
             messages: &b.messages,
             vault_thread_ids: &b.vault_threads,
@@ -801,7 +815,12 @@ fn restore_backup(target: &mut Store, b: &TestBackup) -> sms_store::RestoreOutco
         },
         Some(&b.portfolio),
         (!b.vault.records.is_empty() || !b.vault.keys.is_empty()).then_some(&b.vault),
-    ).unwrap()
+        key,
+    )
+}
+
+fn restore_backup(target: &mut Store, b: &TestBackup) -> sms_store::RestoreOutcome {
+    restore_backup_with_key(target, b, None).unwrap()
 }
 
 fn trade_identities(trades: &[sms_types::stocks::StockTrade]) -> Vec<String> {
@@ -878,9 +897,8 @@ fn t2_mixed_restore_into_store_with_unlinked_rows_seals_vault_trades_and_keeps_p
     assert_vault_invariants(&target);
     target.connection().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
     for file in [&path, &path.with_extension("sqlite-wal")] {
-        if let Ok(bytes) = std::fs::read(file) {
-            assert!(!bytes.windows(b"vault-secret-note-t2".len()).any(|w| w == b"vault-secret-note-t2"));
-        }
+        let bytes = std::fs::read(file).unwrap();
+        assert!(!bytes.windows(b"vault-secret-note-t2".len()).any(|w| w == b"vault-secret-note-t2"));
     }
     assert_eq!(target.portfolio_data().unwrap().stock_trades.len(), 3);
     assert_eq!(target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades.len(), 5);
@@ -1067,7 +1085,9 @@ fn t7_repeat_legacy_import_is_idempotent() {
     let mut a = Store::open_in_memory(330).unwrap();
     a.ingest_batch(&[m_plain.clone(), m_vault.clone()]).unwrap();
     assert_eq!(a.import_legacy_portfolio(&blob, m_plain.timestamp_ms).unwrap().imported, 5);
+    let a_before = a.portfolio_data().unwrap().stock_trades;
     assert_eq!(a.import_legacy_portfolio(&blob, m_plain.timestamp_ms).unwrap().imported, 0);
+    assert_eq!(a.portfolio_data().unwrap().stock_trades, a_before);
     assert_vault_invariants(&a);
 
     let mut b = Store::open_in_memory(330).unwrap();
@@ -1076,10 +1096,11 @@ fn t7_repeat_legacy_import_is_idempotent() {
     b.set_vaulted(&[2], true, &key).unwrap();
     b.import_legacy_portfolio(&blob, m_plain.timestamp_ms).unwrap();
     let plain_before = b.portfolio_data().unwrap().stock_trades;
+    let b_unlocked = trade_identities(&b.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades);
     b.import_legacy_portfolio(&blob, m_plain.timestamp_ms).unwrap();
     assert_eq!(b.portfolio_data().unwrap().stock_trades, plain_before);
+    assert_eq!(trade_identities(&b.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades), b_unlocked);
     assert_vault_invariants(&b);
-    let b_unlocked = trade_identities(&b.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades);
 
     let mut holder = Store::open_in_memory(330).unwrap();
     holder.ingest_batch(&[m_vault]).unwrap();
@@ -1091,8 +1112,10 @@ fn t7_repeat_legacy_import_is_idempotent() {
     restore_backup(&mut c, &backup);
     c.import_legacy_portfolio(&blob, 1_795_336_200_001).unwrap();
     let c_plain_before = c.portfolio_data().unwrap().stock_trades;
+    let c_unlocked_before = trade_identities(&c.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades);
     c.import_legacy_portfolio(&blob, 1_795_336_200_001).unwrap();
     assert_eq!(c.portfolio_data().unwrap().stock_trades, c_plain_before);
+    assert_eq!(trade_identities(&c.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades), c_unlocked_before);
     assert_vault_invariants(&c);
     c.unlock_vault(&key).unwrap();
     assert_eq!(trade_identities(&c.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades), b_unlocked);
@@ -1151,6 +1174,13 @@ fn t10_v18_unlinked_rows_migrate_to_plain_trades() {
         "quantity": 4, "price": 1500, "fees": 0, "timestampMs": 1_795_336_200_001_i64,
         "source": "sms", "sourceSmsId": 99
     }).to_string();
+    s.connection().execute(
+        "INSERT INTO stock_trades(id, symbol, exchange, side, quantity, price_per_share,
+                                  charges, timestamp_ms, source)
+         VALUES ('trd-t10-manual', 'TCS', 'NSE', 'BUY', 2, 3000, 0, 1795336200000, 'manual')",
+        [],
+    ).unwrap();
+    let manual_before = s.portfolio_data().unwrap().stock_trades;
     s.connection().execute_batch(
         "CREATE TABLE vault_unlinked_trades (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1173,8 +1203,9 @@ fn t10_v18_unlinked_rows_migrate_to_plain_trades() {
     ).unwrap().exists([]).unwrap();
     assert!(!table_exists);
     let trades = s.portfolio_data().unwrap().stock_trades;
-    assert_eq!(trades.len(), 1);
-    assert_eq!((trades[0].id.as_str(), trades[0].source_sms_id), ("st-mig-plain", None));
+    assert_eq!(trades.len(), 2);
+    assert_eq!(trades[0], manual_before[0]);
+    assert_eq!((trades[1].id.as_str(), trades[1].source_sms_id), ("st-mig-plain", None));
     assert_vault_invariants(&s);
     drop(s);
     std::fs::remove_file(path).unwrap();
@@ -1227,4 +1258,239 @@ fn t12_manual_trade_never_gains_hidden_on_restore() {
     })).unwrap();
     s.restore_merge_with_portfolio(&RestoreInput::default(), Some(&hidden_copy)).unwrap();
     assert!(!s.portfolio_data().unwrap().stock_trades[0].hidden);
+}
+
+fn vault_trades_col(s: &Store) -> Vec<Option<String>> {
+    let mut stmt = s.connection().prepare("SELECT vault_trades FROM messages ORDER BY id").unwrap();
+    stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+}
+
+fn n1_setup(key: &[u8; 32]) -> (Store, RawSms, TestBackup) {
+    let mut src = Store::open_in_memory(330).unwrap();
+    let m = sms(1, 1, BROKER, TRADE);
+    src.ingest_batch(std::slice::from_ref(&m)).unwrap();
+    src.unlock_vault(key).unwrap();
+    src.set_vaulted(&[1], true, key).unwrap();
+    let b1 = make_backup(&src);
+    (src, m, b1)
+}
+
+fn n1_add_t2(src: &mut Store, m: &RawSms) {
+    let mut t2 = legacy_trade(m);
+    t2["id"] = "st-n1-t2".into();
+    t2["sourceSmsId"] = m.id.into();
+    t2["fees"] = 15.into();
+    assert_eq!(import_legacy_trade(src, t2, m.timestamp_ms), (1, 0));
+}
+
+#[test]
+fn plain_restore_that_vaults_a_thread_without_any_key_is_refused_at_seal() {
+    let mut target = Store::open_in_memory(330).unwrap();
+    let incoming = [sms(1, 7, BROKER, TRADE)];
+    let err = target.restore_merge(&RestoreInput {
+        messages: &incoming,
+        vault_thread_ids: &[7],
+        ..Default::default()
+    }).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "invalid input: Unlock the vault before merging encrypted and existing messages"
+    );
+    assert_eq!(target.message_count().unwrap(), 0);
+    let vt: i64 = target.connection()
+        .query_row("SELECT COUNT(*) FROM vault_threads", [], |r| r.get(0)).unwrap();
+    assert_eq!(vt, 0);
+    assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
+    assert_vault_invariants(&target);
+}
+
+#[test]
+fn newer_backup_merges_trades_into_existing_sealed_message_while_locked() {
+    let key = [71; 32];
+    let (mut src, m, b1) = n1_setup(&key);
+    let mut target = Store::open_in_memory(330).unwrap();
+    restore_backup_with_key(&mut target, &b1, None).unwrap();
+
+    n1_add_t2(&mut src, &m);
+    let b2 = make_backup(&src);
+    let expected = trade_identities(&src.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades);
+    assert_eq!(expected.len(), 2);
+
+    restore_backup_with_key(&mut target, &b2, None).unwrap();
+    assert_eq!(target.message_count().unwrap(), 1);
+    assert_eq!(trade_identities(&target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades), expected);
+
+    let vt_before = vault_trades_col(&target);
+    restore_backup_with_key(&mut target, &b2, None).unwrap();
+    assert_eq!(vault_trades_col(&target), vt_before);
+    assert_eq!(trade_identities(&target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades), expected);
+
+    restore_backup_with_key(&mut target, &b1, None).unwrap();
+    assert_eq!(trade_identities(&target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades), expected);
+    assert_vault_invariants(&target);
+}
+
+#[test]
+fn newer_resealed_backup_content_matches_with_key() {
+    let key = [72; 32];
+    let (mut src, m, b1) = n1_setup(&key);
+    let mut target = Store::open_in_memory(330).unwrap();
+    restore_backup_with_key(&mut target, &b1, None).unwrap();
+
+    n1_add_t2(&mut src, &m);
+    src.set_vaulted(&[1], false, &key).unwrap();
+    src.set_vaulted(&[1], true, &key).unwrap();
+    let b2 = make_backup(&src);
+    let expected = trade_identities(&src.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades);
+
+    let vt_before = vault_trades_col(&target);
+    let err = restore_backup_with_key(&mut target, &b2, None).unwrap_err();
+    assert!(err.to_string().contains("Unlock the vault"));
+    assert_eq!(target.message_count().unwrap(), 1);
+    assert_eq!(vault_trades_col(&target), vt_before);
+
+    restore_backup_with_key(&mut target, &b2, Some(&key)).unwrap();
+    assert_eq!(target.message_count().unwrap(), 1);
+    assert_eq!(trade_identities(&target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades), expected);
+
+    restore_backup_with_key(&mut target, &b2, Some(&key)).unwrap();
+    assert_eq!(target.message_count().unwrap(), 1);
+    assert_eq!(trade_identities(&target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades), expected);
+    assert_vault_invariants(&target);
+}
+
+fn n2_setup(key: &[u8; 32]) -> (Store, TestBackup) {
+    let mut target = Store::open_in_memory(330).unwrap();
+    target.ingest_batch(&[sms(99, 99, BROKER, "prior vaulted msg")]).unwrap();
+    target.unlock_vault(key).unwrap();
+    target.set_vaulted(&[99], true, key).unwrap();
+
+    let mut src = Store::open_in_memory(330).unwrap();
+    src.ingest_batch(&[sms(1, 1, BROKER, TRADE)]).unwrap();
+    (target, make_backup(&src))
+}
+
+#[test]
+fn same_ordinary_backup_twice_into_locked_vault_never_duplicates() {
+    let key = [73; 32];
+    let (mut target, ordinary) = n2_setup(&key);
+
+    restore_backup_with_key(&mut target, &ordinary, None).unwrap();
+    assert_eq!(target.message_count().unwrap(), 2);
+    assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
+    let expected = trade_identities(&target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades);
+    assert_eq!(expected.len(), 1);
+
+    let vt_before = vault_trades_col(&target);
+    let err = restore_backup_with_key(&mut target, &ordinary, None).unwrap_err();
+    assert!(err.to_string().contains("Unlock the vault"));
+    assert_eq!(target.message_count().unwrap(), 2);
+    assert_eq!(vault_trades_col(&target), vt_before);
+    assert_eq!(trade_identities(&target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades), expected);
+
+    let out = restore_backup_with_key(&mut target, &ordinary, Some(&key)).unwrap();
+    assert_eq!((out.ingest.skipped_existing, out.ingest.inserted), (1, 0));
+    assert_eq!(target.message_count().unwrap(), 2);
+    assert_eq!(trade_identities(&target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades), expected);
+    assert_vault_invariants(&target);
+}
+
+#[test]
+fn same_metadata_different_body_is_kept_with_key() {
+    let key = [74; 32];
+    let (mut target, ordinary) = n2_setup(&key);
+    restore_backup_with_key(&mut target, &ordinary, None).unwrap();
+
+    let mut src2 = Store::open_in_memory(330).unwrap();
+    src2.ingest_batch(&[sms(1, 1, BROKER, &TRADE.replace("BOUGHT 5", "BOUGHT 6"))]).unwrap();
+    let other = make_backup(&src2);
+
+    let out = restore_backup_with_key(&mut target, &other, Some(&key)).unwrap();
+    assert_eq!(out.ingest.inserted, 1);
+    assert_eq!(target.message_count().unwrap(), 3);
+    let opened = target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
+    assert_eq!(opened.len(), 2);
+    assert!(opened.iter().any(|t| t.quantity == 5.0) && opened.iter().any(|t| t.quantity == 6.0));
+    assert_vault_invariants(&target);
+}
+
+fn n3_pair(id1: &str, id2: &str, fees: i64, source: &str, sms_id: Option<i64>) -> serde_json::Value {
+    let mut t1 = serde_json::json!({
+        "id": id1, "symbol": "PRIVSTOCK", "companyName": "PRIVSTOCK", "exchange": "NSE",
+        "side": "BUY", "quantity": 5, "price": 1500, "fees": fees, "timestampMs": 1_795_336_200_001_i64,
+        "broker": "Zerodha", "source": source, "sourceBody": TRADE
+    });
+    if let Some(id) = sms_id { t1["sourceSmsId"] = id.into(); }
+    let mut t2 = t1.clone();
+    t2["id"] = id2.into();
+    serde_json::json!({"stockTrades": [t1, t2]})
+}
+
+#[test]
+fn long_ids_sharing_a_prefix_never_merge() {
+    let base = "x".repeat(250);
+    let (id1, id2) = (format!("{base}aaaaa1"), format!("{base}aaaaa2"));
+    let d0 = n3_pair(&id1, &id2, 10, "manual", None);
+    let d1 = n3_pair(&id1, &id2, 20, "manual", None);
+
+    let mut s = Store::open_in_memory(330).unwrap();
+    assert_eq!(s.import_legacy_portfolio(&d0.to_string(), 1_795_336_200_001).unwrap().imported, 2);
+    assert_eq!(s.import_legacy_portfolio(&d1.to_string(), 1_795_336_200_001).unwrap().imported, 2);
+    assert_eq!(s.import_legacy_portfolio(&d1.to_string(), 1_795_336_200_001).unwrap().imported, 0);
+    let plain = s.portfolio_data().unwrap().stock_trades;
+    assert_eq!(plain.len(), 4);
+    let derived: Vec<_> = plain.iter().filter(|t| t.id.contains('~')).collect();
+    assert_eq!(derived.len(), 2);
+    assert_ne!(derived[0].id, derived[1].id);
+    assert!(derived.iter().all(|t| t.id.len() <= 256));
+
+    let p0: sms_types::portfolio_data::PortfolioData = serde_json::from_value(d0).unwrap();
+    let p1: sms_types::portfolio_data::PortfolioData = serde_json::from_value(d1).unwrap();
+    let mut r = Store::open_in_memory(330).unwrap();
+    r.restore_merge_with_portfolio(&RestoreInput::default(), Some(&p0)).unwrap();
+    r.restore_merge_with_portfolio(&RestoreInput::default(), Some(&p1)).unwrap();
+    r.restore_merge_with_portfolio(&RestoreInput::default(), Some(&p1)).unwrap();
+    assert_eq!(r.portfolio_data().unwrap().stock_trades.len(), 4);
+
+    let key = [75; 32];
+    let mut v = Store::open_in_memory(330).unwrap();
+    v.ingest_batch(&[sms(1, 1, BROKER, "No trade parsed here")]).unwrap();
+    v.unlock_vault(&key).unwrap();
+    v.set_vaulted(&[1], true, &key).unwrap();
+    let vd0 = n3_pair(&id1, &id2, 10, "sms", Some(1)).to_string();
+    let vd1 = n3_pair(&id1, &id2, 20, "sms", Some(1)).to_string();
+    v.import_legacy_portfolio(&vd0, 1_795_336_200_001).unwrap();
+    v.import_legacy_portfolio(&vd1, 1_795_336_200_001).unwrap();
+    assert_eq!(v.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades.len(), 4);
+
+    let c0 = n3_pair("sms-q-1", "st-q-1", 10, "manual", None).to_string();
+    let c1 = n3_pair("sms-q-1", "st-q-1", 20, "manual", None).to_string();
+    v.import_legacy_portfolio(&c0, 1_795_336_200_001).unwrap();
+    v.import_legacy_portfolio(&c1, 1_795_336_200_001).unwrap();
+    assert_eq!(v.portfolio_data().unwrap().stock_trades.len(), 4);
+    assert_vault_invariants(&v);
+}
+
+#[test]
+fn foreign_generation_record_is_kept_not_dropped() {
+    let (key_a, key_b) = ([76; 32], [77; 32]);
+    let m = sms(1, 1, BROKER, TRADE);
+    let mut src = Store::open_in_memory(330).unwrap();
+    src.ingest_batch(std::slice::from_ref(&m)).unwrap();
+    src.unlock_vault(&key_a).unwrap();
+    src.set_vaulted(&[1], true, &key_a).unwrap();
+    let archive = make_backup(&src);
+
+    let mut target = Store::open_in_memory(330).unwrap();
+    target.ingest_batch(&[m]).unwrap();
+    target.unlock_vault(&key_b).unwrap();
+
+    let out = restore_backup_with_key(&mut target, &archive, Some(&key_b)).unwrap();
+    assert_eq!(out.ingest.inserted, 1);
+    assert_eq!(target.message_count().unwrap(), 2);
+
+    let out2 = restore_backup_with_key(&mut target, &archive, Some(&key_b)).unwrap();
+    assert_eq!((out2.ingest.skipped_existing, out2.ingest.inserted), (1, 0));
+    assert_eq!(target.message_count().unwrap(), 2);
+    assert_vault_invariants(&target);
 }

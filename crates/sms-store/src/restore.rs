@@ -38,7 +38,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sms_types::{RawSms, time::is_valid_timestamp_ms};
-use sms_crypto::message_vault::VaultArchive;
+use sms_crypto::message_vault::{Key, VaultArchive, VaultMessage, VaultRecord};
 
 use crate::ids::{IdKind, allocate, keepable, stored_next, valid_id};
 use crate::ingest::{IngestReport, insert_analyzed, insert_message};
@@ -134,6 +134,120 @@ fn transport(m: &RawSms) -> &'static str {
     }
 }
 
+struct MetadataRow {
+    id: i64,
+    thread_id: i64,
+    vault_record: Option<String>,
+    body: String,
+}
+
+fn metadata_candidates(tx: &Transaction<'_>, m: &RawSms) -> Result<Vec<MetadataRow>> {
+    Ok(tx
+        .prepare_cached(
+            "SELECT id, thread_id, vault_record, body FROM messages
+             WHERE sender_lc = ?1 AND ts_ms = ?2 AND is_outgoing = ?3
+               AND sim_slot = ?4 AND COALESCE(protocol, 'SMS') = ?5
+             ORDER BY id",
+        )?
+        .query_map(
+            params![
+                m.sender.to_lowercase(),
+                m.timestamp_ms,
+                m.is_outgoing,
+                m.sim_slot,
+                transport(m),
+            ],
+            |r| {
+                Ok(MetadataRow {
+                    id: r.get(0)?,
+                    thread_id: r.get(1)?,
+                    vault_record: r.get(2)?,
+                    body: r.get(3)?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn row_matches_body(
+    tx: &Transaction<'_>,
+    row: &MetadataRow,
+    target: &str,
+    key: &Key,
+) -> Result<bool> {
+    match &row.vault_record {
+        None => Ok(row.body == target),
+        Some(json) => {
+            let rec: VaultRecord = serde_json::from_str(json)?;
+            Ok(crate::vault::sealed_body(tx, &rec, key)?.as_deref() == Some(target))
+        }
+    }
+}
+
+fn sealed_candidates(
+    tx: &Transaction<'_>,
+    m: &RawSms,
+    v: &VaultMessage,
+    key: Option<&Key>,
+) -> Result<(Vec<(i64, i64)>, bool, bool)> {
+    let exact = crate::vault::restored_matches(tx, &v.record)?;
+    if !exact.is_empty() {
+        return Ok((exact, false, true));
+    }
+    let rows = metadata_candidates(tx, m)?;
+    if rows.is_empty() {
+        return Ok((Vec::new(), false, false));
+    }
+    let Some(key) = key else {
+        return Ok((Vec::new(), true, false));
+    };
+    let Some(body) = crate::vault::sealed_body(tx, &v.record, key)? else {
+        return Ok((Vec::new(), false, false));
+    };
+    let mut cands = Vec::new();
+    for row in rows {
+        if row_matches_body(tx, &row, &body, key)? {
+            cands.push((row.id, row.thread_id));
+        }
+    }
+    Ok((cands, false, false))
+}
+
+fn plain_candidates(
+    tx: &Transaction<'_>,
+    m: &RawSms,
+    key: Option<&Key>,
+) -> Result<(Vec<(i64, i64)>, bool, bool)> {
+    let mut cands = Vec::new();
+    let mut undecided = false;
+    for row in metadata_candidates(tx, m)? {
+        if row.vault_record.is_none() {
+            if row.body == m.body {
+                cands.push((row.id, row.thread_id));
+            }
+        } else if let Some(key) = key {
+            if row_matches_body(tx, &row, &m.body, key)? {
+                cands.push((row.id, row.thread_id));
+            }
+        } else {
+            undecided = true;
+        }
+    }
+    Ok((cands, undecided, false))
+}
+
+fn message_candidates(
+    tx: &Transaction<'_>,
+    m: &RawSms,
+    sealed: Option<&VaultMessage>,
+    key: Option<&Key>,
+) -> Result<(Vec<(i64, i64)>, bool, bool)> {
+    match sealed {
+        Some(v) => sealed_candidates(tx, m, v, key),
+        None => plain_candidates(tx, m, key),
+    }
+}
+
 impl Store {
     /// Merge a decoded backup into the store atomically (see module docs).
     pub fn restore_merge(&mut self, input: &RestoreInput<'_>) -> Result<RestoreOutcome> {
@@ -153,6 +267,16 @@ impl Store {
         input: &RestoreInput<'_>,
         portfolio: Option<&sms_types::portfolio_data::PortfolioData>,
         vault: Option<&VaultArchive>,
+    ) -> Result<RestoreOutcome> {
+        self.restore_merge_with_key(input, portfolio, vault, None)
+    }
+
+    pub fn restore_merge_with_key(
+        &mut self,
+        input: &RestoreInput<'_>,
+        portfolio: Option<&sms_types::portfolio_data::PortfolioData>,
+        vault: Option<&VaultArchive>,
+        key: Option<&Key>,
     ) -> Result<RestoreOutcome> {
         validate(input)?;
         if let Some(vault) = vault {
@@ -181,31 +305,15 @@ impl Store {
         let mut ambiguous: HashSet<i64> = HashSet::new();
         let mut matched_threads: HashMap<i64, BTreeSet<i64>> = HashMap::new();
         let mut cands_of: Vec<Vec<(i64, i64)>> = Vec::with_capacity(input.messages.len());
+        let mut undecided: Vec<bool> = Vec::with_capacity(input.messages.len());
+        let mut exact_sealed: HashSet<i64> = HashSet::new();
         for m in input.messages {
-            if let Some(v) = encrypted(m.id) {
-                cands_of.push(crate::vault::restored_matches(&tx, &v.record)?);
-                continue;
+            let (cands, und, exact) = message_candidates(&tx, m, encrypted(m.id), key)?;
+            if exact {
+                exact_sealed.insert(m.id);
             }
-            let cands: Vec<(i64, i64)> = tx
-                .prepare_cached(
-                    "SELECT id, thread_id FROM messages
-                     WHERE sender_lc = ?1 AND ts_ms = ?2 AND body = ?3 AND is_outgoing = ?4
-                       AND sim_slot = ?5 AND COALESCE(protocol, 'SMS') = ?6 AND vault_record IS NULL
-                     ORDER BY id",
-                )?
-                .query_map(
-                    params![
-                        m.sender.to_lowercase(),
-                        m.timestamp_ms,
-                        m.body,
-                        m.is_outgoing,
-                        m.sim_slot,
-                        transport(m)
-                    ],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?
-                .collect::<rusqlite::Result<_>>()?;
             cands_of.push(cands);
+            undecided.push(und);
         }
         for (m, cands) in input.messages.iter().zip(&cands_of) {
             if let Some(&(id, t)) = cands.iter().find(|(id, _)| *id == m.id)
@@ -239,6 +347,16 @@ impl Store {
                 matched_threads.entry(m.thread_id).or_default().insert(t);
                 out.ingest.skipped_existing += 1;
             }
+        }
+        if input
+            .messages
+            .iter()
+            .zip(&undecided)
+            .any(|(m, &und)| und && !msg_map.contains_key(&m.id))
+        {
+            return Err(StoreError::Invalid(
+                "Unlock the vault before merging encrypted and existing messages",
+            ));
         }
 
         // ---- thread map --------------------------------------------------
@@ -332,7 +450,19 @@ impl Store {
         }
         let mut touched = BTreeSet::new();
         for m in input.messages {
-            if msg_map.contains_key(&m.id) {
+            if let Some(&local_id) = msg_map.get(&m.id) {
+                if let Some(v) = encrypted(m.id) {
+                    if exact_sealed.contains(&m.id) {
+                        crate::vault::merge_restored_trades(&tx, local_id, v.trades.as_ref())?;
+                    } else {
+                        let trades = crate::vault::archive_trades(
+                            &tx,
+                            v,
+                            key.expect("content match requires key"),
+                        )?;
+                        crate::portfolio::place_message_trades(&tx, local_id, trades, false)?;
+                    }
+                }
                 continue;
             }
             let id = if claimed_msgs.contains(&m.id) {

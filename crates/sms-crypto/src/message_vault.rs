@@ -153,6 +153,9 @@ pub struct VaultRecord {
     pub legacy_trade_ciphertext: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub legacy_trade_batches: Vec<String>,
+    /// Trades records from restored backups of the same message, merged without the key (round 10).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<VaultRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
