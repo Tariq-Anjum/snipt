@@ -814,51 +814,6 @@ pub async fn backup_restore_resume<R: Runtime>(
     .await
 }
 
-/// Verify and reserve the held restore, delete one duplicate candidate via the normal
-/// provider+store delete path, then retry the held restore.
-#[tauri::command]
-pub async fn restore_delete_candidate<R: Runtime>(
-    app: AppHandle<R>,
-    state: State<'_, AppState>,
-    restore_id: u64,
-    candidate_id: i64,
-) -> Result<Option<RestoreReport>, RestoreError> {
-    let (sms, mms) = state
-        .run_with(move |c| c.begin_restore_delete(restore_id, candidate_id))
-        .await?;
-    if cfg!(target_os = "android") {
-        for (refs, is_mms) in [(sms, false), (mms, true)] {
-            let want: Vec<i64> = refs.iter().map(|r| r.provider_id).collect();
-            let ok = provider_ok(&app, want.clone(), is_mms, true).await;
-            if !want.iter().all(|p| ok.contains(p)) {
-                let _ = state
-                    .run(move |c| {
-                        c.cancel_restore_delete(candidate_id);
-                        Ok(())
-                    })
-                    .await;
-                return Err(CmdError(
-                    "Could not delete the message from the system SMS store; it is kept. Try again."
-                        .into(),
-                )
-                .into());
-            }
-        }
-    }
-    let run = state
-        .run_with(move |c| {
-            Ok::<_, RestoreError>(run_restore_collecting_vault(c, |c| {
-                c.finish_restore_delete(candidate_id)
-            }))
-        })
-        .await?;
-    let run_cleanup = !matches!(run.result, Ok(None));
-    finish_restore_sync(run, run_cleanup, cfg!(target_os = "android"), |thread_ids| {
-        sync_widget_vault(&app, thread_ids)
-    })
-    .await
-}
-
 /// Build capabilities, updated on Android with the shell's live status
 /// (default-SMS role, radio, SIM count). Desktop reports the build values.
 #[tauri::command]
@@ -949,7 +904,6 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         backup_save,
         backup_restore_picked,
         backup_restore_resume,
-        restore_delete_candidate,
         capabilities,
         set_back_handler,
         power_state,
@@ -999,7 +953,6 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         backup_save,
         backup_restore_picked,
         backup_restore_resume,
-        restore_delete_candidate,
         capabilities,
         set_back_handler,
         power_state,

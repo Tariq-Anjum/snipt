@@ -1,11 +1,12 @@
-import { AmbiguousTradeSourceError, backupRestoreResume, restoreDeleteCandidate } from './backup';
-import { messagesPage } from './messages';
+import { AmbiguousTradeSourceError, backupRestoreResume } from './backup';
+import { deleteMessages, messagesPage } from './messages';
 import { getThread, setThreadsVaulted, vaultThreadIds, type VaultMoveOutcome } from './threads';
 import { cleanLegacyTrades } from '../engine/legacyPortfolio';
 import { biometricUnlock, vaultKey, vaultLock, vaultPin, vaultReset } from './telephony';
 import type {
   AttachmentMeta,
   Capabilities,
+  DeleteOutcome,
   NativeVaultResult,
   RestoreReport,
   ThreadRow,
@@ -88,28 +89,33 @@ export async function unlockAndResumeRestore(
 export const restoreUnlockMode = async (): Promise<'pin' | 'biometric'> =>
   (await vaultKey('android')).mode === 'pin' ? 'pin' : 'biometric';
 
-export interface DuplicateRetryDeps {
-  restoreDeleteCandidate: (restoreId: number, candidateId: number) => Promise<RestoreReport | null>;
+export interface DeleteDuplicateDeps {
+  cancelRestore: () => Promise<unknown>;
+  deleteMessages: (ids: number[]) => Promise<DeleteOutcome>;
   lock: (platform: VaultPlatform) => Promise<unknown>;
 }
 
-/** Verify the held restore is unexpired, delete the chosen duplicate, and retry in one native call; locks afterwards unless another ambiguity keeps the chooser open. */
-export async function deleteDuplicateAndRetry(
-  restoreId: number,
+/**
+ * Two-step duplicate cleanup: first cancel/zeroize any held restore synchronously,
+ * then delete the chosen copy via the normal delete-message path (with normal vault
+ * rules) and lock the restore-scoped session.
+ */
+export async function deleteDuplicateCandidate(
   candidateId: number,
-  deps: DuplicateRetryDeps = {
-    restoreDeleteCandidate,
+  deps: DeleteDuplicateDeps = {
+    cancelRestore: () => backupRestoreResume(false),
+    deleteMessages,
     lock: lockNativeVault,
   },
-): Promise<RestoreReport | null> {
-  let keepUnlocked = false;
+): Promise<void> {
   try {
-    return await deps.restoreDeleteCandidate(restoreId, candidateId);
-  } catch (err) {
-    if (err instanceof AmbiguousTradeSourceError) keepUnlocked = true;
-    throw err;
+    await deps.cancelRestore();
+    const outcome = await deps.deleteMessages([candidateId]);
+    if (outcome.failedIds.includes(candidateId)) {
+      throw new Error('Could not delete the message from the system SMS store; it is kept. Try again.');
+    }
   } finally {
-    if (!keepUnlocked) await deps.lock('android').catch(() => {});
+    await deps.lock('android').catch(() => {});
   }
 }
 

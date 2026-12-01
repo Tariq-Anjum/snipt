@@ -5,7 +5,6 @@ export class AmbiguousTradeSourceError extends Error {
   constructor(
     message: string,
     readonly candidates: DuplicateCandidate[],
-    readonly restoreId = 0,
   ) {
     super(message);
     this.name = 'AmbiguousTradeSourceError';
@@ -32,8 +31,8 @@ export async function call<T>(
       return await invoke<T>(cmd, args);
     } catch (e) {
       if (e && typeof e === 'object' && 'code' in e && (e as { code?: unknown }).code === 'ambiguousTradeSource') {
-        const err = e as { message?: string; candidates?: DuplicateCandidate[]; restoreId?: number };
-        throw new AmbiguousTradeSourceError(err.message ?? 'command failed', err.candidates ?? [], err.restoreId ?? 0);
+        const err = e as { message?: string; candidates?: DuplicateCandidate[] };
+        throw new AmbiguousTradeSourceError(err.message ?? 'command failed', err.candidates ?? []);
       }
       throw new Error(typeof e === 'string' ? e : (e as Error)?.message ?? 'command failed');
     }

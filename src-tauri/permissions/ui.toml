@@ -47,7 +47,6 @@ permissions = [
   "allow-backup-save",
   "allow-backup-restore-picked",
   "allow-backup-restore-resume",
-  "allow-restore-delete-candidate",
   "allow-capabilities",
   "allow-set-back-handler",
   "allow-power-state",

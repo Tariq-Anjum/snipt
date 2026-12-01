@@ -499,7 +499,7 @@ fn locked_restore_is_held_and_resumes_after_unlock() {
 }
 
 #[test]
-fn ambiguous_trade_restore_carries_candidates_and_retries_after_delete() {
+fn ambiguous_trade_restore_carries_candidates_and_clears_held_restore() {
     let ts = 1_795_336_200_000_i64;
     let body = "Nothing parsed from this text";
     let mut src = phone();
@@ -545,27 +545,27 @@ fn ambiguous_trade_restore_carries_candidates_and_retries_after_delete() {
     );
     target.set_vault_key([7u8; 32]);
 
-    // Locked restore holds the backup; after unlock, resume hits typed AmbiguousTradeSource and keeps it held.
+    // Locked restore holds the backup; after unlock, resume hits typed AmbiguousTradeSource and clears the held restore.
     assert!(
         target
             .backup_restore_or_hold(
-                Zeroizing::new(file.content),
+                Zeroizing::new(file.content.clone()),
                 Zeroizing::new("ambig-pass".into()),
             )
             .unwrap()
             .is_none()
     );
+    assert!(target.pending_restore_present_raw());
     unlock(&mut target, 60_000);
     let err = target.backup_restore_resume(true).unwrap_err();
-    let (message, restore_id, candidates) = match err {
+    let (message, candidates) = match err {
         snipt_lib::error::RestoreError::AmbiguousTradeSource {
             message,
-            restore_id,
             candidates,
-        } => (message, restore_id, candidates),
+        } => (message, candidates),
         other => panic!("expected AmbiguousTradeSource, got {other:?}"),
     };
-    assert!(restore_id > 0);
+    assert!(!target.pending_restore_present_raw());
     assert!(message.contains(sms_store::AMBIGUOUS_TRADE_SOURCE));
     assert_eq!(candidates.len(), 2);
     assert_eq!(candidates[0].thread_id, 7);
@@ -583,13 +583,21 @@ fn ambiguous_trade_restore_carries_candidates_and_retries_after_delete() {
     assert_eq!(target.store().message_count().unwrap(), 2);
     assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
 
-    // Delete one candidate and retry atomically via restore_delete_candidate.
-    let resumed = target
-        .restore_delete_candidate(restore_id, candidates[0].message_id)
+    // No automatic retry: resume fails until user taps Restore and chooses the backup again.
+    let no_retry = target.backup_restore_resume(true).unwrap_err();
+    assert!(no_retry.to_string().contains("Choose the backup again"));
+
+    // User deletes one candidate via the normal delete path, then picks the backup again.
+    assert_eq!(target.delete_messages(&[candidates[0].message_id]).unwrap(), 1);
+    let restored = target
+        .backup_restore_or_hold(
+            Zeroizing::new(file.content),
+            Zeroizing::new("ambig-pass".into()),
+        )
         .unwrap()
         .unwrap();
-    assert_eq!(resumed.ingest.inserted, 0);
-    assert_eq!(resumed.ingest.skipped_existing, 1);
+    assert_eq!(restored.ingest.inserted, 0);
+    assert_eq!(restored.ingest.skipped_existing, 1);
     assert_eq!(target.store().message_count().unwrap(), 1);
     let trades = target.portfolio_data().unwrap().stock_trades;
     assert_eq!(trades.len(), 1);
@@ -597,105 +605,44 @@ fn ambiguous_trade_restore_carries_candidates_and_retries_after_delete() {
 }
 
 #[test]
-fn restore_delete_candidate_refuses_expired_or_invalid_hold_without_deleting() {
-    let ts = 1_795_336_200_000_i64;
-    let body = "Nothing parsed from this text";
-    let mut src = phone();
-    let r = src.ingest_incoming(&sms("AX-ZERDHA-T", body, Some(ts)), Some(30)).unwrap();
-    let src_msg_id = r.notification.message.sms.id;
-    let legacy = serde_json::json!({
-        "stockTrades": [{
-            "id": "st-amb-exp", "symbol": "TCS", "exchange": "NSE", "side": "BUY",
-            "quantity": 2, "price": 3200, "fees": 0, "timestampMs": ts,
-            "source": "sms", "sourceSmsId": src_msg_id
-        }]
-    }).to_string();
-    src.import_legacy_portfolio(&legacy).unwrap();
-    let file = src.backup_create("ambig-exp").unwrap();
+fn no_delete_path_keeps_a_held_restore() {
+    let mut c = phone();
+    let r = c.ingest_incoming(&sms("AX-HDFCBK", BANK, None), Some(1)).unwrap();
+    let msg_id = r.notification.message.sms.id;
+    let file = c.backup_create("restore-pass-nodelete").unwrap();
+    move_in(&mut c, r.thread.thread_id);
 
-    let mut st = Store::open_in_memory(330).unwrap();
-    let raw = |id: i64, thread: i64| -> sms_types::RawSms {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "threadId": thread, "simSlot": 0, "sender": "AX-ZERDHA-T",
-            "body": body, "timestampMs": ts, "isKnownContact": false, "isOutgoing": false
-        }))
-        .unwrap()
-    };
-    st.ingest_batch(&[raw(10, 7), raw(20, 8)]).unwrap();
-    st.unlock_vault(&VAULT_KEY).unwrap();
-    st.set_vaulted(&[8], true, &VAULT_KEY).unwrap();
-    let mut target = Core::with_capabilities(
-        st,
-        Capabilities {
-            platform: "android",
-            can_send: true,
-            read_only: false,
-            ..platform_capabilities()
-        },
-    );
-    target.set_vault_key([7u8; 32]);
-    unlock(&mut target, 60_000);
-    target.set_restore_hold_ttl_ms(120);
-
-    let err = target
-        .backup_restore_or_hold(
+    // Hold a restore waiting for unlock.
+    assert!(
+        c.backup_restore_or_hold(
             Zeroizing::new(file.content.clone()),
-            Zeroizing::new("ambig-exp".into()),
+            Zeroizing::new("restore-pass-nodelete".into()),
         )
-        .unwrap_err();
-    let (restore_id, candidates) = match err {
-        snipt_lib::error::RestoreError::AmbiguousTradeSource {
-            restore_id,
-            candidates,
-            ..
-        } => (restore_id, candidates),
-        other => panic!("expected AmbiguousTradeSource, got {other:?}"),
-    };
-
-    // Wrong restore_id or wrong candidate_id refuses without deleting anything.
-    let wrong_id = target
-        .restore_delete_candidate(restore_id + 1, candidates[0].message_id)
-        .unwrap_err();
-    assert!(wrong_id.message().contains("Choose the backup again"));
-    assert_eq!(target.store().message_count().unwrap(), 2);
-
-    let wrong_cand = target
-        .restore_delete_candidate(restore_id, 999_999)
-        .unwrap_err();
-    assert!(wrong_cand.message().contains("Choose the backup again"));
-    assert_eq!(target.store().message_count().unwrap(), 2);
-
-    // Expired hold refuses and leaves both duplicate copies untouched.
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let expired = target
-        .restore_delete_candidate(restore_id, candidates[0].message_id)
-        .unwrap_err();
-    assert!(expired.message().contains("Choose the backup again"));
-    assert_eq!(target.store().message_count().unwrap(), 2);
-
-    // Valid hold deletes the chosen candidate and succeeds on retry.
-    target.set_restore_hold_ttl_ms(60_000);
-    unlock(&mut target, 60_000);
-    let err2 = target
-        .backup_restore_or_hold(
-            Zeroizing::new(file.content),
-            Zeroizing::new("ambig-exp".into()),
-        )
-        .unwrap_err();
-    let (restore_id2, candidates2) = match err2 {
-        snipt_lib::error::RestoreError::AmbiguousTradeSource {
-            restore_id,
-            candidates,
-            ..
-        } => (restore_id, candidates),
-        other => panic!("expected AmbiguousTradeSource, got {other:?}"),
-    };
-    let ok = target
-        .restore_delete_candidate(restore_id2, candidates2[0].message_id)
         .unwrap()
-        .unwrap();
-    assert_eq!(ok.ingest.skipped_existing, 1);
-    assert_eq!(target.store().message_count().unwrap(), 1);
+        .is_none()
+    );
+    assert!(c.pending_restore_present_raw());
+
+    // Cancelling clears/zeroizes synchronously before deletion.
+    assert!(c.backup_restore_resume(false).unwrap().is_none());
+    assert!(!c.pending_restore_present_raw());
+
+    // Even if a delete is invoked directly while a restore is held, the hold is cleared first.
+    assert!(
+        c.backup_restore_or_hold(
+            Zeroizing::new(file.content),
+            Zeroizing::new("restore-pass-nodelete".into()),
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(c.pending_restore_present_raw());
+    let (reserved, busy) = c.reserve_delete(&[msg_id]).unwrap();
+    assert_eq!((reserved, busy), (vec![msg_id], vec![]));
+    assert!(!c.pending_restore_present_raw());
+    c.release_delete(&[msg_id]);
+    assert_eq!(c.delete_messages(&[msg_id]).unwrap(), 1);
+    assert!(!c.pending_restore_present_raw());
 }
 
 #[test]

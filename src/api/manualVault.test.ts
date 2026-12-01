@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { AmbiguousTradeSourceError } from './backup';
 import {
-  deleteDuplicateAndRetry,
+  deleteDuplicateCandidate,
   loadVaultConversations,
   unlockAndResumeRestore,
   type VaultConversation,
@@ -119,43 +119,36 @@ test('unlockAndResumeRestore unlocks, resumes, locks, and handles errors and amb
   assert.deepEqual(callsF, ['status', 'unlock', 'resume']);
 });
 
-test('deleteDuplicateAndRetry calls only restoreDeleteCandidate and locks except on repeated ambiguity', async () => {
+test('deleteDuplicateCandidate clears held restore BEFORE deleteMessages and locks afterwards', async () => {
   const calls: string[] = [];
-  const report = await deleteDuplicateAndRetry(7, 42, {
-    restoreDeleteCandidate: async (restoreId, candidateId) => {
-      calls.push(`restoreDeleteCandidate:${restoreId}:${candidateId}`);
-      return SAMPLE_REPORT;
-    },
+  await deleteDuplicateCandidate(42, {
+    cancelRestore: async () => { calls.push('cancelRestore'); return null; },
+    deleteMessages: async (ids) => { calls.push(`deleteMessages:${ids.join(',')}`); return { deleted: 1, failedIds: [] }; },
     lock: async (p) => { calls.push(`lock:${p}`); },
   });
-  assert.deepEqual(report, SAMPLE_REPORT);
-  assert.deepEqual(calls, ['restoreDeleteCandidate:7:42', 'lock:android']);
+  assert.deepEqual(calls, ['cancelRestore', 'deleteMessages:42', 'lock:android']);
 
-  // Repeated ambiguity keeps the session open for the next choice
-  const callsAmb: string[] = [];
+  // If cancelling held restore fails, deleteMessages must not run and lock still runs
+  const callsCancelFail: string[] = [];
   await assert.rejects(
-    deleteDuplicateAndRetry(7, 42, {
-      restoreDeleteCandidate: async () => {
-        callsAmb.push('restoreDeleteCandidate');
-        throw new AmbiguousTradeSourceError('ambiguous', [], 8);
-      },
-      lock: async () => { callsAmb.push('lock'); },
+    deleteDuplicateCandidate(42, {
+      cancelRestore: async () => { callsCancelFail.push('cancelRestore'); throw new Error('cancel failed'); },
+      deleteMessages: async (ids) => { callsCancelFail.push(`deleteMessages:${ids.join(',')}`); return { deleted: 1, failedIds: [] }; },
+      lock: async (p) => { callsCancelFail.push(`lock:${p}`); },
     }),
-    AmbiguousTradeSourceError,
+    /cancel failed/,
   );
-  assert.deepEqual(callsAmb, ['restoreDeleteCandidate']);
+  assert.deepEqual(callsCancelFail, ['cancelRestore', 'lock:android']);
 
-  // Any other error (expired hold or failed provider delete) locks and propagates
+  // Failed provider delete throws after cancelRestore ran first, and still locks
   const callsFail: string[] = [];
   await assert.rejects(
-    deleteDuplicateAndRetry(7, 42, {
-      restoreDeleteCandidate: async () => {
-        callsFail.push('restoreDeleteCandidate');
-        throw new Error('No restore is waiting. Choose the backup again.');
-      },
+    deleteDuplicateCandidate(42, {
+      cancelRestore: async () => { callsFail.push('cancelRestore'); return null; },
+      deleteMessages: async (ids) => { callsFail.push(`deleteMessages:${ids.join(',')}`); return { deleted: 0, failedIds: [42] }; },
       lock: async (p) => { callsFail.push(`lock:${p}`); },
     }),
-    /Choose the backup again/,
+    /Could not delete the message/,
   );
-  assert.deepEqual(callsFail, ['restoreDeleteCandidate', 'lock:android']);
+  assert.deepEqual(callsFail, ['cancelRestore', 'deleteMessages:42', 'lock:android']);
 });

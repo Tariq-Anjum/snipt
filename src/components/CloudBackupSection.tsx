@@ -24,7 +24,7 @@ import {
   type RestoreReport,
 } from '../api';
 import {
-  deleteDuplicateAndRetry,
+  deleteDuplicateCandidate,
   lockNativeVault,
   restoreUnlockMode,
   unlockAndResumeRestore,
@@ -53,12 +53,11 @@ export interface CloudBackupSectionProps {
 
 const MAX_BACKUP_FILE_BYTES = 64 * 1024 * 1024;
 export const VAULT_LOCKED_CONTINUE = 'Vault locked — unlock to continue';
+export const DELETED_CHOOSE_AGAIN = 'Deleted. Tap Restore and choose the backup again.';
 const NEEDS_UNLOCK_MESSAGE =
   'Some messages in this backup are already in your Vault. Unlock the Vault to finish restoring. Nothing has been restored yet.';
 
 export interface DuplicateChoiceState {
-  name: string;
-  restoreId: number;
   candidates: DuplicateCandidate[];
 }
 
@@ -91,8 +90,6 @@ export type RestoreUiAction =
   | { type: 'RESTORE_SUCCEEDED'; message: string }
   | {
       type: 'AMBIGUOUS_TRADE_SOURCE';
-      name: string;
-      restoreId: number;
       candidates: DuplicateCandidate[];
       message: string;
       sessionOpen: boolean;
@@ -100,7 +97,7 @@ export type RestoreUiAction =
     }
   | { type: 'REQUEST_DELETE'; candidate: DuplicateCandidate }
   | { type: 'CANCEL_DELETE' }
-  | { type: 'RETRY_ERROR'; message: string }
+  | { type: 'CONFIRM_DELETE_START' }
   | { type: 'VAULT_LOCKED' }
   | { type: 'CANCEL_RESTORE' }
   | { type: 'UNLOCK_PANEL_ERROR'; message: string; clearPanel: boolean };
@@ -151,8 +148,6 @@ export function restoreUiReducer(state: RestoreUiState, action: RestoreUiAction)
         ...state,
         vaultRestore: null,
         duplicateChoice: {
-          name: action.name,
-          restoreId: action.restoreId,
           candidates: action.candidates,
         },
         confirmDelete: null,
@@ -164,14 +159,15 @@ export function restoreUiReducer(state: RestoreUiState, action: RestoreUiAction)
       return { ...state, confirmDelete: action.candidate };
     case 'CANCEL_DELETE':
       return { ...state, confirmDelete: null };
-    case 'RETRY_ERROR':
+    case 'CONFIRM_DELETE_START':
       return {
         ...state,
+        busy: true,
         duplicateChoice: null,
         confirmDelete: null,
         sessionOpen: false,
-        errorMessage: action.message,
         statusMessage: null,
+        errorMessage: null,
       };
     case 'VAULT_LOCKED':
       if (!state.duplicateChoice) {
@@ -227,7 +223,6 @@ export function CloudBackupSection({
   const pendingRef = useRef(false);
   const duplicateOpenRef = useRef(false);
   const sessionOpenRef = useRef(false);
-  const retryingRef = useRef(false);
   pendingRef.current = ui.vaultRestore !== null || ui.duplicateChoice !== null;
   duplicateOpenRef.current = ui.duplicateChoice !== null;
   sessionOpenRef.current = ui.sessionOpen;
@@ -236,7 +231,6 @@ export function CloudBackupSection({
   useEffect(() => {
     const unlisten = onNativeEvents({
       'vault-locked': () => {
-        if (retryingRef.current) return;
         if (duplicateOpenRef.current) {
           dispatch({ type: 'VAULT_LOCKED' });
           void backupRestoreResume(false).catch(() => {});
@@ -402,8 +396,6 @@ export function CloudBackupSection({
         const open = await vaultSessionOpen().catch(() => false);
         dispatch({
           type: 'AMBIGUOUS_TRADE_SOURCE',
-          name: '',
-          restoreId: err.restoreId,
           candidates: err.candidates,
           message: err.message,
           sessionOpen: open,
@@ -422,7 +414,6 @@ export function CloudBackupSection({
   const handleVaultRestoreConfirm = async () => {
     if (!ui.vaultRestore) return;
     const restoreName = ui.vaultRestore.name;
-    retryingRef.current = true;
     dispatch({ type: 'START_OP' });
     try {
       const report = await unlockAndResumeRestore(vaultPin);
@@ -440,8 +431,6 @@ export function CloudBackupSection({
         const open = await vaultSessionOpen().catch(() => false);
         dispatch({
           type: 'AMBIGUOUS_TRADE_SOURCE',
-          name: restoreName,
-          restoreId: err.restoreId,
           candidates: err.candidates,
           message: err.message,
           sessionOpen: open,
@@ -456,7 +445,6 @@ export function CloudBackupSection({
         });
       }
     } finally {
-      retryingRef.current = false;
       setVaultPin('');
       dispatch({ type: 'SET_BUSY', busy: false });
     }
@@ -471,39 +459,16 @@ export function CloudBackupSection({
 
   const handleConfirmDeleteCandidate = async (candidate: DuplicateCandidate) => {
     if (!ui.duplicateChoice) return;
-    const { name: restoreName, restoreId } = ui.duplicateChoice;
-    const wasSessionOpen = ui.sessionOpen;
-    retryingRef.current = true;
-    dispatch({ type: 'CANCEL_DELETE' });
-    dispatch({ type: 'START_OP' });
+    dispatch({ type: 'CONFIRM_DELETE_START' });
     try {
-      const report = await deleteDuplicateAndRetry(restoreId, candidate.messageId);
-      if (report) {
-        onRestored(report);
-        dispatch({ type: 'RESTORE_SUCCEEDED', message: restoredMessage(report, restoreName) });
-      } else {
-        dispatch({ type: 'NEEDS_UNLOCK', name: restoreName, mode: await restoreUnlockMode() });
-      }
+      await deleteDuplicateCandidate(candidate.messageId);
+      dispatch({ type: 'SET_STATUS', message: DELETED_CHOOSE_AGAIN });
     } catch (err) {
-      if (err instanceof AmbiguousTradeSourceError) {
-        const open = await vaultSessionOpen().catch(() => false);
-        dispatch({
-          type: 'AMBIGUOUS_TRADE_SOURCE',
-          name: restoreName,
-          restoreId: err.restoreId,
-          candidates: err.candidates,
-          message: err.message,
-          sessionOpen: open,
-          fromUnlocked: wasSessionOpen,
-        });
-      } else {
-        dispatch({
-          type: 'RETRY_ERROR',
-          message: err instanceof Error ? err.message : 'Restore failed.',
-        });
-      }
+      dispatch({
+        type: 'SET_ERROR',
+        message: err instanceof Error ? err.message : 'Could not delete the message.',
+      });
     } finally {
-      retryingRef.current = false;
       dispatch({ type: 'SET_BUSY', busy: false });
     }
   };
@@ -843,7 +808,7 @@ export function DuplicateCandidateChooser({
     <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/30 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-          Choose a duplicate message to delete, then restore will retry automatically
+          Choose a duplicate message to delete
         </p>
         <button
           type="button"
@@ -900,7 +865,7 @@ export function DuplicateCandidateChooser({
           </p>
           <p className="text-xs text-slate-600 dark:text-slate-300">
             This deletes the selected copy ({confirmDelete.vaulted && !sessionOpen ? 'Vault message' : confirmDelete.sender}, {confirmDelete.attachmentCount}{' '}
-            {confirmDelete.attachmentCount === 1 ? 'attachment' : 'attachments'}) and retries the restore.
+            {confirmDelete.attachmentCount === 1 ? 'attachment' : 'attachments'}). Afterwards, tap Restore and choose the backup again.
           </p>
           <div className="flex flex-wrap gap-2">
             <button
@@ -909,7 +874,7 @@ export function DuplicateCandidateChooser({
               onClick={() => onConfirmDelete(confirmDelete)}
               className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg disabled:opacity-50"
             >
-              Delete and retry restore
+              Delete message
             </button>
             <button
               type="button"

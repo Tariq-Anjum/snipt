@@ -64,7 +64,6 @@ pub struct Core {
     deleting: std::collections::HashSet<i64>,
     pending_restore: Option<PendingRestore>,
     pending_restore_ttl_ms: u64,
-    next_restore_id: u64,
     emitter: Option<Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>>,
 }
 
@@ -459,7 +458,6 @@ impl Core {
             deleting: std::collections::HashSet::new(),
             pending_restore: None,
             pending_restore_ttl_ms: VAULT_SESSION_MAX_MS,
-            next_restore_id: 1,
             emitter: None,
         }
     }
@@ -540,12 +538,7 @@ impl Core {
                 VaultSession::new(key, ttl_ms.min(VAULT_SESSION_MAX_MS), on_lock)
                     .map_err(|_| CmdError("Could not start the vault session".into()))?,
             );
-        } else if self.vault_session.take().is_some()
-            && !self
-                .pending_restore
-                .as_ref()
-                .is_some_and(PendingRestore::is_reserved)
-        {
+        } else if self.vault_session.take().is_some() {
             self.pending_restore = None;
         }
         Ok(())
@@ -962,6 +955,7 @@ impl Core {
 
     pub fn delete_messages(&mut self, ids: &[i64]) -> CmdResult<usize> {
         check_ids(ids)?;
+        self.pending_restore = None;
         Ok(self.store.delete_messages(ids)?)
     }
 
@@ -1154,6 +1148,7 @@ impl Core {
     /// reserved ids cannot start a send until [`Core::release_delete`].
     pub fn reserve_delete(&mut self, ids: &[i64]) -> CmdResult<(Vec<i64>, Vec<i64>)> {
         check_ids(ids)?;
+        self.pending_restore = None;
         let busy = self.store.handoff_open(ids)?;
         let reserved: Vec<i64> = ids.iter().copied().filter(|i| !busy.contains(i)).collect();
         self.deleting.extend(reserved.iter().copied());
@@ -1582,7 +1577,6 @@ impl Core {
     }
 
     /// Restore; on Android an "unlock first" refusal holds the backup and returns Ok(None).
-    /// An ambiguous-trade refusal also holds the backup for a retry after duplicate deletion.
     pub fn backup_restore_or_hold(
         &mut self,
         content: Zeroizing<String>,
@@ -1607,96 +1601,10 @@ impl Core {
         self.hold_or_restore(p.content, p.passphrase, Some(p.until))
     }
 
-    /// Step (a)+(b) of candidate deletion: verify the held restore is present, unexpired, and
-    /// owns `candidate_id`, reserve the message and extend/reserve the held restore before any
-    /// provider or store deletion occurs.
-    pub fn begin_restore_delete(
-        &mut self,
-        restore_id: u64,
-        candidate_id: i64,
-    ) -> Result<(Vec<ProviderRef>, Vec<ProviderRef>), RestoreError> {
-        let ttl = self.pending_restore_ttl_ms;
-        let check = self
-            .pending_restore
-            .as_ref()
-            .ok_or("No restore is waiting. Choose the backup again.")
-            .and_then(|p| p.begin_delete(restore_id, candidate_id, ttl));
-        if let Err(msg) = check {
-            if self
-                .pending_restore
-                .as_ref()
-                .is_some_and(|p| !p.is_present_raw())
-            {
-                self.pending_restore = None;
-            }
-            return Err(CmdError(msg.into()).into());
-        }
-        let (_reserved, busy) = self.reserve_delete(&[candidate_id])?;
-        if !busy.is_empty() {
-            if let Some(p) = &self.pending_restore {
-                p.set_reserved(false, Some(ttl));
-            }
-            return Err(CmdError("This message is currently being sent; try again.".into()).into());
-        }
-        match (self.provider_refs(&[candidate_id]), self.mms_refs(&[candidate_id])) {
-            (Ok(sms), Ok(mms)) => Ok((sms, mms)),
-            (Err(e), _) | (_, Err(e)) => {
-                self.cancel_restore_delete(candidate_id);
-                Err(e.into())
-            }
-        }
-    }
-
-    pub fn cancel_restore_delete(&mut self, candidate_id: i64) {
-        self.release_delete(&[candidate_id]);
-        if let Some(p) = &self.pending_restore {
-            p.set_reserved(false, Some(self.pending_restore_ttl_ms));
-        }
-    }
-
-    /// Step (c)+(d) of candidate deletion: delete the reserved candidate and retry the held restore.
-    pub fn finish_restore_delete(
-        &mut self,
-        candidate_id: i64,
-    ) -> Result<Option<RestoreReport>, RestoreError> {
-        self.release_delete(&[candidate_id]);
-        if !self
-            .pending_restore
-            .as_ref()
-            .is_some_and(PendingRestore::is_reserved)
-        {
-            return Err(CmdError("No restore is waiting. Choose the backup again.".into()).into());
-        }
-        let deleted = self.delete_messages(&[candidate_id])?;
-        let kept = self.existing(&[candidate_id])?;
-        if deleted == 0 || !kept.is_empty() {
-            if let Some(p) = &self.pending_restore {
-                p.set_reserved(false, Some(self.pending_restore_ttl_ms));
-            }
-            return Err(
-                CmdError("Could not delete the message from the system SMS store; it is kept. Try again.".into())
-                    .into(),
-            );
-        }
-        self.backup_restore_resume(true)
-    }
-
-    /// Atomically verify/reserve the held restore, delete one duplicate candidate, and retry.
-    pub fn restore_delete_candidate(
-        &mut self,
-        restore_id: u64,
-        candidate_id: i64,
-    ) -> Result<Option<RestoreReport>, RestoreError> {
-        self.begin_restore_delete(restore_id, candidate_id)?;
-        self.finish_restore_delete(candidate_id)
-    }
-
     fn set_pending_restore(
         &mut self,
-        restore_id: u64,
         content: Zeroizing<String>,
         passphrase: Zeroizing<String>,
-        candidate_ids: Vec<i64>,
         until: std::time::Instant,
     ) -> Result<(), RestoreError> {
         if std::time::Instant::now() >= until {
@@ -1705,12 +1613,9 @@ impl Core {
         }
         self.pending_restore = Some(
             PendingRestore::new(HeldRestore {
-                restore_id,
                 content,
                 passphrase,
-                candidate_ids,
                 until,
-                reserved: false,
             })
             .map_err(|_| CmdError("Could not hold the restore session".into()))?,
         );
@@ -1723,34 +1628,17 @@ impl Core {
         passphrase: Zeroizing<String>,
         until: Option<std::time::Instant>,
     ) -> Result<Option<RestoreReport>, RestoreError> {
-        let ttl = self.pending_restore_ttl_ms;
-        let deadline = || {
-            until.unwrap_or_else(|| {
-                std::time::Instant::now() + std::time::Duration::from_millis(ttl)
-            })
-        };
         match self.backup_restore(&content, &passphrase) {
             Err(RestoreError::Message { ref message })
                 if self.caps.platform == "android"
                     && message.contains(sms_store::UNLOCK_TO_MERGE) =>
             {
-                self.set_pending_restore(0, content, passphrase, Vec::new(), deadline())?;
+                let deadline = until.unwrap_or_else(|| {
+                    std::time::Instant::now()
+                        + std::time::Duration::from_millis(self.pending_restore_ttl_ms)
+                });
+                self.set_pending_restore(content, passphrase, deadline)?;
                 Ok(None)
-            }
-            Err(RestoreError::AmbiguousTradeSource {
-                message,
-                candidates,
-                ..
-            }) => {
-                let restore_id = self.next_restore_id;
-                self.next_restore_id = self.next_restore_id.wrapping_add(1).max(1);
-                let candidate_ids: Vec<i64> = candidates.iter().map(|c| c.message_id).collect();
-                self.set_pending_restore(restore_id, content, passphrase, candidate_ids, deadline())?;
-                Err(RestoreError::AmbiguousTradeSource {
-                    message,
-                    restore_id,
-                    candidates,
-                })
             }
             other => other.map(Some),
         }
@@ -1874,10 +1762,8 @@ mod tests {
         // Held while locked (waiting for biometric/PIN after picker): closing an already-closed
         // session (as Android onPause does during ConfirmCredential) must keep the hold.
         c.set_pending_restore(
-            1,
             Zeroizing::new("backup-bytes".into()),
             Zeroizing::new("secret-pass".into()),
-            vec![10],
             std::time::Instant::now() + Duration::from_millis(50),
         )
         .unwrap();
@@ -1889,14 +1775,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(130));
         assert!(!c.pending_restore_present_raw());
 
-        // Held while vault session is open (duplicate chooser): locking the session clears it immediately.
+        // Held while vault session is open: locking the session clears it immediately (no exemptions).
         c.set_restore_hold_ttl_ms(60_000);
         c.set_vault_session(60_000, Some(Zeroizing::new([9u8; 32]))).unwrap();
         c.set_pending_restore(
-            2,
             Zeroizing::new("backup-bytes".into()),
             Zeroizing::new("secret-pass".into()),
-            vec![10],
             std::time::Instant::now() + Duration::from_millis(60_000),
         )
         .unwrap();
