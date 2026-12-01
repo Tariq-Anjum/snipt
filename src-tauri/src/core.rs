@@ -1169,14 +1169,24 @@ impl Core {
     }
 
     /// Reserve `ids` for deletion before any provider row is touched (R5 #3):
-    /// ids with an open send hand-off are returned as busy and not reserved;
-    /// reserved ids cannot start a send until [`Core::release_delete`].
+    /// ids with an open send hand-off or an active delete reservation are
+    /// returned as busy and not reserved; reserved ids cannot start a send or
+    /// another delete until [`Core::release_delete`].
     pub fn reserve_delete(&mut self, ids: &[i64]) -> CmdResult<(Vec<i64>, Vec<i64>)> {
         check_ids(ids)?;
         self.pending_restore = None;
         self.guard_messages(ids)?;
-        let busy = self.store.handoff_open(ids)?;
-        let reserved: Vec<i64> = ids.iter().copied().filter(|i| !busy.contains(i)).collect();
+        let handoff: std::collections::HashSet<i64> =
+            self.store.handoff_open(ids)?.into_iter().collect();
+        let (mut reserved, mut busy) = (Vec::new(), Vec::new());
+        let mut seen_busy = std::collections::HashSet::new();
+        for &id in ids {
+            if !handoff.contains(&id) && !self.deleting.contains(&id) {
+                reserved.push(id);
+            } else if seen_busy.insert(id) {
+                busy.push(id);
+            }
+        }
         self.deleting.extend(reserved.iter().copied());
         Ok((reserved, busy))
     }

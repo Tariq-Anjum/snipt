@@ -1331,4 +1331,56 @@ mod tests {
         assert_eq!(*android_calls.lock().unwrap(), vec![(vec![42], false)]);
         assert_eq!(state.with_core(|c| Ok(c.store().message_count()?)).unwrap(), 0);
     }
+
+    #[test]
+    fn overlapping_deletes_do_not_double_reserve_or_leave_store_stale() {
+        let mut core = crate::core::Core::new(Store::open_in_memory(0).unwrap());
+        let mut add = |body: &str, pid: i64| {
+            let sms = IncomingSms {
+                sender: "+919876543210".into(), body: body.into(),
+                timestamp_ms: Some(1_795_336_200_000 + pid), sim_slot: 0,
+                is_known_contact: false, contact_name: None, protocol: None,
+            };
+            core.ingest_with_receipt(&sms, Some(pid), |_, _, _| Ok(()))
+                .unwrap()
+                .notification
+                .message
+                .sms
+                .id
+        };
+        let (m1, m2, m3) = (add("a", 101), add("b", 102), add("c", 103));
+        let state = crate::core::AppState::from_core(core);
+        let provider = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashSet::from([101, 102, 103]),
+        ));
+        let second_pids = std::sync::Arc::new(std::sync::Mutex::new(Vec::<i64>::new()));
+
+        let (state_ref, prov_ref, seen_ref) = (state.clone(), provider.clone(), second_pids.clone());
+        let first = tauri::async_runtime::block_on(super::delete_messages_with(
+            &state,
+            vec![m1, m2],
+            move |pids, _| {
+                let (st, prov, seen) = (state_ref.clone(), prov_ref.clone(), seen_ref.clone());
+                async move {
+                    let second = super::delete_messages_with(&st, vec![m2, m3], |p2, _| {
+                        seen.lock().unwrap().extend(&p2);
+                        let mut p = prov.lock().unwrap();
+                        std::future::ready(p2.into_iter().filter(|id| p.remove(id)).collect())
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!((second.deleted, second.failed_ids), (1, vec![m2]));
+                    assert_eq!(*seen.lock().unwrap(), vec![103]);
+                    assert_eq!(*prov.lock().unwrap(), std::collections::HashSet::from([101, 102]));
+                    assert_eq!(st.with_core(|c| c.existing(&[m1, m2, m3])).unwrap(), vec![m1, m2]);
+                    let mut p = prov.lock().unwrap();
+                    pids.into_iter().filter(|id| p.remove(id)).collect()
+                }
+            },
+        ))
+        .unwrap();
+        assert_eq!((first.deleted, first.failed_ids), (2, vec![]));
+        assert!(provider.lock().unwrap().is_empty());
+        assert_eq!(state.with_core(|c| Ok(c.store().message_count()?)).unwrap(), 0);
+    }
 }
