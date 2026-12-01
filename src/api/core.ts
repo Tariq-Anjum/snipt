@@ -5,7 +5,8 @@ export class AmbiguousTradeSourceError extends Error {
     message: string,
     readonly count: number,
     readonly day: string,
-    readonly vaulted = true,
+    readonly ordinary = 0,
+    readonly vaulted = 0,
   ) {
     super(message);
     this.name = 'AmbiguousTradeSourceError';
@@ -32,12 +33,13 @@ export async function call<T>(
       return await invoke<T>(cmd, args);
     } catch (e) {
       if (e && typeof e === 'object' && 'code' in e && (e as { code?: unknown }).code === 'ambiguousTradeSource') {
-        const err = e as { message?: string; count?: number; day?: string; vaulted?: boolean };
+        const err = e as { message?: string; count?: number; day?: string; ordinary?: number; vaulted?: number };
         throw new AmbiguousTradeSourceError(
           err.message ?? 'command failed',
           typeof err.count === 'number' ? err.count : 0,
           typeof err.day === 'string' ? err.day : '',
-          typeof err.vaulted === 'boolean' ? err.vaulted : true,
+          typeof err.ordinary === 'number' ? err.ordinary : 0,
+          typeof err.vaulted === 'number' ? err.vaulted : 0,
         );
       }
       throw new Error(typeof e === 'string' ? e : (e as Error)?.message ?? 'command failed');

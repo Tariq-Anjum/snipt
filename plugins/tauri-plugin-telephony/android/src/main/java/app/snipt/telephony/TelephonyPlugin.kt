@@ -162,7 +162,7 @@ class VaultPinArgs {
 }
 
 @InvokeArg
-class VaultRestoreCancelArgs {
+class VaultRestoreAbortArgs {
     var attemptId: Long? = null
 }
 
@@ -502,10 +502,10 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().put("attemptId", vault.beginRestoreAttempt()))
 
     @Command
-    fun vaultRestoreCancel(invoke: Invoke) {
-        val args = invoke.parseArgs(VaultRestoreCancelArgs::class.java)
+    fun vaultRestoreAbort(invoke: Invoke) {
+        val args = invoke.parseArgs(VaultRestoreAbortArgs::class.java)
         Thread {
-            vault.cancelRestoreAttempt(args.attemptId)
+            vault.abortRestoreAttempt(args.attemptId)
             invoke.resolve(JSObject().put("ok", true))
         }.start()
     }

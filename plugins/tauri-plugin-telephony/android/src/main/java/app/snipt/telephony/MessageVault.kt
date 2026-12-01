@@ -84,13 +84,11 @@ class MessageVault(private val activity: Activity) {
         id
     }
 
-    fun cancelRestoreAttempt(attemptId: Long?) {
+    fun abortRestoreAttempt(attemptId: Long?) {
         var signal: CancellationSignal? = null
         var cancelPending: (() -> Unit)? = null
-        val shouldLock: Boolean
         synchronized(attemptLock) {
-            shouldLock = attemptId == null || activeRestoreAttemptId == attemptId
-            if (shouldLock && activeRestoreAttemptId != null) {
+            if (activeRestoreAttemptId != null && (attemptId == null || activeRestoreAttemptId == attemptId)) {
                 restoreAttemptCancelled = true
                 signal = restoreCancelSignal
                 restoreCancelSignal = null
@@ -104,7 +102,7 @@ class MessageVault(private val activity: Activity) {
         }
         signal?.cancel()
         cancelPending?.invoke()
-        if (shouldLock) lock(waitForCore = true)
+        lock(waitForCore = true)
     }
 
     private fun isAttemptActiveLocked(attemptId: Long): Boolean =

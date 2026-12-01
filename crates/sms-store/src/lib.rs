@@ -42,14 +42,23 @@ pub use restore::{RestoreInput, RestoreOutcome, UNLOCK_TO_MERGE};
 pub use threads::{ThreadCursor, ThreadPage, ThreadRow};
 pub use vault::VaultMove;
 
-pub fn ambiguous_trade_message(count: usize, day: &str, vaulted: bool) -> String {
-    if vaulted {
+pub fn ambiguous_trade_message(
+    count: usize,
+    day: &str,
+    ordinary: usize,
+    vaulted: usize,
+) -> String {
+    if vaulted == 0 {
+        format!(
+            "This backup matches {count} copies of a message from {day}. Open that conversation, delete the copy you don't want, then restore again."
+        )
+    } else if ordinary == 0 {
         format!(
             "This backup matches {count} copies of a vaulted message from {day}. Open the Vault, delete the copy you don't want, then restore again."
         )
     } else {
         format!(
-            "This backup matches {count} copies of a message from {day}. Open that conversation, delete the copy you don't want, then restore again."
+            "This backup matches {count} copies of a message from {day}: {ordinary} in your chats and {vaulted} in the Vault. Delete the copy you don't want there, then restore again."
         )
     }
 }
@@ -66,8 +75,8 @@ pub enum StoreError {
     FutureSchema(i64),
     #[error("invalid input: {0}")]
     Invalid(&'static str),
-    #[error("{}", ambiguous_trade_message(*.count, .day, *.vaulted))]
-    AmbiguousTradeSource { count: usize, day: String, vaulted: bool },
+    #[error("{}", ambiguous_trade_message(*.count, .day, *.ordinary, *.vaulted))]
+    AmbiguousTradeSource { count: usize, day: String, ordinary: usize, vaulted: usize },
     #[error("database file: {0}")]
     Io(std::io::Error),
 }

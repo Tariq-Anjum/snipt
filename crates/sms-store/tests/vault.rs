@@ -1683,14 +1683,17 @@ fn ambiguous_trade_source_refuses_the_whole_restore() {
     let msg = err.to_string();
     assert!(!msg.contains(BROKER));
     assert!(!msg.contains(body));
-    let (count, day, vaulted) = match err {
-        sms_store::StoreError::AmbiguousTradeSource { count, day, vaulted } => (count, day, vaulted),
+    let (count, day, ordinary, vaulted) = match err {
+        sms_store::StoreError::AmbiguousTradeSource { count, day, ordinary, vaulted } => {
+            (count, day, ordinary, vaulted)
+        }
         other => panic!("expected AmbiguousTradeSource, got {other:?}"),
     };
-    assert_eq!(count, 2);
-    assert_eq!(day, "22 Nov");
-    assert!(vaulted);
-    assert!(msg.contains("2 copies of a vaulted message from 22 Nov"));
+    assert_eq!((count, day.as_str(), ordinary, vaulted), (2, "22 Nov", 1, 1));
+    assert_eq!(
+        msg,
+        "This backup matches 2 copies of a message from 22 Nov: 1 in your chats and 1 in the Vault. Delete the copy you don't want there, then restore again.",
+    );
     assert_eq!(target.message_count().unwrap(), 2);
     assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
     assert!(target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades.is_empty());
@@ -1735,7 +1738,7 @@ fn ordinary_ambiguous_trade_source_uses_ordinary_wording_without_vault() {
 
     let err = target
         .restore_merge_with_key(
-            &RestoreInput { messages: &[b_msg], ..Default::default() },
+            &RestoreInput { messages: std::slice::from_ref(&b_msg), ..Default::default() },
             Some(&portfolio),
             None,
             None,
@@ -1750,8 +1753,34 @@ fn ordinary_ambiguous_trade_source_uses_ordinary_wording_without_vault() {
         "This backup matches 2 copies of a message from 22 Nov. Open that conversation, delete the copy you don't want, then restore again.",
     );
     match err {
-        sms_store::StoreError::AmbiguousTradeSource { count, day, vaulted } => {
-            assert_eq!((count, day.as_str(), vaulted), (2, "22 Nov", false));
+        sms_store::StoreError::AmbiguousTradeSource { count, day, ordinary, vaulted } => {
+            assert_eq!((count, day.as_str(), ordinary, vaulted), (2, "22 Nov", 2, 0));
+        }
+        other => panic!("expected AmbiguousTradeSource, got {other:?}"),
+    }
+
+    // All local candidates vaulted -> Vault wording, ordinary = 0, vaulted = 2.
+    let key = [86; 32];
+    target.unlock_vault(&key).unwrap();
+    target.set_vaulted(&[7, 8], true, &key).unwrap();
+    let err_vaulted = target
+        .restore_merge_with_key(
+            &RestoreInput { messages: &[b_msg], ..Default::default() },
+            Some(&portfolio),
+            None,
+            Some(&key),
+        )
+        .unwrap_err();
+    let msg_vaulted = err_vaulted.to_string();
+    assert!(!msg_vaulted.contains(BROKER));
+    assert!(!msg_vaulted.contains(body));
+    assert_eq!(
+        msg_vaulted,
+        "This backup matches 2 copies of a vaulted message from 22 Nov. Open the Vault, delete the copy you don't want, then restore again.",
+    );
+    match err_vaulted {
+        sms_store::StoreError::AmbiguousTradeSource { count, day, ordinary, vaulted } => {
+            assert_eq!((count, day.as_str(), ordinary, vaulted), (2, "22 Nov", 0, 2));
         }
         other => panic!("expected AmbiguousTradeSource, got {other:?}"),
     }

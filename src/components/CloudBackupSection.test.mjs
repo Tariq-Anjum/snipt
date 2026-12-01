@@ -12,16 +12,28 @@ import {
   restoreUiReducer,
 } from './CloudBackupSection.tsx';
 
-test('CloudBackupSection has no chooser, no delete path, and cancels/locks on unmount', () => {
+test('CloudBackupSection has no chooser, no delete path, and uses single abortRestoreAttempt on cleanup/cancel', () => {
   const src = readFileSync(new URL('./CloudBackupSection.tsx', import.meta.url), 'utf8');
   const manualVaultSrc = readFileSync(new URL('../api/manualVault.ts', import.meta.url), 'utf8');
 
   assert.ok(src.includes('needsUnlock'), 'must check needsUnlock');
   assert.ok(src.includes('unlockAndResumeRestore('), 'must call unlockAndResumeRestore');
   assert.ok(src.includes('backupRestoreResume(false)'), 'must call backupRestoreResume(false) on cancel/unmount');
-  assert.ok(src.includes('lockNativeVault('), 'must lock restore-scoped session on cancel/unmount/hide');
-  assert.ok(src.includes('cancelRestoreAttempt('), 'must cancel native restore attempt on cancel/unmount');
+  assert.ok(src.includes('abortRestoreAttempt('), 'must abort native restore attempt on cancel/unmount');
+  assert.doesNotMatch(src, /cancelRestoreAttempt/, 'must not call old cancelRestoreAttempt');
   assert.ok(src.includes('AmbiguousTradeSourceError'), 'must handle AmbiguousTradeSourceError');
+
+  // Cleanup and Cancel button must call only abortRestoreAttempt (no separate lockNativeVault); visibilitychange keeps lockNativeVault.
+  const clearBody = src.slice(src.indexOf('const clearRestoreSession'), src.indexOf('const onVisibility'));
+  assert.ok(clearBody.includes('abortRestoreAttempt('), 'cleanup must call abortRestoreAttempt');
+  assert.ok(!clearBody.includes('lockNativeVault('), 'cleanup must not call lockNativeVault separately');
+
+  const visBody = src.slice(src.indexOf('const onVisibility'), src.indexOf("document.addEventListener('visibilitychange'"));
+  assert.ok(visBody.includes('lockNativeVault('), 'visibilitychange must still call lockNativeVault');
+
+  const cancelBody = src.slice(src.indexOf('const handleVaultRestoreCancel'), src.indexOf('const handleFileSelected'));
+  assert.ok(cancelBody.includes('abortRestoreAttempt('), 'Cancel button must call abortRestoreAttempt');
+  assert.ok(!cancelBody.includes('lockNativeVault('), 'Cancel button must not call lockNativeVault separately');
 
   assert.doesNotMatch(
     src,
@@ -75,11 +87,13 @@ test('ambiguity error clears held restore panel, renders count + day only withou
     'This backup matches 2 copies of a vaulted message from 12 Nov. Open the Vault, delete the copy you don\'t want, then restore again.',
     2,
     '12 Nov',
+    0,
+    2,
   );
   state = restoreUiReducer(state, {
     type: 'SET_ERROR',
-    message: formatAmbiguousTradeMessage(err.count, err.day),
-    showOpenVault: true,
+    message: formatAmbiguousTradeMessage(err.count, err.day, err.ordinary, err.vaulted),
+    showOpenVault: err.vaulted > 0,
     clearPanel: true,
   });
 
@@ -115,15 +129,16 @@ test('ambiguity error clears held restore panel, renders count + day only withou
 
   // Ordinary duplicate message wording omits Vault and hides Open Vault button.
   const ordinaryErr = new AmbiguousTradeSourceError(
-    formatAmbiguousTradeMessage(2, '12 Nov', false),
+    formatAmbiguousTradeMessage(2, '12 Nov', 2, 0),
     2,
     '12 Nov',
-    false,
+    2,
+    0,
   );
   const ordinaryState = restoreUiReducer(INITIAL_RESTORE_UI_STATE, {
     type: 'SET_ERROR',
-    message: formatAmbiguousTradeMessage(ordinaryErr.count, ordinaryErr.day, ordinaryErr.vaulted),
-    showOpenVault: ordinaryErr.vaulted,
+    message: formatAmbiguousTradeMessage(ordinaryErr.count, ordinaryErr.day, ordinaryErr.ordinary, ordinaryErr.vaulted),
+    showOpenVault: ordinaryErr.vaulted > 0,
     clearPanel: true,
   });
   assert.equal(
@@ -134,4 +149,28 @@ test('ambiguity error clears held restore panel, renders count + day only withou
   const ordinaryHtml = renderPanels(ordinaryState, () => {});
   assert.match(ordinaryHtml, /Open that conversation, delete the copy you don&#x27;t want, then restore again\./);
   assert.doesNotMatch(ordinaryHtml, /Open Vault|vaulted/);
+
+  // Mixed duplicate message wording lists chat + Vault counts and shows Open Vault button.
+  const mixedErr = new AmbiguousTradeSourceError(
+    formatAmbiguousTradeMessage(3, '12 Nov', 2, 1),
+    3,
+    '12 Nov',
+    2,
+    1,
+  );
+  const mixedState = restoreUiReducer(INITIAL_RESTORE_UI_STATE, {
+    type: 'SET_ERROR',
+    message: formatAmbiguousTradeMessage(mixedErr.count, mixedErr.day, mixedErr.ordinary, mixedErr.vaulted),
+    showOpenVault: mixedErr.vaulted > 0,
+    clearPanel: true,
+  });
+  assert.equal(
+    mixedState.errorMessage,
+    'This backup matches 3 copies of a message from 12 Nov: 2 in your chats and 1 in the Vault. Delete the copy you don\'t want there, then restore again.',
+  );
+  assert.equal(mixedState.showOpenVault, true);
+  const mixedHtml = renderPanels(mixedState, () => {});
+  assert.match(mixedHtml, /3 copies of a message from 12 Nov: 2 in your chats and 1 in the Vault\. Delete the copy you don&#x27;t want there, then restore again\./);
+  assert.match(mixedHtml, /Open Vault/);
+  assert.doesNotMatch(mixedHtml, /AX-SECRET-T|Secret vaulted preview|Thread #|Delete the copy.*\bDelete\b/);
 });

@@ -279,13 +279,13 @@ pub(crate) async fn vault_restore_begin<R: Runtime>(app: AppHandle<R>) -> Result
 }
 
 #[command]
-pub(crate) async fn vault_restore_cancel<R: Runtime>(
+pub(crate) async fn vault_restore_abort<R: Runtime>(
     app: AppHandle<R>,
     attempt_id: Option<i64>,
 ) -> Result<Done> {
     blocking(app, move |app| {
         app.telephony().call(
-            "vaultRestoreCancel",
+            "vaultRestoreAbort",
             serde_json::json!({"attemptId": attempt_id}),
         )
     })

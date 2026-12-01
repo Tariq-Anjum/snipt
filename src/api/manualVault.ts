@@ -2,7 +2,7 @@ import { backupRestoreResume } from './backup';
 import { messagesPage } from './messages';
 import { getThread, setThreadsVaulted, vaultThreadIds, type VaultMoveOutcome } from './threads';
 import { cleanLegacyTrades } from '../engine/legacyPortfolio';
-import { biometricUnlock, vaultKey, vaultLock, vaultPin, vaultReset, vaultRestoreBegin, vaultRestoreCancel } from './telephony';
+import { biometricUnlock, vaultKey, vaultLock, vaultPin, vaultReset, vaultRestoreAbort, vaultRestoreBegin } from './telephony';
 import type {
   AttachmentMeta,
   Capabilities,
@@ -53,13 +53,13 @@ export async function unlockVault(platform: VaultPlatform, mode: VaultMode, pin:
 
 export const lockNativeVault = (platform: VaultPlatform) => vaultLock(platform);
 export const beginRestoreAttempt = (platform: VaultPlatform) => vaultRestoreBegin(platform);
-export const cancelRestoreAttempt = (platform: VaultPlatform, attemptId?: number) =>
-  vaultRestoreCancel(platform, attemptId);
+export const abortRestoreAttempt = (platform: VaultPlatform, attemptId?: number) =>
+  vaultRestoreAbort(platform, attemptId);
 
 export interface RestoreUnlockDeps {
   status: () => Promise<NativeVaultResult>;
   beginAttempt?: () => Promise<{ attemptId: number }>;
-  cancelAttempt?: (attemptId?: number) => Promise<unknown>;
+  abortAttempt?: (attemptId?: number) => Promise<unknown>;
   unlock: (platform: VaultPlatform, mode: VaultMode, pin: string, attemptId?: number) => Promise<void>;
   resume: (proceed: boolean) => Promise<RestoreReport | null>;
   lock: (platform: VaultPlatform) => Promise<unknown>;
@@ -70,7 +70,7 @@ export interface RestoreUnlockDeps {
 const DEFAULT_RESTORE_UNLOCK_DEPS: RestoreUnlockDeps = {
   status: () => vaultKey('android'),
   beginAttempt: () => beginRestoreAttempt('android'),
-  cancelAttempt: (attemptId) => cancelRestoreAttempt('android', attemptId),
+  abortAttempt: (attemptId) => abortRestoreAttempt('android', attemptId),
   unlock: unlockVault,
   resume: backupRestoreResume,
   lock: lockNativeVault,
@@ -85,7 +85,7 @@ export async function unlockAndResumeRestore(
     ...DEFAULT_RESTORE_UNLOCK_DEPS,
     ...deps,
     beginAttempt: deps.unlock ? deps.beginAttempt : (deps.beginAttempt ?? DEFAULT_RESTORE_UNLOCK_DEPS.beginAttempt),
-    cancelAttempt: deps.unlock ? deps.cancelAttempt : (deps.cancelAttempt ?? DEFAULT_RESTORE_UNLOCK_DEPS.cancelAttempt),
+    abortAttempt: deps.unlock ? deps.abortAttempt : (deps.abortAttempt ?? DEFAULT_RESTORE_UNLOCK_DEPS.abortAttempt),
   };
   const status = await resolved.status();
   if (!status.configured) throw new Error('Set up the Vault in Vault settings first, then restore again.');
@@ -93,7 +93,7 @@ export async function unlockAndResumeRestore(
   const attemptId = resolved.beginAttempt ? (await resolved.beginAttempt()).attemptId : undefined;
   if (attemptId !== undefined) resolved.onAttempt?.(attemptId);
   if (resolved.isCancelled?.()) {
-    if (attemptId !== undefined) await resolved.cancelAttempt?.(attemptId).catch(() => {});
+    if (attemptId !== undefined) await resolved.abortAttempt?.(attemptId).catch(() => {});
     return null;
   }
   try {

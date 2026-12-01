@@ -111,7 +111,7 @@ test('unlockAndResumeRestore unlocks, resumes, locks, and handles errors and amb
     unlockAndResumeRestore('123456', {
       status: async () => { callsF.push('status'); return { ok: false, configured: true, mode: 'pin' }; },
       unlock: async () => { callsF.push('unlock'); },
-      resume: async () => { callsF.push('resume'); throw new AmbiguousTradeSourceError('ambiguous', 2, '12 Nov'); },
+      resume: async () => { callsF.push('resume'); throw new AmbiguousTradeSourceError('ambiguous', 2, '12 Nov', 0, 2); },
       lock: async (p) => { callsF.push(`lock:${p}`); },
     }),
     AmbiguousTradeSourceError,
@@ -119,44 +119,56 @@ test('unlockAndResumeRestore unlocks, resumes, locks, and handles errors and amb
   assert.deepEqual(callsF, ['status', 'unlock', 'resume', 'lock:android']);
 
   const src = readFileSync(new URL('./manualVault.ts', import.meta.url), 'utf8');
-  assert.doesNotMatch(src, /deleteMessages|deleteDuplicateCandidate|keepUnlocked/);
+  assert.doesNotMatch(src, /deleteMessages|deleteDuplicateCandidate|keepUnlocked|vaultRestoreCancel/);
 });
 
-test('cancel during restore unlock never installs key, never resumes, and stays locked', async () => {
-  // (1) Cancel arrives while native auth is in flight; when auth succeeds later, native gate discards key without installing.
+test('abort during restore unlock records cancel before locking, then late auth success never installs or resumes', async () => {
+  // Mocked native gate modelling vaultRestoreAbort(attemptId?) -> cancel under attemptLock, then lock, on one call.
+  const events: string[] = [];
   let installedKey: string | null = null;
   let sessionLocked = true;
-  const cancelledAttempts = new Set<number>();
-  let currentAttempt = 0;
+  let activeAttempt: number | null = null;
+  let cancelled = false;
   let cancelledInUi = false;
   let resumeCalled = false;
 
-  let resolveAuth!: () => void;
-  const authDone = new Promise<void>((r) => { resolveAuth = r; });
+  const nativeAbort = async (attemptId?: number) => {
+    if (activeAttempt !== null && (attemptId === undefined || activeAttempt === attemptId)) {
+      cancelled = true;
+      events.push('abort:cancel');
+    }
+    sessionLocked = true;
+    installedKey = null;
+    events.push('abort:lock');
+  };
+
+  let triggerAuthSuccess!: () => void;
+  const authSucceeded = new Promise<void>((r) => { triggerAuthSuccess = r; });
+  let unlockStarted!: () => void;
+  const inFlight = new Promise<void>((r) => { unlockStarted = r; });
 
   const flow = unlockAndResumeRestore('123456', {
-    status: async () => ({ ok: false, configured: true, mode: 'pin' }),
-    beginAttempt: async () => ({ attemptId: ++currentAttempt }),
-    cancelAttempt: async (id) => {
-      if (id !== undefined) cancelledAttempts.add(id);
-      sessionLocked = true;
-      installedKey = null;
+    status: async () => ({ ok: false, configured: true, mode: 'biometric' }),
+    beginAttempt: async () => {
+      activeAttempt = 7;
+      cancelled = false;
+      events.push('begin:7');
+      return { attemptId: 7 };
     },
-    onAttempt: () => {
-      // Simulate user leaving / cancelling while auth is in flight.
-      cancelledInUi = true;
-      cancelledAttempts.add(currentAttempt);
-      sessionLocked = true;
-    },
+    abortAttempt: nativeAbort,
     isCancelled: () => cancelledInUi,
     unlock: async (_p, _m, _pin, attemptId) => {
-      await authDone;
-      // Atomic native check-and-install before installing derived key.
-      if (attemptId !== undefined && (attemptId !== currentAttempt || cancelledAttempts.has(attemptId))) {
+      unlockStarted();
+      // Auth succeeds after abort already ran.
+      await authSucceeded;
+      events.push('auth:succeeded');
+      if (attemptId !== undefined && (attemptId !== activeAttempt || cancelled)) {
+        events.push('install:refused');
         throw new Error('Restore unlock was cancelled');
       }
       installedKey = 'derived-vault-key';
       sessionLocked = false;
+      events.push('install:ok');
     },
     resume: async () => {
       resumeCalled = true;
@@ -168,43 +180,35 @@ test('cancel during restore unlock never installs key, never resumes, and stays 
     },
   });
 
-  // Auth finishes after cancel already happened.
-  resolveAuth();
-  const result = await flow;
-  assert.equal(result, null);
+  // Wait until auth prompt is in flight, then user leaves -> single abort call, then late auth success arrives.
+  await inFlight;
+  cancelledInUi = true;
+  await nativeAbort(7);
+  triggerAuthSuccess();
+
+  await assert.rejects(flow, /Restore unlock was cancelled/);
+  assert.deepEqual(events, ['begin:7', 'abort:cancel', 'abort:lock', 'auth:succeeded', 'install:refused']);
   assert.equal(installedKey, null);
   assert.equal(resumeCalled, false);
   assert.equal(sessionLocked, true);
 
-  // (2) Even if auth succeeds while cancelled only in native gate (UI hadn't checked yet), native check prevents install & resume.
-  let nativeCancelled = false;
+  // Also covers leaving right after beginAttempt before unlock starts: abortAttempt runs and unlock/resume never do.
+  let cancelled2 = false;
+  let unlocked2 = false;
   let resumed2 = false;
-  let key2: string | null = null;
-  let locked2 = true;
-  await assert.rejects(
-    unlockAndResumeRestore('123456', {
-      status: async () => ({ ok: false, configured: true, mode: 'biometric' }),
-      beginAttempt: async () => ({ attemptId: 42 }),
-      unlock: async (_p, _m, _pin, attemptId) => {
-        nativeCancelled = true; // cancelled mid-auth
-        if (nativeCancelled && attemptId === 42) {
-          throw new Error('Restore unlock was cancelled');
-        }
-        key2 = 'derived-vault-key';
-        locked2 = false;
-      },
-      resume: async () => {
-        resumed2 = true;
-        return SAMPLE_REPORT;
-      },
-      lock: async () => {
-        locked2 = true;
-        key2 = null;
-      },
-    }),
-    /cancelled/,
-  );
-  assert.equal(key2, null);
+  const abortCalls2: Array<number | undefined> = [];
+  const res2 = await unlockAndResumeRestore('123456', {
+    status: async () => ({ ok: false, configured: true, mode: 'pin' }),
+    beginAttempt: async () => ({ attemptId: 8 }),
+    abortAttempt: async (id) => { abortCalls2.push(id); },
+    onAttempt: () => { cancelled2 = true; },
+    isCancelled: () => cancelled2,
+    unlock: async () => { unlocked2 = true; },
+    resume: async () => { resumed2 = true; return SAMPLE_REPORT; },
+    lock: async () => {},
+  });
+  assert.equal(res2, null);
+  assert.deepEqual(abortCalls2, [8]);
+  assert.equal(unlocked2, false);
   assert.equal(resumed2, false);
-  assert.equal(locked2, true);
 });

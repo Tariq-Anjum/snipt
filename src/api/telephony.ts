@@ -302,9 +302,9 @@ export const vaultPin = (p: Capabilities['platform'], pin: string, configure = f
 export const vaultLock = (p: Capabilities['platform']) => vaultCommand(p, 'vault_lock');
 export const vaultRestoreBegin = (p: Capabilities['platform']): Promise<{ attemptId: number }> =>
   onAndroid(p) ? call<{ attemptId: number }>('plugin:telephony|vault_restore_begin') : Promise.resolve({ attemptId: 0 });
-export const vaultRestoreCancel = (p: Capabilities['platform'], attemptId?: number): Promise<NativeVaultResult> =>
+export const vaultRestoreAbort = (p: Capabilities['platform'], attemptId?: number): Promise<NativeVaultResult> =>
   onAndroid(p)
-    ? call<NativeVaultResult>('plugin:telephony|vault_restore_cancel', attemptId === undefined ? {} : { attemptId })
+    ? call<NativeVaultResult>('plugin:telephony|vault_restore_abort', attemptId === undefined ? {} : { attemptId })
     : Promise.resolve({ ok: false, error: 'Device vault requires Android' });
 /**
  * Erases the device vault key after an explicit native confirmation dialog. On a phone with no screen lock the

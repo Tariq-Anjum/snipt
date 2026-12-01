@@ -383,11 +383,33 @@ pub async fn delete_messages<R: Runtime>(
     state: State<'_, AppState>,
     ids: Vec<i64>,
 ) -> CmdResult<DeleteOutcome> {
+    delete_messages_with(state.inner(), ids, |provider_ids, is_mms| {
+        let app = app.clone();
+        async move {
+            if cfg!(target_os = "android") {
+                provider_ok(&app, provider_ids, is_mms, true).await
+            } else {
+                provider_ids.into_iter().collect()
+            }
+        }
+    })
+    .await
+}
+
+async fn delete_messages_with<F, Fut>(
+    state: &AppState,
+    ids: Vec<i64>,
+    delete_provider: F,
+) -> CmdResult<DeleteOutcome>
+where
+    F: Fn(Vec<i64>, bool) -> Fut,
+    Fut: std::future::Future<Output = HashSet<i64>>,
+{
     // Reserve first (R5 #3): a message mid-send is refused before its
     // provider row is touched, and a reserved one cannot start a send.
     let (ids, busy) = state.run(move |c| c.reserve_delete(&ids)).await?;
     let reserved = ids.clone();
-    let out = delete_reserved(&app, &state, ids).await;
+    let out = delete_reserved(state, ids, delete_provider).await;
     let released = state
         .run(move |c| {
             c.release_delete(&reserved);
@@ -400,38 +422,37 @@ pub async fn delete_messages<R: Runtime>(
     Ok(out)
 }
 
-async fn delete_reserved<R: Runtime>(
-    app: &AppHandle<R>,
-    state: &State<'_, AppState>,
+async fn delete_reserved<F, Fut>(
+    state: &AppState,
     ids: Vec<i64>,
-) -> CmdResult<DeleteOutcome> {
+    delete_provider: F,
+) -> CmdResult<DeleteOutcome>
+where
+    F: Fn(Vec<i64>, bool) -> Fut,
+    Fut: std::future::Future<Output = HashSet<i64>>,
+{
     let lookup = ids.clone();
     let (sms, mms) = state
         .run(move |c| Ok((c.provider_refs(&lookup)?, c.mms_refs(&lookup)?)))
         .await?;
     let mut failed_ids = Vec::new();
-    if cfg!(target_os = "android") {
-        // SMS and MMS provider ids are separate namespaces: one call each.
-        for (refs, is_mms) in [(sms, false), (mms, true)] {
-            let ok = provider_ok(
-                app,
-                refs.iter().map(|r| r.provider_id).collect(),
-                is_mms,
-                true,
-            )
-            .await;
-            failed_ids.extend(
-                refs.iter()
-                    .filter(|r| !ok.contains(&r.provider_id))
-                    .map(|r| r.id),
-            );
+    // SMS and MMS provider ids are separate namespaces: one call each.
+    for (refs, is_mms) in [(sms, false), (mms, true)] {
+        if refs.is_empty() {
+            continue;
         }
+        let ok = delete_provider(refs.iter().map(|r| r.provider_id).collect(), is_mms).await;
+        failed_ids.extend(
+            refs.iter()
+                .filter(|r| !ok.contains(&r.provider_id))
+                .map(|r| r.id),
+        );
     }
     let keep: HashSet<i64> = failed_ids.iter().copied().collect();
     let delete: Vec<i64> = ids.into_iter().filter(|i| !keep.contains(i)).collect();
     let (deleted, kept) = state
         .run(move |c| {
-            let n = c.delete_messages(&delete)?;
+            let n = c.delete_reserved(&delete)?;
             Ok((n, c.existing(&delete)?))
         })
         .await?;
@@ -1231,5 +1252,83 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(err.to_string().contains("Choose the backup again"));
+    }
+
+    #[test]
+    fn delete_after_lock_finishes_and_locked_reserve_skips_android() {
+        let mut core = crate::core::Core::with_capabilities(
+            Store::open_in_memory(0).unwrap(),
+            crate::core::Capabilities {
+                platform: "android",
+                ..crate::core::platform_capabilities()
+            },
+        );
+        core.set_vault_session(60_000, Some(Zeroizing::new([7; 32]))).unwrap();
+        let r = core
+            .ingest_with_receipt(
+                &IncomingSms {
+                    sender: "HDFCBK".into(),
+                    body: "Secret bank alert".into(),
+                    timestamp_ms: Some(1_795_336_200_000),
+                    sim_slot: 0,
+                    is_known_contact: false,
+                    contact_name: None,
+                    protocol: None,
+                },
+                Some(42),
+                |_, _, _| Ok(()),
+            )
+            .unwrap();
+        let (tid, mid) = (r.thread.thread_id, r.notification.message.sms.id);
+        core.set_threads_vaulted(&[tid], true).unwrap();
+        core.set_vault_session(0, None).unwrap();
+
+        let state = crate::core::AppState::from_core(core);
+
+        // (1) Reserve while locked -> VAULT_LOCKED before any Android provider delete call.
+        let android_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(Vec<i64>, bool)>::new()));
+        let calls_ref = android_calls.clone();
+        let locked_err = tauri::async_runtime::block_on(super::delete_messages_with(
+            &state,
+            vec![mid],
+            move |pids, is_mms| {
+                let calls_ref = calls_ref.clone();
+                async move {
+                    calls_ref.lock().unwrap().push((pids.clone(), is_mms));
+                    pids.into_iter().collect()
+                }
+            },
+        ))
+        .err()
+        .expect("expected VAULT_LOCKED");
+        assert!(locked_err.to_string().contains(crate::error::VAULT_LOCKED));
+        assert!(android_calls.lock().unwrap().is_empty());
+        assert_eq!(state.with_core(|c| Ok(c.store().message_count()?)).unwrap(), 1);
+
+        // (2) Reserve while unlocked, lock during Android provider delete, finish -> succeeds.
+        state
+            .with_core(|c| c.set_vault_session(60_000, Some(Zeroizing::new([7; 32]))))
+            .unwrap();
+        let calls_ref2 = android_calls.clone();
+        let state_ref = state.clone();
+        let out = tauri::async_runtime::block_on(super::delete_messages_with(
+            &state,
+            vec![mid],
+            move |pids, is_mms| {
+                let calls_ref2 = calls_ref2.clone();
+                let state_ref = state_ref.clone();
+                async move {
+                    calls_ref2.lock().unwrap().push((pids.clone(), is_mms));
+                    // Vault locks while Android is deleting the provider row.
+                    state_ref.with_core(|c| c.set_vault_session(0, None)).unwrap();
+                    pids.into_iter().collect()
+                }
+            },
+        ))
+        .unwrap();
+        assert_eq!(out.deleted, 1);
+        assert!(out.failed_ids.is_empty());
+        assert_eq!(*android_calls.lock().unwrap(), vec![(vec![42], false)]);
+        assert_eq!(state.with_core(|c| Ok(c.store().message_count()?)).unwrap(), 0);
     }
 }

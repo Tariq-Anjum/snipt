@@ -22,7 +22,7 @@ import {
   type RestoreReport,
 } from '../api';
 import {
-  cancelRestoreAttempt,
+  abortRestoreAttempt,
   lockNativeVault,
   restoreUnlockMode,
   unlockAndResumeRestore,
@@ -54,12 +54,21 @@ const MAX_BACKUP_FILE_BYTES = 64 * 1024 * 1024;
 const NEEDS_UNLOCK_MESSAGE =
   'Some messages in this backup are already in your Vault. Unlock the Vault to finish restoring. Nothing has been restored yet.';
 
-export function formatAmbiguousTradeMessage(count: number, day: string, vaulted = true): string {
+export function formatAmbiguousTradeMessage(
+  count: number,
+  day: string,
+  ordinary = 0,
+  vaulted = 0,
+): string {
   const copies = count > 0 ? count : 'multiple';
   const when = day ? ` from ${day}` : '';
-  return vaulted
-    ? `This backup matches ${copies} copies of a vaulted message${when}. Open the Vault, delete the copy you don't want, then restore again.`
-    : `This backup matches ${copies} copies of a message${when}. Open that conversation, delete the copy you don't want, then restore again.`;
+  if (vaulted === 0) {
+    return `This backup matches ${copies} copies of a message${when}. Open that conversation, delete the copy you don't want, then restore again.`;
+  }
+  if (ordinary === 0) {
+    return `This backup matches ${copies} copies of a vaulted message${when}. Open the Vault, delete the copy you don't want, then restore again.`;
+  }
+  return `This backup matches ${copies} copies of a message${when}: ${ordinary} in your chats and ${vaulted} in the Vault. Delete the copy you don't want there, then restore again.`;
 }
 
 export interface RestoreUiState {
@@ -179,8 +188,7 @@ export function CloudBackupSection({
       const attemptId = restoreAttemptIdRef.current;
       restoreAttemptIdRef.current = undefined;
       if (restoreUnlockingRef.current || attemptId !== undefined) {
-        void cancelRestoreAttempt('android', attemptId).catch(() => {});
-        void lockNativeVault('android').catch(() => {});
+        void abortRestoreAttempt('android', attemptId).catch(() => {});
       }
       if (pendingRef.current || restoreUnlockingRef.current) void backupRestoreResume(false).catch(() => {});
     };
@@ -306,8 +314,8 @@ export function CloudBackupSection({
     if (err instanceof AmbiguousTradeSourceError) {
       dispatch({
         type: 'SET_ERROR',
-        message: formatAmbiguousTradeMessage(err.count, err.day, err.vaulted),
-        showOpenVault: err.vaulted,
+        message: formatAmbiguousTradeMessage(err.count, err.day, err.ordinary, err.vaulted),
+        showOpenVault: err.vaulted > 0,
         clearPanel: true,
       });
       return;
@@ -385,8 +393,7 @@ export function CloudBackupSection({
     restoreAttemptIdRef.current = undefined;
     void backupRestoreResume(false).catch(() => {});
     if (restoreUnlockingRef.current || attemptId !== undefined) {
-      void cancelRestoreAttempt('android', attemptId).catch(() => {});
-      void lockNativeVault('android').catch(() => {});
+      void abortRestoreAttempt('android', attemptId).catch(() => {});
     }
     setVaultPin('');
     dispatch({ type: 'CANCEL_RESTORE' });

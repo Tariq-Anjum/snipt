@@ -29,6 +29,6 @@ permissions = [
   "allow-vault-pin",
   "allow-vault-lock",
   "allow-vault-restore-begin",
-  "allow-vault-restore-cancel",
+  "allow-vault-restore-abort",
   "allow-vault-reset",
 ]

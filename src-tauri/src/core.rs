@@ -973,6 +973,17 @@ impl Core {
         Ok(self.store.delete_messages(ids)?)
     }
 
+    /// Finish a delete authorised by [`Core::reserve_delete`]. Does not re-check
+    /// the vault lock so a lock after Android deleted provider rows cannot fail.
+    pub fn delete_reserved(&mut self, ids: &[i64]) -> CmdResult<usize> {
+        check_ids(ids)?;
+        self.pending_restore = None;
+        if ids.iter().any(|id| !self.deleting.contains(id)) {
+            return Err(CmdError::invalid("message was not reserved for deletion"));
+        }
+        Ok(self.store.delete_messages(ids)?)
+    }
+
     // ---- reminders -----------------------------------------------------
 
     pub fn reminders(&self) -> CmdResult<Vec<ReminderItem>> {

@@ -558,20 +558,22 @@ fn ambiguous_trade_restore_clears_held_restore_and_omits_vault_content() {
     assert!(target.pending_restore_present_raw());
     unlock(&mut target, 60_000);
     let err = target.backup_restore_resume(true).unwrap_err();
-    let (message, count, day, vaulted) = match err {
+    let (message, count, day, ordinary, vaulted) = match err {
         snipt_lib::error::RestoreError::AmbiguousTradeSource {
             message,
             count,
             day,
+            ordinary,
             vaulted,
-        } => (message, count, day, vaulted),
+        } => (message, count, day, ordinary, vaulted),
         other => panic!("expected AmbiguousTradeSource, got {other:?}"),
     };
     assert!(!target.pending_restore_present_raw());
-    assert_eq!(count, 2);
-    assert_eq!(day, "22 Nov");
-    assert!(vaulted);
-    assert!(message.contains("2 copies of a vaulted message from 22 Nov"));
+    assert_eq!((count, day.as_str(), ordinary, vaulted), (2, "22 Nov", 1, 1));
+    assert_eq!(
+        message,
+        "This backup matches 2 copies of a message from 22 Nov: 1 in your chats and 1 in the Vault. Delete the copy you don't want there, then restore again.",
+    );
     assert!(!message.contains("AX-ZERDHA-T"));
     assert!(!message.contains(body));
     assert!(!message.contains("Thread"));
@@ -693,7 +695,7 @@ fn ordinary_ambiguous_restore_wording_and_vaulted_single_message_delete() {
 
     let err = target
         .backup_restore_or_hold(
-            Zeroizing::new(file.content),
+            Zeroizing::new(file.content.clone()),
             Zeroizing::new("ambig-plain-pass".into()),
         )
         .unwrap_err();
@@ -702,11 +704,10 @@ fn ordinary_ambiguous_restore_wording_and_vaulted_single_message_delete() {
             message,
             count,
             day,
+            ordinary,
             vaulted,
         } => {
-            assert_eq!(count, 2);
-            assert_eq!(day, "22 Nov");
-            assert!(!vaulted);
+            assert_eq!((count, day.as_str(), ordinary, vaulted), (2, "22 Nov", 2, 0));
             assert_eq!(
                 message,
                 "This backup matches 2 copies of a message from 22 Nov. Open that conversation, delete the copy you don't want, then restore again.",
@@ -718,7 +719,63 @@ fn ordinary_ambiguous_restore_wording_and_vaulted_single_message_delete() {
         other => panic!("expected AmbiguousTradeSource, got {other:?}"),
     }
 
-    // Vaulted single-message delete: refused while locked, works while unlocked.
+    // Encrypted backup copy matching two ordinary local copies must still classify as all-ordinary (ignores backup encryption).
+    move_in(&mut src, r.thread.thread_id);
+    let enc_file = src.backup_create("ambig-enc-pass").unwrap();
+    unlock(&mut target, 60_000);
+    let err_enc_on_ordinary = target
+        .backup_restore_or_hold(
+            Zeroizing::new(enc_file.content),
+            Zeroizing::new("ambig-enc-pass".into()),
+        )
+        .unwrap_err();
+    match err_enc_on_ordinary {
+        snipt_lib::error::RestoreError::AmbiguousTradeSource {
+            message,
+            count,
+            day,
+            ordinary,
+            vaulted,
+        } => {
+            assert_eq!((count, day.as_str(), ordinary, vaulted), (2, "22 Nov", 2, 0));
+            assert_eq!(
+                message,
+                "This backup matches 2 copies of a message from 22 Nov. Open that conversation, delete the copy you don't want, then restore again.",
+            );
+            assert!(!message.contains("Vault"));
+        }
+        other => panic!("expected AmbiguousTradeSource, got {other:?}"),
+    }
+
+    // Both local copies vaulted -> Vault wording, ordinary = 0, vaulted = 2.
+    target.set_threads_vaulted(&[7, 8], true).unwrap();
+    let err_all_vaulted = target
+        .backup_restore_or_hold(
+            Zeroizing::new(file.content),
+            Zeroizing::new("ambig-plain-pass".into()),
+        )
+        .unwrap_err();
+    match err_all_vaulted {
+        snipt_lib::error::RestoreError::AmbiguousTradeSource {
+            message,
+            count,
+            day,
+            ordinary,
+            vaulted,
+        } => {
+            assert_eq!((count, day.as_str(), ordinary, vaulted), (2, "22 Nov", 0, 2));
+            assert_eq!(
+                message,
+                "This backup matches 2 copies of a vaulted message from 22 Nov. Open the Vault, delete the copy you don't want, then restore again.",
+            );
+            assert!(!message.contains("AX-ZERDHA-T"));
+            assert!(!message.contains(body));
+        }
+        other => panic!("expected AmbiguousTradeSource, got {other:?}"),
+    }
+
+    // Vaulted single-message delete: refused while locked; once reserved while unlocked,
+    // locking before finish does not fail the store delete.
     let mut c = phone();
     let r1 = c.ingest_incoming(&sms("AX-HDFCBK", BANK, Some(ts)), Some(1)).unwrap();
     let r2 = c.ingest_incoming(&sms("AX-HDFCBK", "Second vaulted alert", Some(ts + 1000)), Some(2)).unwrap();
@@ -728,15 +785,20 @@ fn ordinary_ambiguous_restore_wording_and_vaulted_single_message_delete() {
 
     assert!(locked(c.reserve_delete(&[m1]).unwrap_err()));
     assert!(locked(c.delete_messages(&[m1]).unwrap_err()));
+    assert!(c.delete_reserved(&[m1]).is_err());
     assert_eq!(c.store().message_count().unwrap(), 2);
 
     unlock(&mut c, 60_000);
     let (reserved, busy) = c.reserve_delete(&[m1]).unwrap();
     assert_eq!((reserved, busy), (vec![m1], vec![]));
+    // Vault locks after Android deleted the provider row: finishing the reserved delete still succeeds.
+    c.set_vault_session(0, None).unwrap();
+    assert_eq!(c.delete_reserved(&[m1]).unwrap(), 1);
     c.release_delete(&[m1]);
-    assert_eq!(c.delete_messages(&[m1]).unwrap(), 1);
     assert_eq!(c.store().message_count().unwrap(), 1);
     assert_eq!(c.vault_thread_ids().unwrap(), vec![tid]);
+
+    unlock(&mut c, 60_000);
     assert_eq!(c.messages_page(tid, None, None).unwrap().messages.len(), 1);
 
     // Deleting the last message cleans up the empty vault thread too.
