@@ -66,6 +66,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::vault_key,
             commands::vault_pin,
             commands::vault_lock,
+            commands::vault_restore_begin,
+            commands::vault_restore_cancel,
             commands::vault_reset,
         ])
         .setup(|app, api| {

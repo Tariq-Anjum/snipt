@@ -42,6 +42,18 @@ pub use restore::{RestoreInput, RestoreOutcome, UNLOCK_TO_MERGE};
 pub use threads::{ThreadCursor, ThreadPage, ThreadRow};
 pub use vault::VaultMove;
 
+pub fn ambiguous_trade_message(count: usize, day: &str, vaulted: bool) -> String {
+    if vaulted {
+        format!(
+            "This backup matches {count} copies of a vaulted message from {day}. Open the Vault, delete the copy you don't want, then restore again."
+        )
+    } else {
+        format!(
+            "This backup matches {count} copies of a message from {day}. Open that conversation, delete the copy you don't want, then restore again."
+        )
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("sqlite: {0}")]
@@ -54,8 +66,8 @@ pub enum StoreError {
     FutureSchema(i64),
     #[error("invalid input: {0}")]
     Invalid(&'static str),
-    #[error("This backup matches {count} copies of a vaulted message from {day}. Open the Vault, delete the copy you don't want, then restore again.")]
-    AmbiguousTradeSource { count: usize, day: String },
+    #[error("{}", ambiguous_trade_message(*.count, .day, *.vaulted))]
+    AmbiguousTradeSource { count: usize, day: String, vaulted: bool },
     #[error("database file: {0}")]
     Io(std::io::Error),
 }

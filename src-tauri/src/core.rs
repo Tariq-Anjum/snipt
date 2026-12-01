@@ -578,6 +578,19 @@ impl Core {
         }
     }
 
+    /// Refuses any message belonging to a vaulted thread while the vault is locked.
+    fn guard_messages(&self, ids: &[i64]) -> CmdResult<()> {
+        if self.vault_session_open() {
+            return Ok(());
+        }
+        for &id in ids {
+            if let Some(m) = self.store.message(id)? {
+                self.guard_thread(m.sms.thread_id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The thread an outgoing message will land in, resolved like `Store::queue_outgoing` does.
     fn outgoing_thread(&self, out: &OutgoingSms) -> CmdResult<Option<i64>> {
         if let Some(t) = out.thread_id {
@@ -956,6 +969,7 @@ impl Core {
     pub fn delete_messages(&mut self, ids: &[i64]) -> CmdResult<usize> {
         check_ids(ids)?;
         self.pending_restore = None;
+        self.guard_messages(ids)?;
         Ok(self.store.delete_messages(ids)?)
     }
 
@@ -1149,6 +1163,7 @@ impl Core {
     pub fn reserve_delete(&mut self, ids: &[i64]) -> CmdResult<(Vec<i64>, Vec<i64>)> {
         check_ids(ids)?;
         self.pending_restore = None;
+        self.guard_messages(ids)?;
         let busy = self.store.handoff_open(ids)?;
         let reserved: Vec<i64> = ids.iter().copied().filter(|i| !busy.contains(i)).collect();
         self.deleting.extend(reserved.iter().copied());
@@ -1574,6 +1589,11 @@ impl Core {
             remapped_messages: o.remapped_messages,
             skipped_portfolio: o.skipped_portfolio,
         })
+    }
+
+    /// Drop and zeroize any held backup waiting for vault unlock.
+    pub fn clear_pending_restore(&mut self) {
+        self.pending_restore = None;
     }
 
     /// Restore; on Android an "unlock first" refusal holds the backup and returns Ok(None).

@@ -747,19 +747,25 @@ pub async fn backup_save<R: Runtime>(
     })
 }
 
-/// Let the user pick a backup file, then restore it with `passphrase`.
-/// A wrong passphrase surfaces as the core's decrypt error.
-#[tauri::command]
-pub async fn backup_restore_picked<R: Runtime>(
-    app: AppHandle<R>,
-    state: State<'_, AppState>,
-    passphrase: String,
-) -> Result<BackupRestored, RestoreError> {
-    let passphrase = Zeroizing::new(passphrase);
-    let picked = native(&app, picker::open)
-        .await
-        .ok_or_else(|| CmdError("backup picker failed".into()))??;
-    let Some((name, content)) = picked else {
+async fn restore_picked_with<PF, PFut, SF, SFut>(
+    state: &AppState,
+    passphrase: Zeroizing<String>,
+    pick: PF,
+    sync_widget: SF,
+) -> Result<BackupRestored, RestoreError>
+where
+    PF: FnOnce() -> PFut,
+    PFut: std::future::Future<Output = Result<Option<(String, String)>, RestoreError>>,
+    SF: FnMut(Vec<i64>) -> SFut,
+    SFut: std::future::Future<Output = Option<VaultPreviewCleanup>>,
+{
+    state
+        .run(|c| {
+            c.clear_pending_restore();
+            Ok(())
+        })
+        .await?;
+    let Some((name, content)) = pick().await? else {
         return Ok(BackupRestored {
             cancelled: true,
             name: String::new(),
@@ -775,16 +781,35 @@ pub async fn backup_restore_picked<R: Runtime>(
         })
         .await?;
     let run_cleanup = !matches!(run.result, Ok(None));
-    let report = finish_restore_sync(run, run_cleanup, cfg!(target_os = "android"), |thread_ids| {
-        sync_widget_vault(&app, thread_ids)
-    })
-    .await?;
+    let report = finish_restore_sync(run, run_cleanup, cfg!(target_os = "android"), sync_widget).await?;
     Ok(BackupRestored {
         cancelled: false,
         name,
         needs_unlock: report.is_none(),
         report,
     })
+}
+
+/// Let the user pick a backup file, then restore it with `passphrase`.
+/// A wrong passphrase surfaces as the core's decrypt error.
+#[tauri::command]
+pub async fn backup_restore_picked<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    passphrase: String,
+) -> Result<BackupRestored, RestoreError> {
+    restore_picked_with(
+        &state,
+        Zeroizing::new(passphrase),
+        || async {
+            native(&app, picker::open)
+                .await
+                .ok_or_else(|| CmdError("backup picker failed".into()))?
+                .map_err(RestoreError::from)
+        },
+        |thread_ids| sync_widget_vault(&app, thread_ids),
+    )
+    .await
 }
 
 /// Finish (proceed=true) or drop (proceed=false) a restore held for a vault unlock.
@@ -1146,5 +1171,65 @@ mod tests {
         });
         assert_eq!(called, vec![expected_ids.clone(), expected_ids]);
         let _ = CmdError("keep import".into());
+    }
+
+    #[test]
+    fn replacement_restore_cancelled_picker_drops_previous_hold() {
+        let mut core = crate::core::Core::with_capabilities(
+            Store::open_in_memory(0).unwrap(),
+            crate::core::Capabilities {
+                platform: "android",
+                ..crate::core::platform_capabilities()
+            },
+        );
+        core.set_vault_session(60_000, Some(Zeroizing::new([7; 32]))).unwrap();
+        let tid = core
+            .ingest_with_receipt(
+                &IncomingSms {
+                    sender: "HDFCBK".into(),
+                    body: "Secret bank alert".into(),
+                    timestamp_ms: Some(1_795_336_200_000),
+                    sim_slot: 0,
+                    is_known_contact: false,
+                    contact_name: None,
+                    protocol: None,
+                },
+                Some(1),
+                |_, _, _| Ok(()),
+            )
+            .unwrap()
+            .thread
+            .thread_id;
+        let backup_a = core.backup_create("pass-a").unwrap();
+        core.set_threads_vaulted(&[tid], true).unwrap();
+        core.set_vault_session(0, None).unwrap();
+
+        let state = crate::core::AppState::from_core(core);
+        let first = tauri::async_runtime::block_on(super::restore_picked_with(
+            &state,
+            Zeroizing::new("pass-a".into()),
+            || async { Ok(Some(("a.mysms.enc".into(), backup_a.content))) },
+            |_| std::future::ready(None),
+        ))
+        .unwrap();
+        assert!(!first.cancelled);
+        assert!(first.needs_unlock);
+        assert!(state.with_core(|c| Ok(c.pending_restore_present_raw())).unwrap());
+
+        // Start backup B, then cancel the file picker: previous hold A must already be dropped/zeroized.
+        let second = tauri::async_runtime::block_on(super::restore_picked_with(
+            &state,
+            Zeroizing::new("pass-b".into()),
+            || async { Ok(None) },
+            |_| std::future::ready(None),
+        ))
+        .unwrap();
+        assert!(second.cancelled);
+        assert!(!state.with_core(|c| Ok(c.pending_restore_present_raw())).unwrap());
+        let err = state
+            .with_core(|c| Ok(c.backup_restore_resume(true)))
+            .unwrap()
+            .unwrap_err();
+        assert!(err.to_string().contains("Choose the backup again"));
     }
 }

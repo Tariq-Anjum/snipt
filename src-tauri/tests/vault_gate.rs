@@ -558,17 +558,19 @@ fn ambiguous_trade_restore_clears_held_restore_and_omits_vault_content() {
     assert!(target.pending_restore_present_raw());
     unlock(&mut target, 60_000);
     let err = target.backup_restore_resume(true).unwrap_err();
-    let (message, count, day) = match err {
+    let (message, count, day, vaulted) = match err {
         snipt_lib::error::RestoreError::AmbiguousTradeSource {
             message,
             count,
             day,
-        } => (message, count, day),
+            vaulted,
+        } => (message, count, day, vaulted),
         other => panic!("expected AmbiguousTradeSource, got {other:?}"),
     };
     assert!(!target.pending_restore_present_raw());
     assert_eq!(count, 2);
     assert_eq!(day, "22 Nov");
+    assert!(vaulted);
     assert!(message.contains("2 copies of a vaulted message from 22 Nov"));
     assert!(!message.contains("AX-ZERDHA-T"));
     assert!(!message.contains(body));
@@ -602,6 +604,8 @@ fn no_delete_path_keeps_a_held_restore() {
     let mut c = phone();
     let r = c.ingest_incoming(&sms("AX-HDFCBK", BANK, None), Some(1)).unwrap();
     let msg_id = r.notification.message.sms.id;
+    let plain = c.ingest_incoming(&sms("+919800000002", "plain note", None), Some(2)).unwrap();
+    let plain_id = plain.notification.message.sms.id;
     let file = c.backup_create("restore-pass-nodelete").unwrap();
     move_in(&mut c, r.thread.thread_id);
 
@@ -623,6 +627,18 @@ fn no_delete_path_keeps_a_held_restore() {
     // Even if a delete is invoked directly while a restore is held, the hold is cleared first.
     assert!(
         c.backup_restore_or_hold(
+            Zeroizing::new(file.content.clone()),
+            Zeroizing::new("restore-pass-nodelete".into()),
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(c.pending_restore_present_raw());
+    assert!(locked(c.reserve_delete(&[msg_id]).unwrap_err()));
+    assert!(!c.pending_restore_present_raw());
+
+    assert!(
+        c.backup_restore_or_hold(
             Zeroizing::new(file.content),
             Zeroizing::new("restore-pass-nodelete".into()),
         )
@@ -630,12 +646,103 @@ fn no_delete_path_keeps_a_held_restore() {
         .is_none()
     );
     assert!(c.pending_restore_present_raw());
-    let (reserved, busy) = c.reserve_delete(&[msg_id]).unwrap();
-    assert_eq!((reserved, busy), (vec![msg_id], vec![]));
+    let (reserved, busy) = c.reserve_delete(&[plain_id]).unwrap();
+    assert_eq!((reserved, busy), (vec![plain_id], vec![]));
     assert!(!c.pending_restore_present_raw());
-    c.release_delete(&[msg_id]);
-    assert_eq!(c.delete_messages(&[msg_id]).unwrap(), 1);
+    c.release_delete(&[plain_id]);
+    assert_eq!(c.delete_messages(&[plain_id]).unwrap(), 1);
     assert!(!c.pending_restore_present_raw());
+}
+
+#[test]
+fn ordinary_ambiguous_restore_wording_and_vaulted_single_message_delete() {
+    let ts = 1_795_336_200_000_i64;
+    let body = "Nothing parsed from this text";
+    let mut src = phone();
+    let r = src.ingest_incoming(&sms("AX-ZERDHA-T", body, Some(ts)), Some(30)).unwrap();
+    let src_msg_id = r.notification.message.sms.id;
+    let legacy = serde_json::json!({
+        "stockTrades": [{
+            "id": "st-amb-ordinary", "symbol": "INFY", "exchange": "NSE", "side": "BUY",
+            "quantity": 5, "price": 1500, "fees": 0, "timestampMs": ts,
+            "source": "sms", "sourceSmsId": src_msg_id
+        }]
+    }).to_string();
+    src.import_legacy_portfolio(&legacy).unwrap();
+    let file = src.backup_create("ambig-plain-pass").unwrap();
+
+    let mut st = Store::open_in_memory(330).unwrap();
+    let raw = |id: i64, thread: i64| -> sms_types::RawSms {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "threadId": thread, "simSlot": 0, "sender": "AX-ZERDHA-T",
+            "body": body, "timestampMs": ts, "isKnownContact": false, "isOutgoing": false
+        }))
+        .unwrap()
+    };
+    st.ingest_batch(&[raw(10, 7), raw(20, 8)]).unwrap();
+    let mut target = Core::with_capabilities(
+        st,
+        Capabilities {
+            platform: "android",
+            can_send: true,
+            read_only: false,
+            ..platform_capabilities()
+        },
+    );
+    target.set_vault_key([7u8; 32]);
+
+    let err = target
+        .backup_restore_or_hold(
+            Zeroizing::new(file.content),
+            Zeroizing::new("ambig-plain-pass".into()),
+        )
+        .unwrap_err();
+    match err {
+        snipt_lib::error::RestoreError::AmbiguousTradeSource {
+            message,
+            count,
+            day,
+            vaulted,
+        } => {
+            assert_eq!(count, 2);
+            assert_eq!(day, "22 Nov");
+            assert!(!vaulted);
+            assert_eq!(
+                message,
+                "This backup matches 2 copies of a message from 22 Nov. Open that conversation, delete the copy you don't want, then restore again.",
+            );
+            assert!(!message.contains("AX-ZERDHA-T"));
+            assert!(!message.contains(body));
+            assert!(!message.contains("Vault"));
+        }
+        other => panic!("expected AmbiguousTradeSource, got {other:?}"),
+    }
+
+    // Vaulted single-message delete: refused while locked, works while unlocked.
+    let mut c = phone();
+    let r1 = c.ingest_incoming(&sms("AX-HDFCBK", BANK, Some(ts)), Some(1)).unwrap();
+    let r2 = c.ingest_incoming(&sms("AX-HDFCBK", "Second vaulted alert", Some(ts + 1000)), Some(2)).unwrap();
+    let (tid, m1, m2) = (r1.thread.thread_id, r1.notification.message.sms.id, r2.notification.message.sms.id);
+    assert_eq!(r2.thread.thread_id, tid);
+    move_in(&mut c, tid);
+
+    assert!(locked(c.reserve_delete(&[m1]).unwrap_err()));
+    assert!(locked(c.delete_messages(&[m1]).unwrap_err()));
+    assert_eq!(c.store().message_count().unwrap(), 2);
+
+    unlock(&mut c, 60_000);
+    let (reserved, busy) = c.reserve_delete(&[m1]).unwrap();
+    assert_eq!((reserved, busy), (vec![m1], vec![]));
+    c.release_delete(&[m1]);
+    assert_eq!(c.delete_messages(&[m1]).unwrap(), 1);
+    assert_eq!(c.store().message_count().unwrap(), 1);
+    assert_eq!(c.vault_thread_ids().unwrap(), vec![tid]);
+    assert_eq!(c.messages_page(tid, None, None).unwrap().messages.len(), 1);
+
+    // Deleting the last message cleans up the empty vault thread too.
+    assert_eq!(c.delete_messages(&[m2]).unwrap(), 1);
+    assert_eq!(c.store().message_count().unwrap(), 0);
+    assert!(c.vault_thread_ids().unwrap().is_empty());
 }
 
 #[test]

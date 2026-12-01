@@ -29,6 +29,8 @@ Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECU
 - `allow-vault-key`
 - `allow-vault-pin`
 - `allow-vault-lock`
+- `allow-vault-restore-begin`
+- `allow-vault-restore-cancel`
 - `allow-vault-reset`
 
 ## Permission Table
@@ -686,6 +688,58 @@ Enables the vault_reset command without any pre-configured scope.
 <td>
 
 Denies the vault_reset command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-vault-restore-begin`
+
+</td>
+<td>
+
+Enables the vault_restore_begin command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-vault-restore-begin`
+
+</td>
+<td>
+
+Denies the vault_restore_begin command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-vault-restore-cancel`
+
+</td>
+<td>
+
+Enables the vault_restore_cancel command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-vault-restore-cancel`
+
+</td>
+<td>
+
+Denies the vault_restore_cancel command without any pre-configured scope.
 
 </td>
 </tr>

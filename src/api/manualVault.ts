@@ -2,7 +2,7 @@ import { backupRestoreResume } from './backup';
 import { messagesPage } from './messages';
 import { getThread, setThreadsVaulted, vaultThreadIds, type VaultMoveOutcome } from './threads';
 import { cleanLegacyTrades } from '../engine/legacyPortfolio';
-import { biometricUnlock, vaultKey, vaultLock, vaultPin, vaultReset } from './telephony';
+import { biometricUnlock, vaultKey, vaultLock, vaultPin, vaultReset, vaultRestoreBegin, vaultRestoreCancel } from './telephony';
 import type {
   AttachmentMeta,
   Capabilities,
@@ -15,7 +15,7 @@ export interface VaultConversation {
   id: number;
   title: string;
   address: string;
-  messages: Array<{ id: number; body: string; outgoing: boolean; attachments: AttachmentMeta[] }>;
+  messages: Array<{ id: number; body: string; timestampMs?: number; outgoing: boolean; attachments: AttachmentMeta[] }>;
   unavailable?: boolean;
 }
 
@@ -40,43 +40,68 @@ export function configureVault(platform: VaultPlatform, mode: VaultMode, pin = '
     : biometricUnlock(platform, 'Set up your Snipt Vault', true);
 }
 
-export async function unlockVault(platform: VaultPlatform, mode: VaultMode, pin: string) {
+export async function unlockVault(platform: VaultPlatform, mode: VaultMode, pin: string, attemptId?: number) {
   const status = await vaultKey(platform);
   if (status.errorCode === KEY_INVALIDATED) throw new VaultError(status.error ?? 'The vault key is no longer valid.', KEY_INVALIDATED);
   if (!status.configured && mode === 'pin') throw new Error('Set a PIN in Vault settings first.');
   if (status.mode && status.mode !== mode) throw new Error('Verify your lock type in Vault settings.');
   const result = mode === 'pin'
-    ? await vaultPin(platform, pin, false)
-    : await biometricUnlock(platform, 'Unlock your Snipt Vault', !status.configured);
+    ? await vaultPin(platform, pin, false, attemptId)
+    : await biometricUnlock(platform, 'Unlock your Snipt Vault', !status.configured, attemptId);
   if (!result.ok) throw new VaultError(result.error || 'Vault unlock was cancelled.', result.errorCode);
 }
 
 export const lockNativeVault = (platform: VaultPlatform) => vaultLock(platform);
+export const beginRestoreAttempt = (platform: VaultPlatform) => vaultRestoreBegin(platform);
+export const cancelRestoreAttempt = (platform: VaultPlatform, attemptId?: number) =>
+  vaultRestoreCancel(platform, attemptId);
 
 export interface RestoreUnlockDeps {
   status: () => Promise<NativeVaultResult>;
-  unlock: typeof unlockVault;
+  beginAttempt?: () => Promise<{ attemptId: number }>;
+  cancelAttempt?: (attemptId?: number) => Promise<unknown>;
+  unlock: (platform: VaultPlatform, mode: VaultMode, pin: string, attemptId?: number) => Promise<void>;
   resume: (proceed: boolean) => Promise<RestoreReport | null>;
   lock: (platform: VaultPlatform) => Promise<unknown>;
+  onAttempt?: (attemptId: number) => void;
+  isCancelled?: () => boolean;
 }
+
+const DEFAULT_RESTORE_UNLOCK_DEPS: RestoreUnlockDeps = {
+  status: () => vaultKey('android'),
+  beginAttempt: () => beginRestoreAttempt('android'),
+  cancelAttempt: (attemptId) => cancelRestoreAttempt('android', attemptId),
+  unlock: unlockVault,
+  resume: backupRestoreResume,
+  lock: lockNativeVault,
+};
 
 /** Restore flow (Android): unlock after the backup was picked, finish the held restore, then always lock again. */
 export async function unlockAndResumeRestore(
   pin: string,
-  deps: RestoreUnlockDeps = {
-    status: () => vaultKey('android'),
-    unlock: unlockVault,
-    resume: backupRestoreResume,
-    lock: lockNativeVault,
-  },
+  deps: Partial<RestoreUnlockDeps> = {},
 ): Promise<RestoreReport | null> {
-  const status = await deps.status();
+  const resolved: RestoreUnlockDeps = {
+    ...DEFAULT_RESTORE_UNLOCK_DEPS,
+    ...deps,
+    beginAttempt: deps.unlock ? deps.beginAttempt : (deps.beginAttempt ?? DEFAULT_RESTORE_UNLOCK_DEPS.beginAttempt),
+    cancelAttempt: deps.unlock ? deps.cancelAttempt : (deps.cancelAttempt ?? DEFAULT_RESTORE_UNLOCK_DEPS.cancelAttempt),
+  };
+  const status = await resolved.status();
   if (!status.configured) throw new Error('Set up the Vault in Vault settings first, then restore again.');
+  if (resolved.isCancelled?.()) return null;
+  const attemptId = resolved.beginAttempt ? (await resolved.beginAttempt()).attemptId : undefined;
+  if (attemptId !== undefined) resolved.onAttempt?.(attemptId);
+  if (resolved.isCancelled?.()) {
+    if (attemptId !== undefined) await resolved.cancelAttempt?.(attemptId).catch(() => {});
+    return null;
+  }
   try {
-    await deps.unlock('android', status.mode === 'pin' ? 'pin' : 'biometric', pin);
-    return await deps.resume(true);
+    await resolved.unlock('android', status.mode === 'pin' ? 'pin' : 'biometric', pin, attemptId);
+    if (resolved.isCancelled?.()) return null;
+    return await resolved.resume(true);
   } finally {
-    await deps.lock('android').catch(() => {});
+    await resolved.lock('android').catch(() => {});
   }
 }
 
@@ -90,7 +115,7 @@ export async function copyConversation(thread: ThreadRow): Promise<VaultConversa
   do {
     const page = await messagesPage(thread.threadId, before, 100);
     messages.push(...page.messages.map(({ sms, attachments }) => ({
-      id: sms.id, body: sms.body, outgoing: sms.isOutgoing, attachments: attachments ?? [],
+      id: sms.id, body: sms.body, timestampMs: sms.timestampMs, outgoing: sms.isOutgoing, attachments: attachments ?? [],
     })));
     before = page.next;
   } while (before);

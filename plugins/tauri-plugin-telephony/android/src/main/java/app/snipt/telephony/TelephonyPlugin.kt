@@ -151,12 +151,19 @@ class MessagingPrefsArgs {
 class BiometricArgs {
     var reason: String = ""
     var configure: Boolean = false
+    var attemptId: Long? = null
 }
 
 @InvokeArg
 class VaultPinArgs {
     var pin: String = ""
     var configure: Boolean = false
+    var attemptId: Long? = null
+}
+
+@InvokeArg
+class VaultRestoreCancelArgs {
+    var attemptId: Long? = null
 }
 
 /**
@@ -462,7 +469,7 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun biometricUnlock(invoke: Invoke) {
         val args = invoke.parseArgs(BiometricArgs::class.java)
-        activity.runOnUiThread { vault.biometric(args.reason, args.configure) { invoke.resolve(it) } }
+        activity.runOnUiThread { vault.biometric(args.reason, args.configure, args.attemptId) { invoke.resolve(it) } }
     }
 
     @Command
@@ -475,7 +482,7 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         args.pin = ""
         Thread {
             try {
-                invoke.resolve(vault.pin(pin, args.configure))
+                invoke.resolve(vault.pin(pin, args.configure, args.attemptId))
             } finally {
                 pin.fill('\u0000')
             }
@@ -486,6 +493,19 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
     fun vaultLock(invoke: Invoke) {
         Thread {
             vault.lock(waitForCore = true)
+            invoke.resolve(JSObject().put("ok", true))
+        }.start()
+    }
+
+    @Command
+    fun vaultRestoreBegin(invoke: Invoke) =
+        invoke.resolve(JSObject().put("attemptId", vault.beginRestoreAttempt()))
+
+    @Command
+    fun vaultRestoreCancel(invoke: Invoke) {
+        val args = invoke.parseArgs(VaultRestoreCancelArgs::class.java)
+        Thread {
+            vault.cancelRestoreAttempt(args.attemptId)
             invoke.resolve(JSObject().put("ok", true))
         }.start()
     }

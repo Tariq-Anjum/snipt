@@ -236,11 +236,12 @@ pub(crate) async fn biometric_unlock<R: Runtime>(
     app: AppHandle<R>,
     reason: String,
     configure: Option<bool>,
+    attempt_id: Option<i64>,
 ) -> Result<VaultResult> {
     blocking(app, move |app| {
         app.telephony().call(
             "biometricUnlock",
-            serde_json::json!({"reason": reason, "configure": configure.unwrap_or(false)}),
+            serde_json::json!({"reason": reason, "configure": configure.unwrap_or(false), "attemptId": attempt_id}),
         )
     })
     .await
@@ -256,11 +257,12 @@ pub(crate) async fn vault_pin<R: Runtime>(
     app: AppHandle<R>,
     pin: String,
     configure: Option<bool>,
+    attempt_id: Option<i64>,
 ) -> Result<VaultResult> {
     blocking(app, move |app| {
         app.telephony().call(
             "vaultPin",
-            serde_json::json!({"pin": pin, "configure": configure.unwrap_or(false)}),
+            serde_json::json!({"pin": pin, "configure": configure.unwrap_or(false), "attemptId": attempt_id}),
         )
     })
     .await
@@ -269,6 +271,25 @@ pub(crate) async fn vault_pin<R: Runtime>(
 #[command]
 pub(crate) async fn vault_lock<R: Runtime>(app: AppHandle<R>) -> Result<Done> {
     blocking(app, move |app| app.telephony().call("vaultLock", ())).await
+}
+
+#[command]
+pub(crate) async fn vault_restore_begin<R: Runtime>(app: AppHandle<R>) -> Result<VaultAttempt> {
+    blocking(app, move |app| app.telephony().call("vaultRestoreBegin", ())).await
+}
+
+#[command]
+pub(crate) async fn vault_restore_cancel<R: Runtime>(
+    app: AppHandle<R>,
+    attempt_id: Option<i64>,
+) -> Result<Done> {
+    blocking(app, move |app| {
+        app.telephony().call(
+            "vaultRestoreCancel",
+            serde_json::json!({"attemptId": attempt_id}),
+        )
+    })
+    .await
 }
 
 #[command]

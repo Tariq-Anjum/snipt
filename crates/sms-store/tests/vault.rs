@@ -1683,12 +1683,13 @@ fn ambiguous_trade_source_refuses_the_whole_restore() {
     let msg = err.to_string();
     assert!(!msg.contains(BROKER));
     assert!(!msg.contains(body));
-    let (count, day) = match err {
-        sms_store::StoreError::AmbiguousTradeSource { count, day } => (count, day),
+    let (count, day, vaulted) = match err {
+        sms_store::StoreError::AmbiguousTradeSource { count, day, vaulted } => (count, day, vaulted),
         other => panic!("expected AmbiguousTradeSource, got {other:?}"),
     };
     assert_eq!(count, 2);
     assert_eq!(day, "22 Nov");
+    assert!(vaulted);
     assert!(msg.contains("2 copies of a vaulted message from 22 Nov"));
     assert_eq!(target.message_count().unwrap(), 2);
     assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
@@ -1709,6 +1710,51 @@ fn ambiguous_trade_source_refuses_the_whole_restore() {
     assert_eq!(ok.ingest.inserted, 0);
     assert_eq!(target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades.len(), 1);
     assert_vault_invariants(&target);
+}
+
+#[test]
+fn ordinary_ambiguous_trade_source_uses_ordinary_wording_without_vault() {
+    let ts = 1_795_336_200_001_i64;
+    let body = "Nothing parsed from this text";
+    let mut m1 = sms(10, 7, BROKER, body);
+    m1.timestamp_ms = ts;
+    let mut m2 = sms(20, 8, BROKER, body);
+    m2.timestamp_ms = ts;
+    let mut target = Store::open_in_memory(330).unwrap();
+    target.ingest_batch(&[m1, m2]).unwrap();
+
+    let mut b_msg = sms(90, 50, BROKER, body);
+    b_msg.timestamp_ms = ts;
+    let portfolio: sms_types::portfolio_data::PortfolioData = serde_json::from_value(serde_json::json!({
+        "stockTrades": [{
+            "id": "st-amb-plain", "symbol": "INFY", "exchange": "NSE", "side": "BUY",
+            "quantity": 5, "price": 1500, "fees": 0, "timestampMs": ts,
+            "source": "sms", "sourceSmsId": 90
+        }]
+    })).unwrap();
+
+    let err = target
+        .restore_merge_with_key(
+            &RestoreInput { messages: &[b_msg], ..Default::default() },
+            Some(&portfolio),
+            None,
+            None,
+        )
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(!msg.contains(BROKER));
+    assert!(!msg.contains(body));
+    assert!(!msg.contains("Vault"));
+    assert_eq!(
+        msg,
+        "This backup matches 2 copies of a message from 22 Nov. Open that conversation, delete the copy you don't want, then restore again.",
+    );
+    match err {
+        sms_store::StoreError::AmbiguousTradeSource { count, day, vaulted } => {
+            assert_eq!((count, day.as_str(), vaulted), (2, "22 Nov", false));
+        }
+        other => panic!("expected AmbiguousTradeSource, got {other:?}"),
+    }
 }
 
 #[test]

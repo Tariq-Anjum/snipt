@@ -22,6 +22,7 @@ import {
   type RestoreReport,
 } from '../api';
 import {
+  cancelRestoreAttempt,
   lockNativeVault,
   restoreUnlockMode,
   unlockAndResumeRestore,
@@ -53,10 +54,12 @@ const MAX_BACKUP_FILE_BYTES = 64 * 1024 * 1024;
 const NEEDS_UNLOCK_MESSAGE =
   'Some messages in this backup are already in your Vault. Unlock the Vault to finish restoring. Nothing has been restored yet.';
 
-export function formatAmbiguousTradeMessage(count: number, day: string): string {
+export function formatAmbiguousTradeMessage(count: number, day: string, vaulted = true): string {
   const copies = count > 0 ? count : 'multiple';
   const when = day ? ` from ${day}` : '';
-  return `This backup matches ${copies} copies of a vaulted message${when}. Open the Vault, delete the copy you don't want, then restore again.`;
+  return vaulted
+    ? `This backup matches ${copies} copies of a vaulted message${when}. Open the Vault, delete the copy you don't want, then restore again.`
+    : `This backup matches ${copies} copies of a message${when}. Open that conversation, delete the copy you don't want, then restore again.`;
 }
 
 export interface RestoreUiState {
@@ -165,12 +168,20 @@ export function CloudBackupSection({
   const [ui, dispatch] = useReducer(restoreUiReducer, INITIAL_RESTORE_UI_STATE);
   const pendingRef = useRef(false);
   const restoreUnlockingRef = useRef(false);
+  const restoreAttemptIdRef = useRef<number | undefined>(undefined);
+  const restoreCancelledRef = useRef(false);
   pendingRef.current = ui.vaultRestore !== null;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const clearRestoreSession = () => {
-      if (restoreUnlockingRef.current) void lockNativeVault('android').catch(() => {});
+      restoreCancelledRef.current = true;
+      const attemptId = restoreAttemptIdRef.current;
+      restoreAttemptIdRef.current = undefined;
+      if (restoreUnlockingRef.current || attemptId !== undefined) {
+        void cancelRestoreAttempt('android', attemptId).catch(() => {});
+        void lockNativeVault('android').catch(() => {});
+      }
       if (pendingRef.current || restoreUnlockingRef.current) void backupRestoreResume(false).catch(() => {});
     };
     const onVisibility = () => {
@@ -295,8 +306,8 @@ export function CloudBackupSection({
     if (err instanceof AmbiguousTradeSourceError) {
       dispatch({
         type: 'SET_ERROR',
-        message: formatAmbiguousTradeMessage(err.count, err.day),
-        showOpenVault: true,
+        message: formatAmbiguousTradeMessage(err.count, err.day, err.vaulted),
+        showOpenVault: err.vaulted,
         clearPanel: true,
       });
       return;
@@ -338,9 +349,17 @@ export function CloudBackupSection({
     if (!ui.vaultRestore) return;
     const restoreName = ui.vaultRestore.name;
     dispatch({ type: 'START_OP' });
+    restoreCancelledRef.current = false;
+    restoreAttemptIdRef.current = undefined;
     restoreUnlockingRef.current = true;
     try {
-      const report = await unlockAndResumeRestore(vaultPin);
+      const report = await unlockAndResumeRestore(vaultPin, {
+        onAttempt: (id) => {
+          restoreAttemptIdRef.current = id;
+        },
+        isCancelled: () => restoreCancelledRef.current,
+      });
+      if (restoreCancelledRef.current) return;
       if (report) {
         onRestored(report);
         dispatch({ type: 'RESTORE_SUCCEEDED', message: restoredMessage(report, restoreName) });
@@ -351,17 +370,24 @@ export function CloudBackupSection({
         });
       }
     } catch (err) {
-      dispatchRestoreError(err, true);
+      if (!restoreCancelledRef.current) dispatchRestoreError(err, true);
     } finally {
       restoreUnlockingRef.current = false;
+      restoreAttemptIdRef.current = undefined;
       setVaultPin('');
       dispatch({ type: 'SET_BUSY', busy: false });
     }
   };
 
   const handleVaultRestoreCancel = () => {
+    restoreCancelledRef.current = true;
+    const attemptId = restoreAttemptIdRef.current;
+    restoreAttemptIdRef.current = undefined;
     void backupRestoreResume(false).catch(() => {});
-    if (restoreUnlockingRef.current) void lockNativeVault('android').catch(() => {});
+    if (restoreUnlockingRef.current || attemptId !== undefined) {
+      void cancelRestoreAttempt('android', attemptId).catch(() => {});
+      void lockNativeVault('android').catch(() => {});
+    }
     setVaultPin('');
     dispatch({ type: 'CANCEL_RESTORE' });
   };

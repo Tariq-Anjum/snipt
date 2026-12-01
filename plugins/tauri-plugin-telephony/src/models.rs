@@ -290,6 +290,12 @@ pub struct VaultResult {
     pub value: Option<String>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultAttempt {
+    pub attempt_id: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::Compose;

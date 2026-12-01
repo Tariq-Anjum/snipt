@@ -121,3 +121,90 @@ test('unlockAndResumeRestore unlocks, resumes, locks, and handles errors and amb
   const src = readFileSync(new URL('./manualVault.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /deleteMessages|deleteDuplicateCandidate|keepUnlocked/);
 });
+
+test('cancel during restore unlock never installs key, never resumes, and stays locked', async () => {
+  // (1) Cancel arrives while native auth is in flight; when auth succeeds later, native gate discards key without installing.
+  let installedKey: string | null = null;
+  let sessionLocked = true;
+  const cancelledAttempts = new Set<number>();
+  let currentAttempt = 0;
+  let cancelledInUi = false;
+  let resumeCalled = false;
+
+  let resolveAuth!: () => void;
+  const authDone = new Promise<void>((r) => { resolveAuth = r; });
+
+  const flow = unlockAndResumeRestore('123456', {
+    status: async () => ({ ok: false, configured: true, mode: 'pin' }),
+    beginAttempt: async () => ({ attemptId: ++currentAttempt }),
+    cancelAttempt: async (id) => {
+      if (id !== undefined) cancelledAttempts.add(id);
+      sessionLocked = true;
+      installedKey = null;
+    },
+    onAttempt: () => {
+      // Simulate user leaving / cancelling while auth is in flight.
+      cancelledInUi = true;
+      cancelledAttempts.add(currentAttempt);
+      sessionLocked = true;
+    },
+    isCancelled: () => cancelledInUi,
+    unlock: async (_p, _m, _pin, attemptId) => {
+      await authDone;
+      // Atomic native check-and-install before installing derived key.
+      if (attemptId !== undefined && (attemptId !== currentAttempt || cancelledAttempts.has(attemptId))) {
+        throw new Error('Restore unlock was cancelled');
+      }
+      installedKey = 'derived-vault-key';
+      sessionLocked = false;
+    },
+    resume: async () => {
+      resumeCalled = true;
+      return SAMPLE_REPORT;
+    },
+    lock: async () => {
+      sessionLocked = true;
+      installedKey = null;
+    },
+  });
+
+  // Auth finishes after cancel already happened.
+  resolveAuth();
+  const result = await flow;
+  assert.equal(result, null);
+  assert.equal(installedKey, null);
+  assert.equal(resumeCalled, false);
+  assert.equal(sessionLocked, true);
+
+  // (2) Even if auth succeeds while cancelled only in native gate (UI hadn't checked yet), native check prevents install & resume.
+  let nativeCancelled = false;
+  let resumed2 = false;
+  let key2: string | null = null;
+  let locked2 = true;
+  await assert.rejects(
+    unlockAndResumeRestore('123456', {
+      status: async () => ({ ok: false, configured: true, mode: 'biometric' }),
+      beginAttempt: async () => ({ attemptId: 42 }),
+      unlock: async (_p, _m, _pin, attemptId) => {
+        nativeCancelled = true; // cancelled mid-auth
+        if (nativeCancelled && attemptId === 42) {
+          throw new Error('Restore unlock was cancelled');
+        }
+        key2 = 'derived-vault-key';
+        locked2 = false;
+      },
+      resume: async () => {
+        resumed2 = true;
+        return SAMPLE_REPORT;
+      },
+      lock: async () => {
+        locked2 = true;
+        key2 = null;
+      },
+    }),
+    /cancelled/,
+  );
+  assert.equal(key2, null);
+  assert.equal(resumed2, false);
+  assert.equal(locked2, true);
+});

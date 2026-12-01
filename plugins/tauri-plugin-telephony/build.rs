@@ -27,6 +27,8 @@ const COMMANDS: &[&str] = &[
     "vault_key",
     "vault_pin",
     "vault_lock",
+    "vault_restore_begin",
+    "vault_restore_cancel",
     "vault_reset",
 ];
 

@@ -64,6 +64,7 @@ pub enum RestoreError {
         message: String,
         count: usize,
         day: String,
+        vaulted: bool,
     },
     #[serde(rename = "error")]
     Message { message: String },
@@ -95,8 +96,8 @@ impl From<sms_store::StoreError> for RestoreError {
     fn from(e: sms_store::StoreError) -> Self {
         let message = e.to_string();
         match e {
-            sms_store::StoreError::AmbiguousTradeSource { count, day } => {
-                Self::AmbiguousTradeSource { message, count, day }
+            sms_store::StoreError::AmbiguousTradeSource { count, day, vaulted } => {
+                Self::AmbiguousTradeSource { message, count, day, vaulted }
             }
             _ => Self::Message { message },
         }

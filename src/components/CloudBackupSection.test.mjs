@@ -20,6 +20,7 @@ test('CloudBackupSection has no chooser, no delete path, and cancels/locks on un
   assert.ok(src.includes('unlockAndResumeRestore('), 'must call unlockAndResumeRestore');
   assert.ok(src.includes('backupRestoreResume(false)'), 'must call backupRestoreResume(false) on cancel/unmount');
   assert.ok(src.includes('lockNativeVault('), 'must lock restore-scoped session on cancel/unmount/hide');
+  assert.ok(src.includes('cancelRestoreAttempt('), 'must cancel native restore attempt on cancel/unmount');
   assert.ok(src.includes('AmbiguousTradeSourceError'), 'must handle AmbiguousTradeSourceError');
 
   assert.doesNotMatch(
@@ -111,4 +112,26 @@ test('ambiguity error clears held restore panel, renders count + day only withou
   const clearedByInput = restoreUiReducer(state, { type: 'SET_ERROR', message: null });
   assert.equal(clearedByInput.errorMessage, null);
   assert.equal(clearedByInput.showOpenVault, false);
+
+  // Ordinary duplicate message wording omits Vault and hides Open Vault button.
+  const ordinaryErr = new AmbiguousTradeSourceError(
+    formatAmbiguousTradeMessage(2, '12 Nov', false),
+    2,
+    '12 Nov',
+    false,
+  );
+  const ordinaryState = restoreUiReducer(INITIAL_RESTORE_UI_STATE, {
+    type: 'SET_ERROR',
+    message: formatAmbiguousTradeMessage(ordinaryErr.count, ordinaryErr.day, ordinaryErr.vaulted),
+    showOpenVault: ordinaryErr.vaulted,
+    clearPanel: true,
+  });
+  assert.equal(
+    ordinaryState.errorMessage,
+    'This backup matches 2 copies of a message from 12 Nov. Open that conversation, delete the copy you don\'t want, then restore again.',
+  );
+  assert.equal(ordinaryState.showOpenVault, false);
+  const ordinaryHtml = renderPanels(ordinaryState, () => {});
+  assert.match(ordinaryHtml, /Open that conversation, delete the copy you don&#x27;t want, then restore again\./);
+  assert.doesNotMatch(ordinaryHtml, /Open Vault|vaulted/);
 });

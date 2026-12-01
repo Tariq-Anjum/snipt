@@ -293,13 +293,19 @@ function vaultCommand(
     Promise.resolve({ ok: false, error: 'Device vault requires Android' });
 }
 
-export const biometricUnlock = (p: Capabilities['platform'], reason: string, configure = false) =>
-  vaultCommand(p, 'biometric_unlock', { reason, configure });
+export const biometricUnlock = (p: Capabilities['platform'], reason: string, configure = false, attemptId?: number) =>
+  vaultCommand(p, 'biometric_unlock', attemptId === undefined ? { reason, configure } : { reason, configure, attemptId });
 /** Checks the availability of the native key; key bytes stay in Android. */
 export const vaultKey = (p: Capabilities['platform']) => vaultCommand(p, 'vault_key');
-export const vaultPin = (p: Capabilities['platform'], pin: string, configure = false) =>
-  vaultCommand(p, 'vault_pin', { pin, configure });
+export const vaultPin = (p: Capabilities['platform'], pin: string, configure = false, attemptId?: number) =>
+  vaultCommand(p, 'vault_pin', attemptId === undefined ? { pin, configure } : { pin, configure, attemptId });
 export const vaultLock = (p: Capabilities['platform']) => vaultCommand(p, 'vault_lock');
+export const vaultRestoreBegin = (p: Capabilities['platform']): Promise<{ attemptId: number }> =>
+  onAndroid(p) ? call<{ attemptId: number }>('plugin:telephony|vault_restore_begin') : Promise.resolve({ attemptId: 0 });
+export const vaultRestoreCancel = (p: Capabilities['platform'], attemptId?: number): Promise<NativeVaultResult> =>
+  onAndroid(p)
+    ? call<NativeVaultResult>('plugin:telephony|vault_restore_cancel', attemptId === undefined ? {} : { attemptId })
+    : Promise.resolve({ ok: false, error: 'Device vault requires Android' });
 /**
  * Erases the device vault key after an explicit native confirmation dialog. On a phone with no screen lock the
  * vault PIN is required (`vault_pin_required` asks for it, `vault_lock_required` when no PIN exists either).

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { LockKeyhole } from 'lucide-react';
+import { LockKeyhole, Trash2 } from 'lucide-react';
 import { acquireVaultSecure, openSmsConversation } from '../api/telephony';
+import { deleteMessages } from '../api/messages';
 import { vaultMigrationPending } from '../api/threads';
 import { portfolioData } from '../api/finance';
 import { StocksView } from './StocksView';
 import type { PortfolioData } from '../engine/portfolioData';
 import { MmsAttachments } from './MmsAttachments';
+import { formatFullDateTime } from '../utils/format';
 import {
   KEY_INVALIDATED, PIN_REQUIRED, VaultError, lockNativeVault, openVault, removeFromVault, resetVault, saveToVault, unlockVault,
   type VaultConversation,
@@ -129,6 +131,14 @@ export function ManualVault({ platform, lock, pending, onChanged, onMoving, onLo
     }
   }
 
+  async function deleteVaultMessage(messageId: number): Promise<string[]> {
+    const result = await deleteMessages([messageId]);
+    if (result.deleted > 0) onChanged();
+    return result.failedIds.length > 0
+      ? ['Could not delete the message from the system SMS store; it is kept. Try again.']
+      : [];
+  }
+
   async function reset() {
     setBusy(true);
     setError('');
@@ -174,24 +184,14 @@ export function ManualVault({ platform, lock, pending, onChanged, onMoving, onLo
               <p className="text-slate-600 dark:text-slate-300">Snipt encrypts saved messages. Google Messages and the Android SMS store can still have copies. Open the conversation in your default SMS app to delete its copies.</p>
               {entries.length === 0 && <p>No saved conversations.</p>}
               {entries.map((entry) => (
-                <details key={entry.id} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3">
-                  <summary className="cursor-pointer font-semibold">{entry.title}</summary>
-                  {entry.unavailable && <p className="mt-2">These messages need the vault key from the original Snipt installation.</p>}
-                  {entry.messages.map((message) => (
-                    <div key={message.id} className="mt-2">
-                      <p className="whitespace-pre-wrap break-words">{message.outgoing ? 'You: ' : ''}{message.body}</p>
-                      {message.attachments.length > 0 && <MmsAttachments attachments={message.attachments} />}
-                    </div>
-                  ))}
-                  <div className="mt-3 flex flex-wrap gap-3">
-                    <button type="button" className="font-semibold"
-                      onClick={() => void openSmsConversation(platform, entry.address).catch((err) => setError(String(err)))}>
-                      {entry.address && !entry.address.startsWith('companion:') ? 'Open in default SMS app' : 'Open default SMS app'}
-                    </button>
-                    {!entry.unavailable && <button type="button" disabled={busy} onClick={() => void update(() => removeFromVault(entry.id))}
-                      className="font-semibold text-red-700 dark:text-red-300">Remove from vault</button>}
-                  </div>
-                </details>
+                <VaultConversationCard
+                  key={entry.id}
+                  entry={entry}
+                  busy={busy}
+                  onOpenSms={() => void openSmsConversation(platform, entry.address).catch((err) => setError(String(err)))}
+                  onDeleteMessage={(id) => void update(() => deleteVaultMessage(id))}
+                  onRemove={() => void update(() => removeFromVault(entry.id))}
+                />
               ))}
             </>}
           </>
@@ -237,4 +237,46 @@ function VaultStocks() {
   if (!data) return <p role="status">Loading stocks and holdings…</p>;
   const ltpMap = Object.fromEntries(Object.entries(data.stockLtp).map(([symbol, quote]) => [symbol, quote.price]));
   return <StocksView trades={data.stockTrades.filter((trade) => !trade.hidden)} ltpMap={ltpMap} />;
+}
+
+export function VaultConversationCard({ entry, busy, onOpenSms, onDeleteMessage, onRemove }: {
+  entry: VaultConversation;
+  busy: boolean;
+  onOpenSms: () => void;
+  onDeleteMessage: (messageId: number) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <details className="rounded-xl border border-slate-200 dark:border-slate-700 p-3">
+      <summary className="cursor-pointer font-semibold">{entry.title}</summary>
+      {entry.unavailable && <p className="mt-2">These messages need the vault key from the original Snipt installation.</p>}
+      {entry.messages.map((message) => (
+        <div key={message.id} className="mt-2">
+          <p className="whitespace-pre-wrap break-words">{message.outgoing ? 'You: ' : ''}{message.body}</p>
+          {message.attachments.length > 0 && <MmsAttachments attachments={message.attachments} />}
+          <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+            {message.timestampMs !== undefined && (
+              <span className="font-mono tabular-nums">{formatFullDateTime(message.timestampMs)}</span>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDeleteMessage(message.id)}
+              aria-label={`Delete message ${message.id}`}
+              className="p-1 rounded text-slate-400 hover:text-red-600 disabled:opacity-50 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      ))}
+      <div className="mt-3 flex flex-wrap gap-3">
+        <button type="button" className="font-semibold" onClick={onOpenSms}>
+          {entry.address && !entry.address.startsWith('companion:') ? 'Open in default SMS app' : 'Open default SMS app'}
+        </button>
+        {!entry.unavailable && <button type="button" disabled={busy} onClick={onRemove}
+          className="font-semibold text-red-700 dark:text-red-300">Remove from vault</button>}
+      </div>
+    </details>
+  );
 }

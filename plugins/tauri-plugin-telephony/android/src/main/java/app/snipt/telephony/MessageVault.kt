@@ -37,6 +37,13 @@ class MessageVault(private val activity: Activity) {
     private var unlockDeadline = 0L
     private var promptInFlight = false
     private var credentialResult: (() -> Unit)? = null
+    private var credentialCancel: (() -> Unit)? = null
+    private var credentialAttemptId: Long? = null
+    private val attemptLock = Any()
+    private var nextRestoreAttemptId = 0L
+    private var activeRestoreAttemptId: Long? = null
+    private var restoreAttemptCancelled = false
+    private var restoreCancelSignal: CancellationSignal? = null
     @Volatile private var foreground = true
     private var sessionOpen = false
 
@@ -58,9 +65,53 @@ class MessageVault(private val activity: Activity) {
 
     fun resume() {
         foreground = true
-        credentialResult?.invoke()
-        credentialResult = null
+        val pending = synchronized(attemptLock) {
+            credentialResult?.also {
+                credentialResult = null
+                credentialCancel = null
+                credentialAttemptId = null
+            }
+        }
+        pending?.invoke()
     }
+
+    fun beginRestoreAttempt(): Long = synchronized(attemptLock) {
+        nextRestoreAttemptId += 1
+        val id = nextRestoreAttemptId
+        activeRestoreAttemptId = id
+        restoreAttemptCancelled = false
+        restoreCancelSignal = null
+        id
+    }
+
+    fun cancelRestoreAttempt(attemptId: Long?) {
+        var signal: CancellationSignal? = null
+        var cancelPending: (() -> Unit)? = null
+        val shouldLock: Boolean
+        synchronized(attemptLock) {
+            shouldLock = attemptId == null || activeRestoreAttemptId == attemptId
+            if (shouldLock && activeRestoreAttemptId != null) {
+                restoreAttemptCancelled = true
+                signal = restoreCancelSignal
+                restoreCancelSignal = null
+                if (attemptId == null || credentialAttemptId == attemptId) {
+                    credentialResult = null
+                    credentialAttemptId = null
+                    cancelPending = credentialCancel
+                    credentialCancel = null
+                }
+            }
+        }
+        signal?.cancel()
+        cancelPending?.invoke()
+        if (shouldLock) lock(waitForCore = true)
+    }
+
+    private fun isAttemptActiveLocked(attemptId: Long): Boolean =
+        activeRestoreAttemptId == attemptId && !restoreAttemptCancelled
+
+    private fun isAttemptActive(attemptId: Long): Boolean =
+        synchronized(attemptLock) { isAttemptActiveLocked(attemptId) }
 
     @Synchronized
     fun lock(waitForCore: Boolean = false) {
@@ -83,21 +134,37 @@ class MessageVault(private val activity: Activity) {
         currentKey()
     }
 
-    private fun install(key: ByteArray) {
+    private fun install(key: ByteArray, attemptId: Long? = null): Boolean {
+        if (attemptId != null && !isAttemptActive(attemptId)) return false
         lock()
         val wrapped = checkNotNull(prefs.getString("wrapped", null))
-        check(NativeCore.openVaultSession(activity.applicationContext, UNLOCK_MS, key, wrapped))
+        // Check-and-install is atomic under attemptLock so a late auth never opens the core after cancel.
+        val opened = synchronized(attemptLock) {
+            if (attemptId != null && !isAttemptActiveLocked(attemptId)) return@synchronized false
+            check(NativeCore.openVaultSession(activity.applicationContext, UNLOCK_MS, key, wrapped))
+            true
+        }
+        if (!opened) return false
         sessionOpen = true
         if (!foreground) {
             lock()
             error("Vault no longer in foreground")
         }
+        if (attemptId != null && !isAttemptActive(attemptId)) {
+            lock()
+            return false
+        }
         unlocked = key.copyOf()
         unlockDeadline = SystemClock.elapsedRealtime() + UNLOCK_MS
         handler.postDelayed(expire, UNLOCK_MS)
+        return true
     }
 
-    fun biometric(reason: String, configure: Boolean, done: (JSObject) -> Unit) {
+    fun biometric(reason: String, configure: Boolean, attemptId: Long? = null, done: (JSObject) -> Unit) {
+        if (attemptId != null && !isAttemptActive(attemptId)) {
+            done(failure("Restore unlock was cancelled"))
+            return
+        }
         val mode = prefs.getString("mode", null)
         if (mode == BIOMETRIC && !deviceSecured()) {
             done(invalidated())
@@ -107,7 +174,7 @@ class MessageVault(private val activity: Activity) {
             done(failure("A device lock is not configured for the vault"))
             return
         }
-        authenticate(reason, false, done) { finishBiometric(configure) }
+        authenticate(reason, false, attemptId, done) { finishBiometric(configure, attemptId) }
     }
 
     /**
@@ -122,10 +189,24 @@ class MessageVault(private val activity: Activity) {
      * strong biometric or credential check ([requireAuthentication]), the key is non-exportable, and the
      * unwrap below happens only inside this success callback.
      */
-    private fun authenticate(reason: String, credentialOnly: Boolean, done: (JSObject) -> Unit, finish: () -> JSObject) {
+    private fun authenticate(
+        reason: String,
+        credentialOnly: Boolean,
+        attemptId: Long?,
+        done: (JSObject) -> Unit,
+        finish: () -> JSObject,
+    ) {
         if (promptInFlight) {
             done(failure("An unlock prompt is already open"))
             return
+        }
+        val signal = CancellationSignal()
+        synchronized(attemptLock) {
+            if (attemptId != null && !isAttemptActiveLocked(attemptId)) {
+                done(failure("Restore unlock was cancelled"))
+                return
+            }
+            if (attemptId != null) restoreCancelSignal = signal
         }
         val prompt = BiometricPrompt.Builder(activity)
             .setTitle(reason.trim().take(120).ifBlank { activity.getString(R.string.snipt_vault_unlock) })
@@ -139,24 +220,33 @@ class MessageVault(private val activity: Activity) {
         }
         promptInFlight = true
         try {
-            prompt.build().authenticate(CancellationSignal(), activity.mainExecutor,
+            prompt.build().authenticate(signal, activity.mainExecutor,
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationError(code: Int, error: CharSequence) {
+                        synchronized(attemptLock) {
+                            if (restoreCancelSignal === signal) restoreCancelSignal = null
+                        }
                         promptInFlight = false
                         done(failure(error.toString()))
                     }
 
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                        authenticated(done, finish)
+                        synchronized(attemptLock) {
+                            if (restoreCancelSignal === signal) restoreCancelSignal = null
+                        }
+                        authenticated(attemptId, done, finish)
                     }
                 })
         } catch (_: Exception) {
+            synchronized(attemptLock) {
+                if (restoreCancelSignal === signal) restoreCancelSignal = null
+            }
             promptInFlight = false
             done(failure("Device authentication is unavailable"))
         }
     }
 
-    private fun authenticated(done: (JSObject) -> Unit, finish: () -> JSObject) {
+    private fun authenticated(attemptId: Long?, done: (JSObject) -> Unit, finish: () -> JSObject) {
         val complete: () -> Unit = {
             Thread {
                 val result = finish()
@@ -166,15 +256,41 @@ class MessageVault(private val activity: Activity) {
                 }
             }.start()
         }
+        if (attemptId != null && !isAttemptActive(attemptId)) {
+            promptInFlight = false
+            done(failure("Restore unlock was cancelled"))
+            return
+        }
         if (foreground) {
             complete()
             return
         }
         // A separate device-credential screen can return its result before Snipt resumes.
-        credentialResult = complete
+        synchronized(attemptLock) {
+            if (attemptId != null && !isAttemptActiveLocked(attemptId)) {
+                promptInFlight = false
+                done(failure("Restore unlock was cancelled"))
+                return
+            }
+            credentialResult = complete
+            credentialAttemptId = attemptId
+            credentialCancel = {
+                handler.post {
+                    promptInFlight = false
+                    done(failure("Restore unlock was cancelled"))
+                }
+            }
+        }
         handler.postDelayed({
-            if (credentialResult === complete) {
-                credentialResult = null
+            val expired = synchronized(attemptLock) {
+                if (credentialResult === complete) {
+                    credentialResult = null
+                    credentialAttemptId = null
+                    credentialCancel = null
+                    true
+                } else false
+            }
+            if (expired) {
                 promptInFlight = false
                 done(failure("Open Snipt to finish unlocking the vault"))
             }
@@ -182,12 +298,13 @@ class MessageVault(private val activity: Activity) {
     }
 
     @Synchronized
-    private fun finishBiometric(configure: Boolean): JSObject = operation {
+    private fun finishBiometric(configure: Boolean, attemptId: Long? = null): JSObject = operation {
+        if (attemptId != null && !isAttemptActive(attemptId)) return@operation failure("Restore unlock was cancelled")
         val mode = prefs.getString("mode", null)
-        if (mode == BIOMETRIC) {
+        val installed = if (mode == BIOMETRIC) {
             val key = open(keystoreKey(BIOMETRIC), read("wrapped"))
             try {
-                install(key)
+                install(key, attemptId)
             } finally {
                 key.fill(0)
             }
@@ -195,21 +312,24 @@ class MessageVault(private val activity: Activity) {
             if (mode != null && (!configure || currentKey() == null)) return@operation failure("Unlock the current vault first")
             val key = currentKey()?.copyOf() ?: randomBytes(32)
             try {
-                save(BIOMETRIC, seal(keystoreKey(BIOMETRIC), key))
-                install(key)
+                if (attemptId != null && !isAttemptActive(attemptId)) false
+                else {
+                    save(BIOMETRIC, seal(keystoreKey(BIOMETRIC), key))
+                    install(key, attemptId)
+                }
             } finally {
                 key.fill(0)
             }
         }
-        status()
+        if (!installed) failure("Restore unlock was cancelled") else status()
     }
 
     @Synchronized
-    fun pin(pin: CharArray, configure: Boolean): JSObject = operation {
+    fun pin(pin: CharArray, configure: Boolean, attemptId: Long? = null): JSObject = operation {
         if (pin.size !in 6..32 || pin.any { it !in '0'..'9' }) {
             return@operation failure("Use 6 to 32 digits for the vault PIN")
         }
-        if (configure) setupPin(pin) else unlockPin(pin)
+        if (configure) setupPin(pin) else unlockPin(pin, attemptId = attemptId)
     }
 
     private fun setupPin(pin: CharArray): JSObject {
@@ -268,7 +388,7 @@ class MessageVault(private val activity: Activity) {
             }.start()
         } else {
             pin.fill('\u0000')
-            authenticate(activity.getString(R.string.snipt_vault_reset), true, done) { finishReset() }
+            authenticate(activity.getString(R.string.snipt_vault_reset), true, null, done) { finishReset() }
         }
     }
 
@@ -283,7 +403,8 @@ class MessageVault(private val activity: Activity) {
         JSObject().put("ok", true)
     }
 
-    private fun unlockPin(pin: CharArray, installSession: Boolean = true): JSObject {
+    private fun unlockPin(pin: CharArray, installSession: Boolean = true, attemptId: Long? = null): JSObject {
+        if (attemptId != null && !isAttemptActive(attemptId)) return failure("Restore unlock was cancelled")
         if (prefs.getString("mode", null) != PIN) return failure("A vault PIN is not configured")
         if (backoffRemaining() > 0) return failure("Wait before trying your PIN again")
         val attempts = (prefs.getInt("attempts", 0) + 1).coerceAtMost(20)
@@ -304,7 +425,7 @@ class MessageVault(private val activity: Activity) {
             try {
                 check(clearBackoff(prefs.edit()).commit())
                 if (!installSession) return JSObject().put("ok", true)
-                install(key)
+                if (!install(key, attemptId)) return failure("Restore unlock was cancelled")
                 return status()
             } finally {
                 key.fill(0)

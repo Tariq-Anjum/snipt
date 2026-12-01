@@ -281,6 +281,10 @@ pub(crate) fn recompute_thread(conn: &Connection, thread_id: i64) -> Result<()> 
             "DELETE FROM archived_threads WHERE thread_id = ?1",
             [thread_id],
         )?;
+        conn.execute(
+            "DELETE FROM vault_threads WHERE thread_id = ?1",
+            [thread_id],
+        )?;
         return Ok(());
     }
     let tab = latest_inbox_tab(conn, thread_id)?;

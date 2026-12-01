@@ -397,9 +397,23 @@ impl Store {
             let ts_ms: i64 = tx
                 .prepare_cached("SELECT ts_ms FROM messages WHERE id = ?1")?
                 .query_row([cands[0].0], |r| r.get(0))?;
+            let mut vaulted = encrypted(m_id).is_some();
+            if !vaulted {
+                for &(id, thread_id) in cands {
+                    if crate::vault::is_vaulted(&tx, thread_id)?
+                        || tx
+                            .prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND vault_record IS NOT NULL")?
+                            .exists([id])?
+                    {
+                        vaulted = true;
+                        break;
+                    }
+                }
+            }
             return Err(StoreError::AmbiguousTradeSource {
                 count: cands.len(),
                 day: format_day(ts_ms, self.tz_offset_min),
+                vaulted,
             });
         }
 
