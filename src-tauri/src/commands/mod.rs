@@ -354,11 +354,6 @@ pub async fn vault_migration_pending(state: State<'_, AppState>) -> CmdResult<bo
 }
 
 #[tauri::command]
-pub async fn vault_session_open(state: State<'_, AppState>) -> CmdResult<bool> {
-    state.run(|c| Ok(c.vault_session_open())).await
-}
-
-#[tauri::command]
 pub async fn vault_thread_ids(state: State<'_, AppState>) -> CmdResult<Vec<i64>> {
     state.run(|c| c.vault_thread_ids()).await
 }
@@ -872,7 +867,6 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         set_threads_vaulted,
         vault_thread_ids,
         vault_migration_pending,
-        vault_session_open,
         block,
         delete_messages,
         get_thread,
@@ -921,7 +915,6 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         set_threads_vaulted,
         vault_thread_ids,
         vault_migration_pending,
-        vault_session_open,
         block,
         delete_messages,
         get_thread,

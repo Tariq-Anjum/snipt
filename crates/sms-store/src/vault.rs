@@ -436,24 +436,6 @@ pub(crate) fn sealed_body(
     }
 }
 
-pub(crate) fn sealed_preview(conn: &Connection, json: &str, key: &Key) -> Result<String> {
-    let record: VaultRecord = serde_json::from_str(json)?;
-    match open_record::<Content>(
-        conn,
-        &record,
-        &aad(record.message_id, record.thread_id, None),
-        key,
-    ) {
-        Ok(content) => Ok(crate::threads::make_preview(
-            &content.body,
-            content.otp.as_ref().map(|o| o.code.as_str()),
-        )),
-        Err(StoreError::VaultCipher(_))
-        | Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => Ok(String::new()),
-        Err(e) => Err(e),
-    }
-}
-
 pub(crate) fn archive_trades(
     conn: &Connection,
     v: &VaultMessage,

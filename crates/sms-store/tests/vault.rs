@@ -1671,7 +1671,7 @@ fn ambiguous_trade_source_refuses_the_whole_restore() {
     assert_eq!(target.message_count().unwrap(), 2);
     assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
 
-    // Unlocked: refused with typed AmbiguousTradeSource carrying both candidates and nothing changed.
+    // Unlocked: refused with typed AmbiguousTradeSource carrying count + day only, and nothing changed.
     let err = target
         .restore_merge_with_key(
             &RestoreInput { messages: std::slice::from_ref(&b_msg), ..Default::default() },
@@ -1680,31 +1680,23 @@ fn ambiguous_trade_source_refuses_the_whole_restore() {
             Some(&key),
         )
         .unwrap_err();
-    assert!(err.to_string().contains(sms_store::AMBIGUOUS_TRADE_SOURCE));
-    let candidates = match err {
-        sms_store::StoreError::AmbiguousTradeSource(c) => c,
+    let msg = err.to_string();
+    assert!(!msg.contains(BROKER));
+    assert!(!msg.contains(body));
+    let (count, day) = match err {
+        sms_store::StoreError::AmbiguousTradeSource { count, day } => (count, day),
         other => panic!("expected AmbiguousTradeSource, got {other:?}"),
     };
-    assert_eq!(candidates.len(), 2);
-    assert_eq!(candidates[0].thread_id, 7);
-    assert_eq!(candidates[0].sender, BROKER);
-    assert_eq!(candidates[0].timestamp_ms, ts);
-    assert_eq!(candidates[0].preview, body);
-    assert_eq!(candidates[0].attachment_count, 1);
-    assert!(!candidates[0].vaulted);
-    assert_eq!(candidates[1].thread_id, 8);
-    assert_eq!(candidates[1].sender, BROKER);
-    assert_eq!(candidates[1].timestamp_ms, ts);
-    assert_eq!(candidates[1].preview, body);
-    assert_eq!(candidates[1].attachment_count, 0);
-    assert!(candidates[1].vaulted);
+    assert_eq!(count, 2);
+    assert_eq!(day, "22 Nov");
+    assert!(msg.contains("2 copies of a vaulted message from 22 Nov"));
     assert_eq!(target.message_count().unwrap(), 2);
     assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
     assert!(target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades.is_empty());
     assert_eq!(vault_trades_col(&target), vt_before);
 
     // Deleting one duplicate allows retry to succeed cleanly.
-    target.delete_messages(&[candidates[0].message_id]).unwrap();
+    target.delete_messages(&[10]).unwrap();
     let ok = target
         .restore_merge_with_key(
             &RestoreInput { messages: &[b_msg], ..Default::default() },

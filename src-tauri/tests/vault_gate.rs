@@ -499,7 +499,7 @@ fn locked_restore_is_held_and_resumes_after_unlock() {
 }
 
 #[test]
-fn ambiguous_trade_restore_carries_candidates_and_clears_held_restore() {
+fn ambiguous_trade_restore_clears_held_restore_and_omits_vault_content() {
     let ts = 1_795_336_200_000_i64;
     let body = "Nothing parsed from this text";
     let mut src = phone();
@@ -545,7 +545,7 @@ fn ambiguous_trade_restore_carries_candidates_and_clears_held_restore() {
     );
     target.set_vault_key([7u8; 32]);
 
-    // Locked restore holds the backup; after unlock, resume hits typed AmbiguousTradeSource and clears the held restore.
+    // Locked restore holds the backup; after unlock, resume hits typed AmbiguousTradeSource (count + day only) and clears the held restore.
     assert!(
         target
             .backup_restore_or_hold(
@@ -558,28 +558,21 @@ fn ambiguous_trade_restore_carries_candidates_and_clears_held_restore() {
     assert!(target.pending_restore_present_raw());
     unlock(&mut target, 60_000);
     let err = target.backup_restore_resume(true).unwrap_err();
-    let (message, candidates) = match err {
+    let (message, count, day) = match err {
         snipt_lib::error::RestoreError::AmbiguousTradeSource {
             message,
-            candidates,
-        } => (message, candidates),
+            count,
+            day,
+        } => (message, count, day),
         other => panic!("expected AmbiguousTradeSource, got {other:?}"),
     };
     assert!(!target.pending_restore_present_raw());
-    assert!(message.contains(sms_store::AMBIGUOUS_TRADE_SOURCE));
-    assert_eq!(candidates.len(), 2);
-    assert_eq!(candidates[0].thread_id, 7);
-    assert_eq!(candidates[0].sender, "AX-ZERDHA-T");
-    assert_eq!(candidates[0].timestamp_ms, ts);
-    assert_eq!(candidates[0].preview, body);
-    assert_eq!(candidates[0].attachment_count, 1);
-    assert!(!candidates[0].vaulted);
-    assert_eq!(candidates[1].thread_id, 8);
-    assert_eq!(candidates[1].sender, "AX-ZERDHA-T");
-    assert_eq!(candidates[1].timestamp_ms, ts);
-    assert_eq!(candidates[1].preview, body);
-    assert_eq!(candidates[1].attachment_count, 0);
-    assert!(candidates[1].vaulted);
+    assert_eq!(count, 2);
+    assert_eq!(day, "22 Nov");
+    assert!(message.contains("2 copies of a vaulted message from 22 Nov"));
+    assert!(!message.contains("AX-ZERDHA-T"));
+    assert!(!message.contains(body));
+    assert!(!message.contains("Thread"));
     assert_eq!(target.store().message_count().unwrap(), 2);
     assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
 
@@ -587,8 +580,8 @@ fn ambiguous_trade_restore_carries_candidates_and_clears_held_restore() {
     let no_retry = target.backup_restore_resume(true).unwrap_err();
     assert!(no_retry.to_string().contains("Choose the backup again"));
 
-    // User deletes one candidate via the normal delete path, then picks the backup again.
-    assert_eq!(target.delete_messages(&[candidates[0].message_id]).unwrap(), 1);
+    // User deletes one copy via the normal delete path, then picks the backup again.
+    assert_eq!(target.delete_messages(&[10]).unwrap(), 1);
     let restored = target
         .backup_restore_or_hold(
             Zeroizing::new(file.content),
@@ -601,7 +594,7 @@ fn ambiguous_trade_restore_carries_candidates_and_clears_held_restore() {
     assert_eq!(target.store().message_count().unwrap(), 1);
     let trades = target.portfolio_data().unwrap().stock_trades;
     assert_eq!(trades.len(), 1);
-    assert_eq!(trades[0].source_sms_id, Some(candidates[1].message_id));
+    assert_eq!(trades[0].source_sms_id, Some(20));
 }
 
 #[test]

@@ -1322,6 +1322,15 @@ export default function App() {
                       }
                     : undefined
                 }
+                onOpenVault={
+                  platform === 'android'
+                    ? () => {
+                        setSelectedThread(null);
+                        setInboxFilter('Vault');
+                        setActiveTab('inbox');
+                      }
+                    : undefined
+                }
                 otps={otps}
                 reminders={reminders}
                 remindersLoading={remindersLoading}

@@ -50,21 +50,15 @@ use crate::{Result, Store, StoreError};
 /// Restore refused because existing vaulted messages must be compared with the key.
 pub const UNLOCK_TO_MERGE: &str =
     "Unlock the vault before merging encrypted and existing messages";
-/// Restore refused because a backup trade's message matches several existing twins.
-pub const AMBIGUOUS_TRADE_SOURCE: &str =
-    "This backup matches more than one existing copy of a message that has a stock trade. Nothing was restored.";
 
-/// An existing local message matching a backup message whose trade link is ambiguous.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DuplicateCandidate {
-    pub message_id: i64,
-    pub thread_id: i64,
-    pub sender: String,
-    pub timestamp_ms: i64,
-    pub preview: String,
-    pub attachment_count: usize,
-    pub vaulted: bool,
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+fn format_day(timestamp_ms: i64, tz_offset_min: i32) -> String {
+    let (_, month, day) = sms_types::time::local_date(timestamp_ms, tz_offset_min);
+    let idx = usize::try_from(month - 1).unwrap_or(0).min(11);
+    format!("{day} {}", MONTHS[idx])
 }
 
 /// Decoded archive parts to merge. `settings` are `(key, json)` rows the
@@ -270,53 +264,6 @@ fn message_candidates(
     }
 }
 
-fn build_duplicate_candidates(
-    tx: &Transaction<'_>,
-    cands: &[(i64, i64)],
-    key: Option<&Key>,
-) -> Result<Vec<DuplicateCandidate>> {
-    let mut out = Vec::with_capacity(cands.len());
-    for &(message_id, thread_id) in cands {
-        let (sender, timestamp_ms, body, otp_json, vault_record): (
-            String,
-            i64,
-            String,
-            Option<String>,
-            Option<String>,
-        ) = tx.prepare_cached(
-            "SELECT sender, ts_ms, body, otp_json, vault_record FROM messages WHERE id = ?1",
-        )?.query_row([message_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })?;
-        let attachment_count: i64 = tx
-            .prepare_cached("SELECT COUNT(*) FROM mms_parts WHERE msg_id = ?1")?
-            .query_row([message_id], |r| r.get(0))?;
-        let vaulted = vault_record.is_some() || crate::vault::is_vaulted(tx, thread_id)?;
-        let preview = if let Some(json) = &vault_record {
-            match key {
-                Some(k) => crate::vault::sealed_preview(tx, json, k)?,
-                None => String::new(),
-            }
-        } else if vaulted && key.is_none() {
-            String::new()
-        } else {
-            let otp: Option<sms_types::ExtractedOtp> =
-                otp_json.as_deref().map(serde_json::from_str).transpose()?;
-            crate::threads::make_preview(&body, otp.as_ref().map(|o| o.code.as_str()))
-        };
-        out.push(DuplicateCandidate {
-            message_id,
-            thread_id,
-            sender: if vaulted && key.is_none() { String::new() } else { sender },
-            timestamp_ms,
-            preview,
-            attachment_count: usize::try_from(attachment_count).unwrap_or(0),
-            vaulted,
-        });
-    }
-    Ok(out)
-}
-
 impl Store {
     /// Merge a decoded backup into the store atomically (see module docs).
     pub fn restore_merge(&mut self, input: &RestoreInput<'_>) -> Result<RestoreOutcome> {
@@ -446,8 +393,14 @@ impl Store {
             .map(|m| m.id)
             .find(|id| ambiguous.contains(id) && trade_sources.contains(id))
         {
-            let candidates = build_duplicate_candidates(&tx, &ambiguous_cands[&m_id], key)?;
-            return Err(StoreError::AmbiguousTradeSource(candidates));
+            let cands = &ambiguous_cands[&m_id];
+            let ts_ms: i64 = tx
+                .prepare_cached("SELECT ts_ms FROM messages WHERE id = ?1")?
+                .query_row([cands[0].0], |r| r.get(0))?;
+            return Err(StoreError::AmbiguousTradeSource {
+                count: cands.len(),
+                day: format_day(ts_ms, self.tz_offset_min),
+            });
         }
 
         // ---- thread map --------------------------------------------------

@@ -1,7 +1,7 @@
 import { AmbiguousTradeSourceError, call } from './core';
-import type { BackupFile, DuplicateCandidate, RestoreReport } from './types';
+import type { BackupFile, RestoreReport } from './types';
 
-export { AmbiguousTradeSourceError, type DuplicateCandidate };
+export { AmbiguousTradeSourceError };
 
 export const backupCreate = (passphrase: string): Promise<BackupFile> =>
   call('backup_create', { passphrase });

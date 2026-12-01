@@ -38,9 +38,7 @@ pub use platform::{
     Reconciled, SendStatus, SendUpdate,
 };
 pub use query::MessageCursor;
-pub use restore::{
-    AMBIGUOUS_TRADE_SOURCE, DuplicateCandidate, RestoreInput, RestoreOutcome, UNLOCK_TO_MERGE,
-};
+pub use restore::{RestoreInput, RestoreOutcome, UNLOCK_TO_MERGE};
 pub use threads::{ThreadCursor, ThreadPage, ThreadRow};
 pub use vault::VaultMove;
 
@@ -56,8 +54,8 @@ pub enum StoreError {
     FutureSchema(i64),
     #[error("invalid input: {0}")]
     Invalid(&'static str),
-    #[error("{AMBIGUOUS_TRADE_SOURCE}")]
-    AmbiguousTradeSource(Vec<DuplicateCandidate>),
+    #[error("This backup matches {count} copies of a vaulted message from {day}. Open the Vault, delete the copy you don't want, then restore again.")]
+    AmbiguousTradeSource { count: usize, day: String },
     #[error("database file: {0}")]
     Io(std::io::Error),
 }

@@ -17,7 +17,6 @@ permissions = [
   "allow-set-threads-vaulted",
   "allow-vault-thread-ids",
   "allow-vault-migration-pending",
-  "allow-vault-session-open",
   "allow-block",
   "allow-delete-messages",
   "allow-get-thread",

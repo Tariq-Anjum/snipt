@@ -55,14 +55,15 @@ impl From<sms_crypto::VaultError> for CmdError {
     }
 }
 
-/// Typed command error for backup restore: carries duplicate candidates when an
-/// ambiguous stock-trade match requires user choice before anything is written.
+/// Typed command error for backup restore: carries only count and day-level date
+/// (no sender, preview, or thread id) when an ambiguous stock-trade match blocks restore.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "code", rename_all = "camelCase")]
 pub enum RestoreError {
     AmbiguousTradeSource {
         message: String,
-        candidates: Vec<sms_store::DuplicateCandidate>,
+        count: usize,
+        day: String,
     },
     #[serde(rename = "error")]
     Message { message: String },
@@ -92,14 +93,12 @@ impl From<CmdError> for RestoreError {
 
 impl From<sms_store::StoreError> for RestoreError {
     fn from(e: sms_store::StoreError) -> Self {
+        let message = e.to_string();
         match e {
-            sms_store::StoreError::AmbiguousTradeSource(candidates) => Self::AmbiguousTradeSource {
-                message: sms_store::AMBIGUOUS_TRADE_SOURCE.into(),
-                candidates,
-            },
-            other => Self::Message {
-                message: other.to_string(),
-            },
+            sms_store::StoreError::AmbiguousTradeSource { count, day } => {
+                Self::AmbiguousTradeSource { message, count, day }
+            }
+            _ => Self::Message { message },
         }
     }
 }

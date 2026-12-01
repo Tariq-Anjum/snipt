@@ -65,6 +65,7 @@ export function RemindersView({
   readOnly,
   nativePicker,
   onImportMissing,
+  onOpenVault,
   otps,
   reminders,
   remindersLoading,
@@ -201,6 +202,7 @@ export function RemindersView({
           readOnly={readOnly}
           nativePicker={nativePicker}
           onImportMissing={onImportMissing}
+          onOpenVault={onOpenVault}
         />
 
         {/* Section 1: Weekly Useless SMS Scan (Categorized Cleanup) */}

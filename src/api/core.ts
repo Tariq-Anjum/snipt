@@ -1,10 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { DuplicateCandidate } from './types';
 
 export class AmbiguousTradeSourceError extends Error {
   constructor(
     message: string,
-    readonly candidates: DuplicateCandidate[],
+    readonly count: number,
+    readonly day: string,
   ) {
     super(message);
     this.name = 'AmbiguousTradeSourceError';
@@ -31,8 +31,12 @@ export async function call<T>(
       return await invoke<T>(cmd, args);
     } catch (e) {
       if (e && typeof e === 'object' && 'code' in e && (e as { code?: unknown }).code === 'ambiguousTradeSource') {
-        const err = e as { message?: string; candidates?: DuplicateCandidate[] };
-        throw new AmbiguousTradeSourceError(err.message ?? 'command failed', err.candidates ?? []);
+        const err = e as { message?: string; count?: number; day?: string };
+        throw new AmbiguousTradeSourceError(
+          err.message ?? 'command failed',
+          typeof err.count === 'number' ? err.count : 0,
+          typeof err.day === 'string' ? err.day : '',
+        );
       }
       throw new Error(typeof e === 'string' ? e : (e as Error)?.message ?? 'command failed');
     }

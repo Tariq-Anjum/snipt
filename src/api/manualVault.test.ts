@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { AmbiguousTradeSourceError } from './backup';
 import {
-  deleteDuplicateCandidate,
   loadVaultConversations,
   unlockAndResumeRestore,
   type VaultConversation,
@@ -105,50 +105,19 @@ test('unlockAndResumeRestore unlocks, resumes, locks, and handles errors and amb
   assert.equal(resE, null);
   assert.deepEqual(callsE, ['status', 'unlock', 'resume', 'lock:android']);
 
-  // AmbiguousTradeSourceError keeps restore-scoped unlock open so chooser can show vaulted previews and retry
+  // AmbiguousTradeSourceError still locks restore-scoped unlock immediately (no vault session held)
   const callsF: string[] = [];
   await assert.rejects(
     unlockAndResumeRestore('123456', {
       status: async () => { callsF.push('status'); return { ok: false, configured: true, mode: 'pin' }; },
       unlock: async () => { callsF.push('unlock'); },
-      resume: async () => { callsF.push('resume'); throw new AmbiguousTradeSourceError('ambiguous', []); },
-      lock: async () => { callsF.push('lock'); },
+      resume: async () => { callsF.push('resume'); throw new AmbiguousTradeSourceError('ambiguous', 2, '12 Nov'); },
+      lock: async (p) => { callsF.push(`lock:${p}`); },
     }),
     AmbiguousTradeSourceError,
   );
-  assert.deepEqual(callsF, ['status', 'unlock', 'resume']);
-});
+  assert.deepEqual(callsF, ['status', 'unlock', 'resume', 'lock:android']);
 
-test('deleteDuplicateCandidate clears held restore BEFORE deleteMessages and locks afterwards', async () => {
-  const calls: string[] = [];
-  await deleteDuplicateCandidate(42, {
-    cancelRestore: async () => { calls.push('cancelRestore'); return null; },
-    deleteMessages: async (ids) => { calls.push(`deleteMessages:${ids.join(',')}`); return { deleted: 1, failedIds: [] }; },
-    lock: async (p) => { calls.push(`lock:${p}`); },
-  });
-  assert.deepEqual(calls, ['cancelRestore', 'deleteMessages:42', 'lock:android']);
-
-  // If cancelling held restore fails, deleteMessages must not run and lock still runs
-  const callsCancelFail: string[] = [];
-  await assert.rejects(
-    deleteDuplicateCandidate(42, {
-      cancelRestore: async () => { callsCancelFail.push('cancelRestore'); throw new Error('cancel failed'); },
-      deleteMessages: async (ids) => { callsCancelFail.push(`deleteMessages:${ids.join(',')}`); return { deleted: 1, failedIds: [] }; },
-      lock: async (p) => { callsCancelFail.push(`lock:${p}`); },
-    }),
-    /cancel failed/,
-  );
-  assert.deepEqual(callsCancelFail, ['cancelRestore', 'lock:android']);
-
-  // Failed provider delete throws after cancelRestore ran first, and still locks
-  const callsFail: string[] = [];
-  await assert.rejects(
-    deleteDuplicateCandidate(42, {
-      cancelRestore: async () => { callsFail.push('cancelRestore'); return null; },
-      deleteMessages: async (ids) => { callsFail.push(`deleteMessages:${ids.join(',')}`); return { deleted: 0, failedIds: [42] }; },
-      lock: async (p) => { callsFail.push(`lock:${p}`); },
-    }),
-    /Could not delete the message/,
-  );
-  assert.deepEqual(callsFail, ['cancelRestore', 'deleteMessages:42', 'lock:android']);
+  const src = readFileSync(new URL('./manualVault.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /deleteMessages|deleteDuplicateCandidate|keepUnlocked/);
 });
