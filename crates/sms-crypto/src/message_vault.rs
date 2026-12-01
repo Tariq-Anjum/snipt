@@ -151,6 +151,8 @@ pub struct VaultRecord {
     pub ciphertext: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_trade_ciphertext: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legacy_trade_batches: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

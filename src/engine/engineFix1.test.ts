@@ -222,7 +222,10 @@ describe('Legacy localStorage import', () => {
   });
 
   it('removes matching records for a committed vault move without touching other trades', () => {
-    const items = { [key]: JSON.stringify(trades) };
+    const items: Record<string, string> = { [key]: JSON.stringify(trades) };
+    cleanLegacyTrades(storage(items), [4, 5]);
+    assert.deepEqual(JSON.parse(items[key]), trades);
+    items[LEGACY_PORTFOLIO_DONE_KEY] = new Date(NOW).toISOString();
     cleanLegacyTrades(storage(items), [4, 5]);
     assert.deepEqual(JSON.parse(items[key]), [trades[2]]);
     cleanLegacyTrades(storage(items), [4, 5]);

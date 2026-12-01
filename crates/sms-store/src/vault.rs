@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     Result, Store, StoreError,
-    portfolio::{has_sms_trade_id, remap_trade, save_trade, trades_for_sms},
+    portfolio::{has_sms_trade_id, legacy_trade_is_replaced, remap_trade, save_trade, trades_for_sms},
     query::{PARSED_COLS, RAW_COLS, parsed_from_row},
     threads::recompute_thread,
 };
@@ -132,6 +132,7 @@ pub(crate) fn record(
         drop_box: key.is_none(),
         ciphertext: String::new(),
         legacy_trade_ciphertext: None,
+        legacy_trade_batches: Vec::new(),
     };
     seal_record(&mut record, &aad(sms.id, sms.thread_id, part), key, content)?;
     Ok(serde_json::to_string(&record)?)
@@ -231,9 +232,11 @@ fn message_record(conn: &Connection, id: i64) -> Result<Option<String>> {
     Ok(record)
 }
 
-pub(crate) fn has_sealed_message(conn: &Connection, id: i64) -> Result<bool> {
-    Ok(conn.prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND vault_record IS NOT NULL")?
-        .exists([id])?)
+pub(crate) fn needs_sealed_trade(conn: &Connection, id: i64, legacy: bool) -> Result<bool> {
+    Ok(conn.prepare_cached(
+        "SELECT 1 FROM messages m LEFT JOIN vault_threads v USING(thread_id)
+         WHERE m.id = ?1 AND (m.vault_record IS NOT NULL OR (?2 AND v.thread_id IS NOT NULL))",
+    )?.exists(params![id, legacy])?)
 }
 
 fn trade_aad(record: &VaultRecord) -> Vec<u8> {
@@ -250,6 +253,21 @@ pub(crate) fn import_sealed_trades(conn: &Connection, id: i64, trades: &[StockTr
     save_sealed_trades(conn, id, serde_json::from_str(&anchor)?, trades, None)
 }
 
+pub(crate) fn import_sealed_legacy_trades(conn: &Connection, id: i64, trades: &[StockTrade]) -> Result<()> {
+    let Some(mut record) = trades_record(conn, id)? else {
+        return import_sealed_trades(conn, id, trades);
+    };
+    // An import while locked can write a batch but can only compare it after unlock.
+    let mut aad = trade_aad(&record);
+    aad.extend(b"/legacy");
+    let data = Zeroizing::new(serde_json::to_vec(trades)?);
+    let sealed = crypto::drop_seal(&record.public, &aad, &data)?;
+    record.legacy_trade_batches.push(B64.encode(sealed));
+    conn.execute("UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
+        params![id, serde_json::to_string(&record)?])?;
+    Ok(())
+}
+
 fn save_sealed_trades(
     conn: &Connection,
     id: i64,
@@ -259,6 +277,7 @@ fn save_sealed_trades(
 ) -> Result<()> {
     let aad = trade_aad(&record);
     record.legacy_trade_ciphertext = None;
+    record.legacy_trade_batches.clear();
     seal_record(&mut record, &aad, key, &trades)?;
     conn.execute("UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
         params![id, serde_json::to_string(&record)?])?;
@@ -302,24 +321,26 @@ fn trades_record(conn: &Connection, id: i64) -> Result<Option<VaultRecord>> {
 fn open_trades(conn: &Connection, id: i64, record: &VaultRecord, key: &Key) -> Result<Vec<StockTrade>> {
     let mut aad = trade_aad(record);
     let mut trades: Vec<StockTrade> = open_record(conn, record, &aad, key)?;
-    if let Some(ciphertext) = &record.legacy_trade_ciphertext {
+    if record.legacy_trade_ciphertext.is_some() || !record.legacy_trade_batches.is_empty() {
         aad.extend(b"/legacy");
         let private = read_drop_key(conn, &record.public)?.open(key)?;
-        let plain = crypto::drop_open(&private, &record.public, &aad, &decode(ciphertext)?)?;
-        for trade in serde_json::from_slice::<Vec<StockTrade>>(&plain)? {
-            if !trades.iter().any(|existing| existing.id == trade.id) {
-                trades.push(trade);
+        for ciphertext in record.legacy_trade_ciphertext.iter().chain(&record.legacy_trade_batches) {
+            let plain = crypto::drop_open(&private, &record.public, &aad, &decode(ciphertext)?)?;
+            for trade in serde_json::from_slice::<Vec<StockTrade>>(&plain)? {
+                if !trades.iter().any(|existing| existing.id == trade.id) {
+                    trades.push(trade);
+                }
             }
         }
     }
-    let rebuilt_ids: std::collections::HashSet<_> = trades.iter()
-        .filter(|trade| trade.source == TradeSource::Sms && has_sms_trade_id(&trade.id))
-        .filter_map(|trade| trade.source_sms_id)
-        .collect();
-    trades.retain(|trade| {
-        trade.source != TradeSource::Sms || has_sms_trade_id(&trade.id)
-            || trade.source_sms_id.is_none_or(|id| !rebuilt_ids.contains(&id))
-    });
+    for index in (0..trades.len()).rev() {
+        let trade = &trades[index];
+        if trade.source == TradeSource::Sms && !has_sms_trade_id(&trade.id)
+            && legacy_trade_is_replaced(trade, &trades)
+        {
+            trades.remove(index);
+        }
+    }
     let legacy_content: Option<Content> = if trades.iter().any(|trade| trade.source_body.is_none()) {
         message_record(conn, id)?.map(|message| decrypt(conn, &message, None, key)).transpose()?
     } else {

@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, Transaction};
 
-use crate::{StoreError, schema};
+use crate::{StoreError, portfolio, schema};
 
 enum Step {
     Sql(&'static str),
@@ -42,18 +42,18 @@ const MIGRATIONS: &[Step] = &[
 ];
 
 fn remove_legacy_sms_trades(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    let removed = tx.execute(
-        "DELETE FROM stock_trades
-         WHERE source = 'sms' AND id NOT GLOB 'sms-trd-*' AND id NOT GLOB 'sms-div-*'
-           AND EXISTS (
-               SELECT 1 FROM stock_trades AS rebuilt
-               WHERE rebuilt.source_sms_id = stock_trades.source_sms_id AND rebuilt.source = 'sms'
-                 AND (rebuilt.id GLOB 'sms-trd-*' OR rebuilt.id GLOB 'sms-div-*')
-           )",
-        [],
-    )?;
+    let mut removed = false;
+    for trade in portfolio::linked_legacy_sms_trades(tx)? {
+        if let Some(id) = trade.source_sms_id {
+            let candidates = portfolio::trades_for_sms(tx, id)?;
+            if portfolio::legacy_trade_is_replaced(&trade, &candidates) {
+                tx.execute("DELETE FROM stock_trades WHERE id = ?1", [&trade.id])?;
+                removed = true;
+            }
+        }
+    }
     tx.execute("DELETE FROM meta WHERE key = 'legacy_vault_trades'", [])?;
-    if removed > 0 {
+    if removed {
         crate::vault::mark_scrub_pending(tx)?;
     }
     Ok(())

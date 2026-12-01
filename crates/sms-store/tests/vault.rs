@@ -277,14 +277,14 @@ fn legacy_trade(message: &RawSms) -> serde_json::Value {
     })
 }
 
-fn import_legacy_trade(s: &mut Store, trade: serde_json::Value, now: i64) {
+fn import_legacy_trade(s: &mut Store, trade: serde_json::Value, now: i64) -> (usize, usize) {
     let portfolio = serde_json::json!({"stockTrades": [trade]});
     let report = s.import_legacy_portfolio(&portfolio.to_string(), now).unwrap();
-    assert_eq!((report.imported, report.skipped), (0, 1));
+    (report.imported, report.skipped)
 }
 
 #[test]
-fn legacy_sms_trade_with_a_different_timestamp_is_skipped_while_locked() {
+fn legacy_sms_trade_with_a_different_timestamp_is_kept_while_locked() {
     let mut s = Store::open_in_memory(330).unwrap();
     let message = sms(1, 1, BROKER, TRADE);
     s.ingest_batch(std::slice::from_ref(&message)).unwrap();
@@ -298,31 +298,70 @@ fn legacy_sms_trade_with_a_different_timestamp_is_skipped_while_locked() {
     trade["timestampMs"] = (message.timestamp_ms + 60_000).into();
     trade["sourceSmsId"] = message.id.into();
     trade["sourceBody"] = message.body.clone().into();
-    import_legacy_trade(&mut s, trade, message.timestamp_ms);
+    assert_eq!(import_legacy_trade(&mut s, trade, message.timestamp_ms), (1, 0));
     assert!(s.portfolio_data().unwrap().stock_trades.is_empty());
-    assert_eq!(s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades, native);
+    let trades = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
+    assert_eq!(&trades[..1], native);
+    assert_eq!((trades[1].id.as_str(), trades[1].source_sms_id), ("st-legacy", Some(1)));
 }
 
 #[test]
-fn legacy_sms_trade_is_skipped_with_multiple_matching_messages() {
+fn legacy_sms_trade_is_replaced_only_by_a_matching_trade_on_its_message() {
     let mut s = Store::open_in_memory(330).unwrap();
     let first = sms(1, 1, BROKER, TRADE);
-    let mut second = sms(2, 1, BROKER, TRADE);
+    let mut second = sms(2, 1, BROKER, &TRADE.replace("BOUGHT 5", "BOUGHT 6"));
     second.timestamp_ms = first.timestamp_ms;
     s.ingest_batch(&[first.clone(), second]).unwrap();
     let native = s.portfolio_data().unwrap().stock_trades;
     assert_eq!(native.len(), 2);
 
     let mut trade = legacy_trade(&first);
-    trade["sourceBody"] = first.body.clone().into();
-    import_legacy_trade(&mut s, trade.clone(), first.timestamp_ms);
-    trade["source"] = "manual".into();
-    trade["rawSmsHash"] = "old-sms-hash".into();
-    import_legacy_trade(&mut s, trade.clone(), first.timestamp_ms);
-    trade.as_object_mut().unwrap().remove("rawSmsHash");
     trade["sourceMessageId"] = first.id.into();
-    import_legacy_trade(&mut s, trade, first.timestamp_ms);
+    assert_eq!(import_legacy_trade(&mut s, trade.clone(), first.timestamp_ms), (0, 0));
     assert_eq!(s.portfolio_data().unwrap().stock_trades, native);
+
+    trade["id"] = native[0].id.clone().into();
+    trade["quantity"] = 6.into();
+    assert_eq!(import_legacy_trade(&mut s, trade, first.timestamp_ms), (1, 0));
+    let trades = s.portfolio_data().unwrap().stock_trades;
+    assert_eq!(&trades[..2], native);
+    assert_eq!((trades[2].quantity, trades[2].source_sms_id), (6.0, Some(1)));
+}
+
+#[test]
+fn legacy_sms_trade_survives_when_its_message_was_deleted() {
+    let mut s = Store::open_in_memory(330).unwrap();
+    let message = sms(1, 1, BROKER, "Trade details are available in the app.");
+    s.ingest_batch(std::slice::from_ref(&message)).unwrap();
+    s.delete_messages(&[message.id]).unwrap();
+    let mut trade = legacy_trade(&message);
+    trade["sourceSmsId"] = message.id.into();
+    assert_eq!(import_legacy_trade(&mut s, trade, message.timestamp_ms), (1, 0));
+    let trades = s.portfolio_data().unwrap().stock_trades;
+    assert_eq!((trades[0].id.as_str(), trades[0].source_sms_id), ("st-legacy", None));
+    assert_eq!(trades[0].source, sms_types::stocks::TradeSource::Manual);
+}
+
+#[test]
+fn legacy_sms_trade_without_a_rebuilt_trade_is_encrypted_while_locked() {
+    let mut s = Store::open_in_memory(330).unwrap();
+    let message = sms(1, 1, BROKER, "Trade details are available in the app.");
+    s.ingest_batch(std::slice::from_ref(&message)).unwrap();
+    let mut trade = legacy_trade(&message);
+    trade["sourceSmsId"] = message.id.into();
+    let payload = serde_json::json!({"stockTrades": [trade]}).to_string();
+    s.connection().execute("INSERT INTO vault_threads(thread_id) VALUES (1)", []).unwrap();
+    assert!(s.import_legacy_portfolio(&payload, message.timestamp_ms).is_err());
+
+    let key = [57; 32];
+    s.unlock_vault(&key).unwrap();
+    assert_eq!(import_legacy_trade(&mut s, trade, message.timestamp_ms), (1, 0));
+    assert!(s.portfolio_data().unwrap().stock_trades.is_empty());
+    assert!(!s.connection().prepare("SELECT 1 FROM stock_trades").unwrap().exists([]).unwrap());
+    let encrypted = s.vault_archive().unwrap().records[&1].trades.clone().unwrap();
+    assert!(!serde_json::to_string(&encrypted).unwrap().contains("PRIVSTOCK"));
+    let trades = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
+    assert_eq!((trades[0].id.as_str(), trades[0].source_sms_id), ("st-legacy", Some(1)));
 }
 
 #[test]
@@ -341,17 +380,23 @@ fn two_legacy_imports_for_a_vaulted_message_leave_existing_trades_intact() {
     assert_eq!(s.import_legacy_portfolio(&portfolio.to_string(), message.timestamp_ms).unwrap().imported, 1);
     let locked = s.portfolio_data().unwrap().stock_trades;
     let unlocked = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
-    let vault = s.vault_archive().unwrap();
     assert_eq!((locked.len(), unlocked.len()), (2, 3));
 
     trade["source"] = "sms".into();
+    trade["id"] = "st-exact".into();
     trade["sourceSmsId"] = message.id.into();
-    import_legacy_trade(&mut s, trade.clone(), message.timestamp_ms);
+    assert_eq!(import_legacy_trade(&mut s, trade.clone(), message.timestamp_ms), (1, 0));
+    assert_eq!(s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades, unlocked);
     trade["id"] = "st-second".into();
+    trade["quantity"] = 6.into();
+    assert_eq!(import_legacy_trade(&mut s, trade.clone(), message.timestamp_ms), (1, 0));
     import_legacy_trade(&mut s, trade, message.timestamp_ms);
     assert_eq!(s.portfolio_data().unwrap().stock_trades, locked);
-    assert_eq!(s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades, unlocked);
-    assert_eq!(s.vault_archive().unwrap().records, vault.records);
+    let revealed = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
+    let (kept, rest): (Vec<_>, Vec<_>) = revealed.into_iter().partition(|trade| trade.id == "st-second");
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].quantity, kept[0].source_sms_id), (6.0, Some(1)));
+    assert_eq!(rest, unlocked);
 }
 
 #[test]
@@ -364,7 +409,8 @@ fn upgrade_keeps_manual_trades_and_removes_legacy_sms_duplicates() {
         "INSERT INTO stock_trades(id,symbol,exchange,side,quantity,price_per_share,charges,
                                   timestamp_ms,source,source_sms_id,raw_sms,note)
          VALUES ('st-mixed','PRIVSTOCK','NSE','BUY',5,1500,0,1795336200001,'sms',1,NULL,NULL),
-                ('st-linked','PRIVSTOCK','NSE','BUY',5,1500,0,1795336200002,'sms',2,NULL,NULL),
+                ('st-exact','PRIVSTOCK','NSE','BUY',5,1500,0,1795336200002,'sms',2,NULL,NULL),
+                ('st-linked','PRIVSTOCK','NSE','BUY',6,1500,0,1795336200002,'sms',2,NULL,NULL),
                 ('st-with-body','PRIVSTOCK','NSE','BUY',5,1500,0,1795336200001,'manual',NULL,
                  'manual saved text',NULL),
                 ('trd-user-entry','MANUAL','NSE','BUY',1,100,0,1795336200001,'manual',NULL,NULL,NULL),
@@ -383,13 +429,13 @@ fn upgrade_keeps_manual_trades_and_removes_legacy_sms_duplicates() {
     assert!(!s.vault_migration_pending().unwrap());
     let locked = s.portfolio_data().unwrap().stock_trades;
     let ids: Vec<_> = locked.iter().map(|trade| trade.id.as_str()).collect();
-    assert_eq!(ids, ["st-with-body", "trd-user-entry", "st-manual", "manual-other", "sms-trd-2-PRIVSTOCK"]);
+    assert_eq!(ids, ["st-with-body", "trd-user-entry", "st-manual", "manual-other", "sms-trd-2-PRIVSTOCK", "st-linked"]);
     assert_eq!(locked[0].source_body.as_deref(), Some("manual saved text"));
     let unlocked = s.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades;
-    assert_eq!(unlocked.len(), 6);
+    assert_eq!(unlocked.len(), 7);
     assert!(unlocked.iter().any(|trade| trade.id == "sms-trd-1-PRIVSTOCK"));
     s.set_vaulted(&[1], false, &key).unwrap();
-    assert_eq!(s.portfolio_data().unwrap().stock_trades.len(), 6);
+    assert_eq!(s.portfolio_data().unwrap().stock_trades.len(), 7);
     drop(s);
 
     let bytes = std::fs::read(&path).unwrap();

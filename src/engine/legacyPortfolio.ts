@@ -80,6 +80,7 @@ export function isLegacySmsTrade(trade: LegacyTradeSource): boolean {
 }
 
 export function cleanLegacyTrades(storage: LegacyStorage, messageIds?: readonly number[]): void {
+  if (messageIds && !storage.getItem(LEGACY_PORTFOLIO_DONE_KEY)) return;
   const key = LEGACY_PORTFOLIO_KEYS.trades;
   const original = storage.getItem(key);
   if (original === null) return;
@@ -104,7 +105,7 @@ export function cleanLegacyTrades(storage: LegacyStorage, messageIds?: readonly 
     const sourceIds = [trade.sourceSmsId, trade.sourceMessageId, encodedId]
       .filter((id) => typeof id === 'number' || typeof id === 'string')
       .map(Number);
-    // Ingest already owns SMS trades. Dropping their old copies also covers conversations vaulted before this update.
+    // Remove the browser copy after the database import, including trades already in the vault.
     if (messageIds ? sourceIds.some((id) => Number.isSafeInteger(id) && id > 0 && ids.has(id)) : isLegacySmsTrade(trade)) {
       changed = true;
       return false;
