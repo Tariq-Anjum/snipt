@@ -433,3 +433,158 @@ fn first_unlock_seals_legacy_data_and_move_out_restores_search() {
     assert_eq!(c.search("All", None, "551122", None).unwrap().len(), 1);
     assert!(c.store().vault_archive().unwrap().records.is_empty());
 }
+
+#[test]
+fn locked_restore_is_held_and_resumes_after_unlock() {
+    let mut c = phone();
+    let r = c.ingest_incoming(&sms("AX-HDFCBK", BANK, None), Some(1)).unwrap();
+    let thread = r.thread.thread_id;
+    let file = c.backup_create("restore-pass-1").unwrap();
+    move_in(&mut c, thread);
+    let count_before = c.store().message_count().unwrap();
+
+    let held = c
+        .backup_restore_or_hold(
+            Zeroizing::new(file.content.clone()),
+            Zeroizing::new("restore-pass-1".into()),
+        )
+        .unwrap();
+    assert!(held.is_none());
+
+    // Still locked -> re-held.
+    assert!(c.backup_restore_resume(true).unwrap().is_none());
+
+    unlock(&mut c, 60_000);
+    let resumed = c.backup_restore_resume(true).unwrap().unwrap();
+    assert_eq!(resumed.ingest.inserted, 0);
+    assert_eq!(resumed.ingest.skipped_existing, 1);
+    assert_eq!(c.store().message_count().unwrap(), count_before);
+
+    let consumed = c.backup_restore_resume(true).unwrap_err();
+    assert!(consumed.to_string().contains("Choose the backup again"));
+
+    // Hold again, then cancel with proceed=false.
+    c.set_vault_session(0, None).unwrap();
+    assert!(
+        c.backup_restore_or_hold(
+            Zeroizing::new(file.content.clone()),
+            Zeroizing::new("restore-pass-1".into()),
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(c.backup_restore_resume(false).unwrap().is_none());
+    let dropped = c.backup_restore_resume(true).unwrap_err();
+    assert!(dropped.to_string().contains("Choose the backup again"));
+
+    // Non-Android never holds on UNLOCK_TO_MERGE.
+    let mut linux = Core::with_capabilities(
+        Store::open_in_memory(330).unwrap(),
+        Capabilities {
+            platform: "linux",
+            ..platform_capabilities()
+        },
+    );
+    let lr = linux.ingest_incoming(&sms("AX-HDFCBK", BANK, None), Some(1)).unwrap();
+    let lfile = linux.backup_create("restore-pass-1").unwrap();
+    move_in(&mut linux, lr.thread.thread_id);
+    let err = linux
+        .backup_restore_or_hold(
+            Zeroizing::new(lfile.content),
+            Zeroizing::new("restore-pass-1".into()),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains(sms_store::UNLOCK_TO_MERGE));
+    assert!(linux.backup_restore_resume(true).unwrap_err().to_string().contains("Choose the backup again"));
+}
+
+#[test]
+fn ambiguous_trade_restore_carries_candidates_and_retries_after_delete() {
+    let ts = 1_795_336_200_000_i64;
+    let body = "Nothing parsed from this text";
+    let mut src = phone();
+    let r = src.ingest_incoming(&sms("AX-ZERDHA-T", body, Some(ts)), Some(30)).unwrap();
+    let src_msg_id = r.notification.message.sms.id;
+    let legacy = serde_json::json!({
+        "stockTrades": [{
+            "id": "st-amb-retry", "symbol": "INFY", "exchange": "NSE", "side": "BUY",
+            "quantity": 5, "price": 1500, "fees": 0, "timestampMs": ts,
+            "source": "sms", "sourceSmsId": src_msg_id
+        }]
+    }).to_string();
+    src.import_legacy_portfolio(&legacy).unwrap();
+    let file = src.backup_create("ambig-pass").unwrap();
+
+    // Build target with two identical copies in threads 7 and 8 (thread 8 vaulted, thread 7 has an attachment).
+    let mut st = Store::open_in_memory(330).unwrap();
+    let raw = |id: i64, thread: i64| -> sms_types::RawSms {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "threadId": thread, "simSlot": 0, "sender": "AX-ZERDHA-T",
+            "body": body, "timestampMs": ts, "isKnownContact": false, "isOutgoing": false
+        }))
+        .unwrap()
+    };
+    st.ingest_batch(&[raw(10, 7), raw(20, 8)]).unwrap();
+    st.connection()
+        .execute(
+            "INSERT INTO mms_parts(msg_id, seq, kind, content_type, size, data, thumb, display_ok)
+             VALUES (10, 0, 'image', 'image/png', 3, x'010203', x'040506', 1)",
+            [],
+        )
+        .unwrap();
+    st.unlock_vault(&VAULT_KEY).unwrap();
+    st.set_vaulted(&[8], true, &VAULT_KEY).unwrap();
+    let mut target = Core::with_capabilities(
+        st,
+        Capabilities {
+            platform: "android",
+            can_send: true,
+            read_only: false,
+            ..platform_capabilities()
+        },
+    );
+    target.set_vault_key([7u8; 32]);
+
+    // Locked restore holds the backup; after unlock, resume hits typed AmbiguousTradeSource and keeps it held.
+    assert!(
+        target
+            .backup_restore_or_hold(
+                Zeroizing::new(file.content),
+                Zeroizing::new("ambig-pass".into()),
+            )
+            .unwrap()
+            .is_none()
+    );
+    unlock(&mut target, 60_000);
+    let err = target.backup_restore_resume(true).unwrap_err();
+    let (message, candidates) = match err {
+        snipt_lib::error::RestoreError::AmbiguousTradeSource { message, candidates } => (message, candidates),
+        other => panic!("expected AmbiguousTradeSource, got {other:?}"),
+    };
+    assert!(message.contains(sms_store::AMBIGUOUS_TRADE_SOURCE));
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].thread_id, 7);
+    assert_eq!(candidates[0].sender, "AX-ZERDHA-T");
+    assert_eq!(candidates[0].timestamp_ms, ts);
+    assert_eq!(candidates[0].preview, body);
+    assert_eq!(candidates[0].attachment_count, 1);
+    assert!(!candidates[0].vaulted);
+    assert_eq!(candidates[1].thread_id, 8);
+    assert_eq!(candidates[1].sender, "AX-ZERDHA-T");
+    assert_eq!(candidates[1].timestamp_ms, ts);
+    assert_eq!(candidates[1].preview, body);
+    assert_eq!(candidates[1].attachment_count, 0);
+    assert!(candidates[1].vaulted);
+    assert_eq!(target.store().message_count().unwrap(), 2);
+    assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
+
+    // Delete one candidate using the core delete path, then retry directly with the held backup.
+    assert_eq!(target.delete_messages(&[candidates[0].message_id]).unwrap(), 1);
+    let resumed = target.backup_restore_resume(true).unwrap().unwrap();
+    assert_eq!(resumed.ingest.inserted, 0);
+    assert_eq!(resumed.ingest.skipped_existing, 1);
+    assert_eq!(target.store().message_count().unwrap(), 1);
+    let trades = target.portfolio_data().unwrap().stock_trades;
+    assert_eq!(trades.len(), 1);
+    assert_eq!(trades[0].source_sms_id, Some(candidates[1].message_id));
+}

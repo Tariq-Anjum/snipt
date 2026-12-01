@@ -1494,3 +1494,257 @@ fn foreign_generation_record_is_kept_not_dropped() {
     assert_eq!(target.message_count().unwrap(), 2);
     assert_vault_invariants(&target);
 }
+
+fn insert_test_part(s: &Store, msg_id: i64) {
+    s.connection()
+        .execute(
+            "INSERT INTO mms_parts(msg_id, seq, kind, content_type, size, data, thumb, display_ok)
+             VALUES (?1, 0, 'image', 'image/png', 3, x'010203', x'040506', 1)",
+            [msg_id],
+        )
+        .unwrap();
+}
+
+#[test]
+fn matched_exact_message_gets_missing_attachment_while_locked() {
+    let key = [81; 32];
+    let mut source = store();
+    insert_test_part(&source, 1);
+    source.unlock_vault(&key).unwrap();
+    source.set_vaulted(&[1], true, &key).unwrap();
+    let backup = make_backup(&source);
+
+    let mut target = Store::open_in_memory(330).unwrap();
+    restore_backup_with_key(&mut target, &backup, None).unwrap();
+    target.connection().execute("DELETE FROM mms_parts", []).unwrap();
+    let count_before = target.message_count().unwrap();
+
+    let out = restore_backup_with_key(&mut target, &backup, None).unwrap();
+    assert_eq!(out.ingest.inserted, 0);
+    assert_eq!(target.message_count().unwrap(), count_before);
+
+    let rows: Vec<(i64, bool)> = target
+        .connection()
+        .prepare(
+            "SELECT part_id, vault_record IS NOT NULL AND name IS NULL AND data IS NULL AND thumb IS NULL
+             FROM mms_parts WHERE msg_id = 1",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].1);
+    let part = rows[0].0;
+    assert_eq!(target.mms_image_with_vault(part, false, Some(&key)).unwrap().unwrap().1, [1, 2, 3]);
+    assert_eq!(target.mms_image_with_vault(part, true, Some(&key)).unwrap().unwrap().1, [4, 5, 6]);
+
+    restore_backup_with_key(&mut target, &backup, None).unwrap();
+    let n: i64 = target.connection().query_row("SELECT COUNT(*) FROM mms_parts", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1);
+    assert_vault_invariants(&target);
+}
+
+#[test]
+fn content_matched_sealed_message_gets_missing_attachment_with_key() {
+    let key = [82; 32];
+    let mut source = Store::open_in_memory(330).unwrap();
+    source
+        .ingest_batch(&[sms(1, 1, "AX-TESTBK-T", "Your sign-in OTP is 456210.")])
+        .unwrap();
+    insert_test_part(&source, 1);
+    source.unlock_vault(&key).unwrap();
+    source.set_vaulted(&[1], true, &key).unwrap();
+    let backup = make_backup(&source);
+
+    let mut target = Store::open_in_memory(330).unwrap();
+    target
+        .ingest_batch(&[sms(1, 1, "AX-TESTBK-T", "Your sign-in OTP is 456210.")])
+        .unwrap();
+    target.unlock_vault(&key).unwrap();
+    target.set_vaulted(&[1], true, &key).unwrap();
+
+    let err = restore_backup_with_key(&mut target, &backup, None).unwrap_err();
+    assert!(err.to_string().contains(sms_store::UNLOCK_TO_MERGE));
+    let n0: i64 = target.connection().query_row("SELECT COUNT(*) FROM mms_parts", [], |r| r.get(0)).unwrap();
+    assert_eq!(n0, 0);
+
+    let out = restore_backup_with_key(&mut target, &backup, Some(&key)).unwrap();
+    assert_eq!(out.ingest.inserted, 0);
+    let (part, sealed_clean): (i64, bool) = target
+        .connection()
+        .query_row(
+            "SELECT part_id, vault_record IS NOT NULL AND name IS NULL AND data IS NULL AND thumb IS NULL
+             FROM mms_parts WHERE msg_id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(sealed_clean);
+    assert_eq!(target.mms_image_with_vault(part, false, Some(&key)).unwrap().unwrap().1, [1, 2, 3]);
+    assert_eq!(target.mms_image_with_vault(part, true, Some(&key)).unwrap().unwrap().1, [4, 5, 6]);
+
+    restore_backup_with_key(&mut target, &backup, Some(&key)).unwrap();
+    let n1: i64 = target.connection().query_row("SELECT COUNT(*) FROM mms_parts", [], |r| r.get(0)).unwrap();
+    assert_eq!(n1, 1);
+    assert_vault_invariants(&target);
+}
+
+#[test]
+fn content_match_into_plain_local_seals_the_added_attachment() {
+    let key = [83; 32];
+    let mut source = Store::open_in_memory(330).unwrap();
+    source
+        .ingest_batch(&[sms(1, 1, "AX-TESTBK-T", "Your sign-in OTP is 456210.")])
+        .unwrap();
+    insert_test_part(&source, 1);
+    source.unlock_vault(&key).unwrap();
+    source.set_vaulted(&[1], true, &key).unwrap();
+    let backup = make_backup(&source);
+
+    let mut target = Store::open_in_memory(330).unwrap();
+    target
+        .ingest_batch(&[sms(1, 1, "AX-TESTBK-T", "Your sign-in OTP is 456210.")])
+        .unwrap();
+    target.unlock_vault(&key).unwrap();
+
+    let out = restore_backup_with_key(&mut target, &backup, Some(&key)).unwrap();
+    assert_eq!(out.ingest.inserted, 0);
+    assert_eq!(target.vault_thread_ids().unwrap(), vec![1]);
+    let msg_sealed: bool = target
+        .connection()
+        .query_row("SELECT vault_record IS NOT NULL AND body = '' FROM messages WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert!(msg_sealed);
+    let (part, part_sealed): (i64, bool) = target
+        .connection()
+        .query_row(
+            "SELECT part_id, vault_record IS NOT NULL AND name IS NULL AND data IS NULL AND thumb IS NULL
+             FROM mms_parts WHERE msg_id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(part_sealed);
+    assert_eq!(target.mms_image_with_vault(part, false, Some(&key)).unwrap().unwrap().1, [1, 2, 3]);
+    assert_eq!(target.mms_image_with_vault(part, true, Some(&key)).unwrap().unwrap().1, [4, 5, 6]);
+    assert_vault_invariants(&target);
+}
+
+#[test]
+fn ambiguous_trade_source_refuses_the_whole_restore() {
+    let key = [84; 32];
+    let ts = 1_795_336_200_001_i64;
+    let body = "Nothing parsed from this text";
+    let mut m1 = sms(10, 7, BROKER, body);
+    m1.timestamp_ms = ts;
+    let mut m2 = sms(20, 8, BROKER, body);
+    m2.timestamp_ms = ts;
+    let mut target = Store::open_in_memory(330).unwrap();
+    target.ingest_batch(&[m1, m2]).unwrap();
+    insert_test_part(&target, 10);
+    target.unlock_vault(&key).unwrap();
+    target.set_vaulted(&[8], true, &key).unwrap();
+
+    let mut b_msg = sms(90, 50, BROKER, body);
+    b_msg.timestamp_ms = ts;
+    let portfolio: sms_types::portfolio_data::PortfolioData = serde_json::from_value(serde_json::json!({
+        "stockTrades": [{
+            "id": "st-amb-1", "symbol": "INFY", "exchange": "NSE", "side": "BUY",
+            "quantity": 5, "price": 1500, "fees": 0, "timestampMs": ts,
+            "source": "sms", "sourceSmsId": 90
+        }]
+    })).unwrap();
+    let vt_before = vault_trades_col(&target);
+
+    // Locked: refused with unlock text and nothing changed.
+    let err_locked = target
+        .restore_merge_with_key(
+            &RestoreInput { messages: std::slice::from_ref(&b_msg), ..Default::default() },
+            Some(&portfolio),
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(err_locked.to_string().contains(sms_store::UNLOCK_TO_MERGE));
+    assert_eq!(target.message_count().unwrap(), 2);
+    assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
+
+    // Unlocked: refused with typed AmbiguousTradeSource carrying both candidates and nothing changed.
+    let err = target
+        .restore_merge_with_key(
+            &RestoreInput { messages: std::slice::from_ref(&b_msg), ..Default::default() },
+            Some(&portfolio),
+            None,
+            Some(&key),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains(sms_store::AMBIGUOUS_TRADE_SOURCE));
+    let candidates = match err {
+        sms_store::StoreError::AmbiguousTradeSource(c) => c,
+        other => panic!("expected AmbiguousTradeSource, got {other:?}"),
+    };
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].thread_id, 7);
+    assert_eq!(candidates[0].sender, BROKER);
+    assert_eq!(candidates[0].timestamp_ms, ts);
+    assert_eq!(candidates[0].preview, body);
+    assert_eq!(candidates[0].attachment_count, 1);
+    assert!(!candidates[0].vaulted);
+    assert_eq!(candidates[1].thread_id, 8);
+    assert_eq!(candidates[1].sender, BROKER);
+    assert_eq!(candidates[1].timestamp_ms, ts);
+    assert_eq!(candidates[1].preview, body);
+    assert_eq!(candidates[1].attachment_count, 0);
+    assert!(candidates[1].vaulted);
+    assert_eq!(target.message_count().unwrap(), 2);
+    assert!(target.portfolio_data().unwrap().stock_trades.is_empty());
+    assert!(target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades.is_empty());
+    assert_eq!(vault_trades_col(&target), vt_before);
+
+    // Deleting one duplicate allows retry to succeed cleanly.
+    target.delete_messages(&[candidates[0].message_id]).unwrap();
+    let ok = target
+        .restore_merge_with_key(
+            &RestoreInput { messages: &[b_msg], ..Default::default() },
+            Some(&portfolio),
+            None,
+            Some(&key),
+        )
+        .unwrap();
+    assert_eq!(ok.ingest.skipped_existing, 1);
+    assert_eq!(ok.ingest.inserted, 0);
+    assert_eq!(target.portfolio_data_with_vault(Some(&key)).unwrap().stock_trades.len(), 1);
+    assert_vault_invariants(&target);
+}
+
+#[test]
+fn ambiguous_message_without_trade_still_restores() {
+    let key = [85; 32];
+    let ts = 1_795_336_200_001_i64;
+    let body = "Nothing parsed from this text";
+    let mut m1 = sms(10, 7, BROKER, body);
+    m1.timestamp_ms = ts;
+    let mut m2 = sms(20, 8, BROKER, body);
+    m2.timestamp_ms = ts;
+    let mut target = Store::open_in_memory(330).unwrap();
+    target.ingest_batch(&[m1, m2]).unwrap();
+    target.unlock_vault(&key).unwrap();
+    target.set_vaulted(&[8], true, &key).unwrap();
+
+    let mut b_msg = sms(90, 50, BROKER, body);
+    b_msg.timestamp_ms = ts;
+    let empty = sms_types::portfolio_data::PortfolioData::default();
+    let out = target
+        .restore_merge_with_key(
+            &RestoreInput { messages: &[b_msg], ..Default::default() },
+            Some(&empty),
+            None,
+            Some(&key),
+        )
+        .unwrap();
+    assert_eq!(out.ingest.skipped_existing, 1);
+    assert_eq!(out.ingest.inserted, 0);
+    assert_vault_invariants(&target);
+}

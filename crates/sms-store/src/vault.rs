@@ -128,17 +128,27 @@ pub(crate) fn record(
     key: Option<&Key>,
     content: &impl Serialize,
 ) -> Result<String> {
+    record_at((sms.id, sms.thread_id), part, public, key, content)
+}
+
+fn record_at(
+    origin: (i64, i64),
+    part: Option<u32>,
+    public: &Key,
+    key: Option<&Key>,
+    content: &impl Serialize,
+) -> Result<String> {
     let mut record = VaultRecord {
         public: *public,
-        message_id: sms.id,
-        thread_id: sms.thread_id,
+        message_id: origin.0,
+        thread_id: origin.1,
         drop_box: key.is_none(),
         ciphertext: String::new(),
         legacy_trade_ciphertext: None,
         legacy_trade_batches: Vec::new(),
         merged: Vec::new(),
     };
-    seal_record(&mut record, &aad(sms.id, sms.thread_id, part), key, content)?;
+    seal_record(&mut record, &aad(origin.0, origin.1, part), key, content)?;
     Ok(serde_json::to_string(&record)?)
 }
 
@@ -422,6 +432,24 @@ pub(crate) fn sealed_body(
         Ok(content) => Ok(Some(content.body)),
         Err(StoreError::VaultCipher(_))
         | Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn sealed_preview(conn: &Connection, json: &str, key: &Key) -> Result<String> {
+    let record: VaultRecord = serde_json::from_str(json)?;
+    match open_record::<Content>(
+        conn,
+        &record,
+        &aad(record.message_id, record.thread_id, None),
+        key,
+    ) {
+        Ok(content) => Ok(crate::threads::make_preview(
+            &content.body,
+            content.otp.as_ref().map(|o| o.code.as_str()),
+        )),
+        Err(StoreError::VaultCipher(_))
+        | Err(StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows)) => Ok(String::new()),
         Err(e) => Err(e),
     }
 }
@@ -1097,6 +1125,67 @@ pub(crate) fn restore_archive_parts(
     Ok(())
 }
 
+/// Adds the backup's attachments that the matched local message lacks (by seq; local parts win).
+/// Exact match (same message ciphertext, so same origin ids): records are copied verbatim, no key needed.
+/// Content match: each missing part (plus its separate thumb, folded into PartContent.thumb) is opened with
+/// the key and re-sealed (drop box) for message_origin(local) with the local record's public key, or the
+/// active public key when the local message is still plain (its thread is vaulted by this restore).
+/// Never writes plaintext.
+pub(crate) fn reconcile_restored_parts(
+    tx: &Transaction<'_>,
+    local: i64,
+    v: &VaultMessage,
+    exact: bool,
+    key: Option<&Key>,
+) -> Result<()> {
+    let have: std::collections::HashSet<u32> = tx
+        .prepare_cached("SELECT seq FROM mms_parts WHERE msg_id = ?1")?
+        .query_map([local], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let missing: Vec<VaultPart> = v
+        .parts
+        .iter()
+        .filter(|p| !have.contains(&p.seq))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if exact {
+        return restore_archive_parts(tx, local, &missing);
+    }
+    let key = key.ok_or(StoreError::Invalid(crate::restore::UNLOCK_TO_MERGE))?;
+    let origin = message_origin(tx, local)?;
+    let public = match message_record(tx, local)? {
+        Some(json) => serde_json::from_str::<VaultRecord>(&json)?.public,
+        None => active_public(tx)?.ok_or(StoreError::Invalid(crate::restore::UNLOCK_TO_MERGE))?,
+    };
+    for p in &missing {
+        let mut content: PartContent = open_record(
+            tx,
+            &p.record,
+            &aad(p.record.message_id, p.record.thread_id, Some(p.seq)),
+            key,
+        )?;
+        if let Some(t) = &p.thumb {
+            let thumb: String = open_record(
+                tx,
+                t,
+                &aad(t.message_id, t.thread_id, Some(p.seq ^ (1 << 31))),
+                key,
+            )?;
+            content.thumb = Some(thumb);
+        }
+        let rec = record_at(origin, Some(p.seq), &public, None, &content)?;
+        tx.execute(
+            "INSERT INTO mms_parts(msg_id, seq, kind, content_type, size, display_ok, vault_record)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![local, p.seq, p.kind, p.content_type, p.size, p.display_ok, rec],
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) fn seal_restored_threads(tx: &Transaction<'_>) -> Result<bool> {
     let ids: Vec<i64> = tx.prepare_cached(
         "SELECT m.id FROM messages m JOIN vault_threads v USING(thread_id) WHERE m.vault_record IS NULL",
@@ -1105,9 +1194,7 @@ pub(crate) fn seal_restored_threads(tx: &Transaction<'_>) -> Result<bool> {
         return Ok(false);
     }
     let Some(public) = active_public(tx)? else {
-        return Err(StoreError::Invalid(
-            "Unlock the vault before merging encrypted and existing messages",
-        ));
+        return Err(StoreError::Invalid(crate::restore::UNLOCK_TO_MERGE));
     };
     for id in ids {
         seal_message(tx, id, &public, None)?;

@@ -81,6 +81,7 @@ while default), `messaging.sms.deliveryReports`, `messaging.mms.autoDownload`, `
 - A stock trade whose source message is not on this device (deleted, or a legacy trade whose message is missing) is an ordinary portfolio entry and stays visible while the vault is locked; trades linked to vault messages are sealed with them.
 - Pre-release test builds r7–r8 could keep unlinked trades in a separate vault table; the upgrade keeps the unsealed ones as ordinary trades and drops sealed ones, and backups from those builds that contain them are refused.
 - The vault suppresses message contents in Snipt notifications and clears existing notifications and widget previews after a move. Search supports an optional offset so select-all can page through every match.
+- R11: Android restore unlocks after file selection (held backup, 5 min, locks after); matched vaulted MMS gets missing attachments; ambiguous trade source refuses the restore and lets the user pick a duplicate to delete before retrying.
 
 ## Slices
 

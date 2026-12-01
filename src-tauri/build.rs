@@ -43,6 +43,7 @@ const COMMANDS: &[&str] = &[
     "backup_restore",
     "backup_save",
     "backup_restore_picked",
+    "backup_restore_resume",
     "capabilities",
     "set_back_handler",
     "power_state",

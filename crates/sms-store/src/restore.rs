@@ -27,6 +27,8 @@
 //!   stale notification action or send callback still names.
 //! - Archived-thread and completed-reminder references follow the maps;
 //!   references to ids not in the archive are ignored.
+//! - A backup stock trade whose source message matches several local twins
+//!   is ambiguous and refuses the whole restore (nothing is written).
 //! - All writes (messages, thread recompute, archive flags, blocked senders,
 //!   reminders, settings) commit in one `BEGIN IMMEDIATE` transaction.
 //!
@@ -44,6 +46,26 @@ use crate::ids::{IdKind, allocate, keepable, stored_next, valid_id};
 use crate::ingest::{IngestReport, insert_analyzed, insert_message};
 use crate::threads::recompute_thread;
 use crate::{Result, Store, StoreError};
+
+/// Restore refused because existing vaulted messages must be compared with the key.
+pub const UNLOCK_TO_MERGE: &str =
+    "Unlock the vault before merging encrypted and existing messages";
+/// Restore refused because a backup trade's message matches several existing twins.
+pub const AMBIGUOUS_TRADE_SOURCE: &str =
+    "This backup matches more than one existing copy of a message that has a stock trade. Nothing was restored.";
+
+/// An existing local message matching a backup message whose trade link is ambiguous.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateCandidate {
+    pub message_id: i64,
+    pub thread_id: i64,
+    pub sender: String,
+    pub timestamp_ms: i64,
+    pub preview: String,
+    pub attachment_count: usize,
+    pub vaulted: bool,
+}
 
 /// Decoded archive parts to merge. `settings` are `(key, json)` rows the
 /// caller already validated.
@@ -248,6 +270,53 @@ fn message_candidates(
     }
 }
 
+fn build_duplicate_candidates(
+    tx: &Transaction<'_>,
+    cands: &[(i64, i64)],
+    key: Option<&Key>,
+) -> Result<Vec<DuplicateCandidate>> {
+    let mut out = Vec::with_capacity(cands.len());
+    for &(message_id, thread_id) in cands {
+        let (sender, timestamp_ms, body, otp_json, vault_record): (
+            String,
+            i64,
+            String,
+            Option<String>,
+            Option<String>,
+        ) = tx.prepare_cached(
+            "SELECT sender, ts_ms, body, otp_json, vault_record FROM messages WHERE id = ?1",
+        )?.query_row([message_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        let attachment_count: i64 = tx
+            .prepare_cached("SELECT COUNT(*) FROM mms_parts WHERE msg_id = ?1")?
+            .query_row([message_id], |r| r.get(0))?;
+        let vaulted = vault_record.is_some() || crate::vault::is_vaulted(tx, thread_id)?;
+        let preview = if let Some(json) = &vault_record {
+            match key {
+                Some(k) => crate::vault::sealed_preview(tx, json, k)?,
+                None => String::new(),
+            }
+        } else if vaulted && key.is_none() {
+            String::new()
+        } else {
+            let otp: Option<sms_types::ExtractedOtp> =
+                otp_json.as_deref().map(serde_json::from_str).transpose()?;
+            crate::threads::make_preview(&body, otp.as_ref().map(|o| o.code.as_str()))
+        };
+        out.push(DuplicateCandidate {
+            message_id,
+            thread_id,
+            sender: if vaulted && key.is_none() { String::new() } else { sender },
+            timestamp_ms,
+            preview,
+            attachment_count: usize::try_from(attachment_count).unwrap_or(0),
+            vaulted,
+        });
+    }
+    Ok(out)
+}
+
 impl Store {
     /// Merge a decoded backup into the store atomically (see module docs).
     pub fn restore_merge(&mut self, input: &RestoreInput<'_>) -> Result<RestoreOutcome> {
@@ -302,7 +371,9 @@ impl Store {
         // counts as present but carries no per-message flag.
         let mut consumed: HashSet<i64> = HashSet::new();
         let mut msg_map: HashMap<i64, i64> = HashMap::new();
+        let mut exact_or_same_thread: HashSet<i64> = HashSet::new();
         let mut ambiguous: HashSet<i64> = HashSet::new();
+        let mut ambiguous_cands: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
         let mut matched_threads: HashMap<i64, BTreeSet<i64>> = HashMap::new();
         let mut cands_of: Vec<Vec<(i64, i64)>> = Vec::with_capacity(input.messages.len());
         let mut undecided: Vec<bool> = Vec::with_capacity(input.messages.len());
@@ -320,6 +391,7 @@ impl Store {
                 && consumed.insert(id)
             {
                 msg_map.insert(m.id, id);
+                exact_or_same_thread.insert(m.id);
                 matched_threads.entry(m.thread_id).or_default().insert(t);
                 out.ingest.skipped_existing += 1;
             }
@@ -339,8 +411,11 @@ impl Store {
                 .or_else(|| free.first())
                 .copied();
             if let Some((id, t)) = pick {
-                if free.len() > 1 && t != m.thread_id {
+                if t == m.thread_id {
+                    exact_or_same_thread.insert(m.id);
+                } else if free.len() > 1 {
                     ambiguous.insert(m.id);
+                    ambiguous_cands.insert(m.id, free);
                 }
                 consumed.insert(id);
                 msg_map.insert(m.id, id);
@@ -348,15 +423,31 @@ impl Store {
                 out.ingest.skipped_existing += 1;
             }
         }
-        if input
+        let trade_sources: HashSet<i64> = portfolio
+            .into_iter()
+            .flat_map(|p| p.stock_trades.iter().filter_map(|t| t.source_sms_id))
+            .chain(
+                input
+                    .messages
+                    .iter()
+                    .map(|m| m.id)
+                    .filter(|id| encrypted(*id).is_some_and(|v| v.trades.is_some())),
+            )
+            .collect();
+        if input.messages.iter().zip(&undecided).any(|(m, &und)| {
+            und && (!msg_map.contains_key(&m.id)
+                || (trade_sources.contains(&m.id) && !exact_or_same_thread.contains(&m.id)))
+        }) {
+            return Err(StoreError::Invalid(UNLOCK_TO_MERGE));
+        }
+        if let Some(m_id) = input
             .messages
             .iter()
-            .zip(&undecided)
-            .any(|(m, &und)| und && !msg_map.contains_key(&m.id))
+            .map(|m| m.id)
+            .find(|id| ambiguous.contains(id) && trade_sources.contains(id))
         {
-            return Err(StoreError::Invalid(
-                "Unlock the vault before merging encrypted and existing messages",
-            ));
+            let candidates = build_duplicate_candidates(&tx, &ambiguous_cands[&m_id], key)?;
+            return Err(StoreError::AmbiguousTradeSource(candidates));
         }
 
         // ---- thread map --------------------------------------------------
@@ -462,6 +553,13 @@ impl Store {
                         )?;
                         crate::portfolio::place_message_trades(&tx, local_id, trades, false)?;
                     }
+                    crate::vault::reconcile_restored_parts(
+                        &tx,
+                        local_id,
+                        v,
+                        exact_sealed.contains(&m.id),
+                        key,
+                    )?;
                 }
                 continue;
             }
@@ -539,6 +637,7 @@ impl Store {
             recompute_thread(&tx, *t)?;
         }
         if let Some(portfolio) = portfolio {
+            // Only affects `sms-N` txn overrides (trades with ambiguous sources already refused above).
             msg_map.retain(|id, _| !ambiguous.contains(id));
             out.skipped_portfolio =
                 crate::portfolio::merge_portfolio(&tx, portfolio, &msg_map, false)?.skipped;

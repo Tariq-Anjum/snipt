@@ -8,17 +8,26 @@ import {
   Lock,
   Upload,
 } from 'lucide-react';
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
+  AmbiguousTradeSourceError,
   backupCreate,
   backupRestore,
   backupRestorePicked,
+  backupRestoreResume,
   backupSave,
   CLOUD_BACKUP_PROVIDERS,
   downloadText,
   type CloudBackupProvider,
+  type DuplicateCandidate,
   type RestoreReport,
 } from '../api';
+import {
+  deleteDuplicateAndRetry,
+  lockNativeVault,
+  restoreUnlockMode,
+  unlockAndResumeRestore,
+} from '../api/manualVault';
 import { formatFullDateTime } from '../utils/format';
 
 export interface CloudBackupSectionProps {
@@ -62,7 +71,38 @@ export function CloudBackupSection({
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [vaultRestore, setVaultRestore] = useState<{ name: string; mode: 'pin' | 'biometric' } | null>(null);
+  const [vaultPin, setVaultPin] = useState('');
+  const [duplicateChoice, setDuplicateChoice] = useState<{
+    name: string;
+    candidates: DuplicateCandidate[];
+    unlocked: boolean;
+  } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<DuplicateCandidate | null>(null);
+  const pendingRef = useRef(false);
+  const restoreUnlockedRef = useRef(false);
+  pendingRef.current = vaultRestore !== null || duplicateChoice !== null;
+  restoreUnlockedRef.current = duplicateChoice?.unlocked === true;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const clearUnlockedOnHide = () => {
+      if (!restoreUnlockedRef.current) return;
+      setDuplicateChoice(null);
+      setConfirmDelete(null);
+      void lockNativeVault('android').catch(() => {});
+      void backupRestoreResume(false).catch(() => {});
+    };
+    const onVisibility = () => { if (document.hidden) clearUnlockedOnHide(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', clearUnlockedOnHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', clearUnlockedOnHide);
+      if (restoreUnlockedRef.current) void lockNativeVault('android').catch(() => {});
+      if (pendingRef.current) void backupRestoreResume(false).catch(() => {});
+    };
+  }, []);
 
   const selectedProviderMeta =
     CLOUD_BACKUP_PROVIDERS.find((p) => p.id === preferredProvider) ??
@@ -164,17 +204,107 @@ export function CloudBackupSection({
     setBusy(true);
     try {
       const r = await backupRestorePicked(passphrase);
-      if (r.cancelled || !r.report) {
+      if (r.needsUnlock) {
+        setVaultRestore({ name: r.name, mode: await restoreUnlockMode() });
+        setStatusMessage(
+          'Some messages in this backup are already in your Vault. Unlock the Vault to finish restoring. Nothing has been restored yet.'
+        );
+      } else if (r.cancelled || !r.report) {
         setStatusMessage('Restore cancelled: no file was chosen.');
       } else {
         onRestored(r.report);
         setStatusMessage(restoredMessage(r.report, r.name));
       }
     } catch (err) {
-      setErrorMessage(wrongPassphraseHint(err));
+      if (err instanceof AmbiguousTradeSourceError) {
+        setDuplicateChoice({ name: '', candidates: err.candidates, unlocked: false });
+        setErrorMessage(err.message);
+      } else {
+        setErrorMessage(wrongPassphraseHint(err));
+      }
     } finally {
       setPassphrase('');
       setShowPassphrase(false);
+      setBusy(false);
+    }
+  };
+
+  const handleVaultRestoreConfirm = async () => {
+    if (!vaultRestore) return;
+    const restoreName = vaultRestore.name;
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setBusy(true);
+    try {
+      const report = await unlockAndResumeRestore(vaultPin);
+      if (report) {
+        onRestored(report);
+        setStatusMessage(restoredMessage(report, restoreName));
+        setVaultRestore(null);
+      } else {
+        setErrorMessage('The Vault locked again before the restore finished. Try again.');
+      }
+    } catch (err) {
+      if (err instanceof AmbiguousTradeSourceError) {
+        setVaultRestore(null);
+        setDuplicateChoice({ name: restoreName, candidates: err.candidates, unlocked: true });
+        setErrorMessage(err.message);
+      } else {
+        const message = err instanceof Error ? err.message : 'Could not unlock the Vault.';
+        setErrorMessage(message);
+        if (message.includes('Choose the backup again')) {
+          setVaultRestore(null);
+        }
+      }
+    } finally {
+      setVaultPin('');
+      setBusy(false);
+    }
+  };
+
+  const handleVaultRestoreCancel = () => {
+    void backupRestoreResume(false).catch(() => {});
+    if (duplicateChoice?.unlocked) void lockNativeVault('android').catch(() => {});
+    setVaultRestore(null);
+    setVaultPin('');
+    setDuplicateChoice(null);
+    setConfirmDelete(null);
+    setErrorMessage(null);
+    setStatusMessage('Restore cancelled: nothing was restored.');
+  };
+
+  const handleConfirmDeleteCandidate = async (candidate: DuplicateCandidate) => {
+    if (!duplicateChoice) return;
+    const { name: restoreName, unlocked } = duplicateChoice;
+    setConfirmDelete(null);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setBusy(true);
+    try {
+      const report = await deleteDuplicateAndRetry(candidate.messageId, unlocked);
+      if (report) {
+        onRestored(report);
+        setStatusMessage(restoredMessage(report, restoreName));
+        setDuplicateChoice(null);
+      } else {
+        setDuplicateChoice(null);
+        setVaultRestore({ name: restoreName, mode: await restoreUnlockMode() });
+        setStatusMessage(
+          'Some messages in this backup are already in your Vault. Unlock the Vault to finish restoring. Nothing has been restored yet.'
+        );
+      }
+    } catch (err) {
+      if (err instanceof AmbiguousTradeSourceError) {
+        setDuplicateChoice({ name: restoreName, candidates: err.candidates, unlocked });
+        setErrorMessage(err.message);
+      } else {
+        const message = err instanceof Error ? err.message : 'Restore failed.';
+        setErrorMessage(message);
+        if (message.includes('Choose the backup again')) {
+          setDuplicateChoice(null);
+        }
+      }
+    } finally {
       setBusy(false);
     }
   };
@@ -401,7 +531,165 @@ export function CloudBackupSection({
             {statusMessage}
           </p>
         )}
+
+        {vaultRestore && (
+          <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 space-y-3">
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              Unlock Vault{vaultRestore.name ? ` to finish restoring ${vaultRestore.name}` : ''}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {vaultRestore.mode === 'pin' && (
+                <input
+                  autoComplete="off"
+                  aria-label="Vault PIN"
+                  type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]{6,32}"
+                  maxLength={32}
+                  value={vaultPin}
+                  onChange={(e) => setVaultPin(e.target.value)}
+                  className="w-28 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-2 text-sm text-slate-900 dark:text-slate-100"
+                />
+              )}
+              <button
+                type="button"
+                disabled={busy || (vaultRestore.mode === 'pin' && vaultPin.length < 6)}
+                onClick={() => void handleVaultRestoreConfirm()}
+                className="snipt-accent-bg snipt-accent-on-solid rounded-lg px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
+              >
+                {vaultRestore.mode === 'pin' ? 'Unlock and restore' : 'Unlock with device screen lock and restore'}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleVaultRestoreCancel}
+                className="px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        {duplicateChoice && (
+          <DuplicateCandidateChooser
+            candidates={duplicateChoice.candidates}
+            unlocked={duplicateChoice.unlocked}
+            busy={busy}
+            confirmDelete={confirmDelete}
+            onRequestDelete={setConfirmDelete}
+            onConfirmDelete={(c) => void handleConfirmDeleteCandidate(c)}
+            onCancelDelete={() => setConfirmDelete(null)}
+            onCancelRestore={handleVaultRestoreCancel}
+          />
+        )}
       </div>
     </section>
+  );
+}
+
+export function DuplicateCandidateChooser({
+  candidates,
+  unlocked,
+  busy,
+  confirmDelete,
+  onRequestDelete,
+  onConfirmDelete,
+  onCancelDelete,
+  onCancelRestore,
+}: {
+  candidates: DuplicateCandidate[];
+  unlocked: boolean;
+  busy: boolean;
+  confirmDelete: DuplicateCandidate | null;
+  onRequestDelete: (candidate: DuplicateCandidate) => void;
+  onConfirmDelete: (candidate: DuplicateCandidate) => void;
+  onCancelDelete: () => void;
+  onCancelRestore: () => void;
+}) {
+  return (
+    <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/30 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+          Choose a duplicate message to delete, then restore will retry automatically
+        </p>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onCancelRestore}
+          className="text-xs font-medium text-slate-700 dark:text-slate-300 underline"
+        >
+          Cancel restore
+        </button>
+      </div>
+
+      <ul className="space-y-2">
+        {candidates.map((c) => {
+          const hidden = c.vaulted && !unlocked;
+          return (
+            <li
+              key={c.messageId}
+              className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+            >
+              <div className="space-y-0.5 text-xs min-w-0">
+                <div className="font-semibold text-slate-800 dark:text-slate-200">
+                  Thread #{c.threadId} · {hidden ? 'Vault message' : c.sender} · {formatFullDateTime(c.timestampMs)}
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 break-words">
+                  {hidden ? 'Unlock the Vault to preview this message.' : (c.preview || '(No message text)')}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {c.attachmentCount} {c.attachmentCount === 1 ? 'attachment' : 'attachments'}
+                  {c.vaulted ? ' · In Vault' : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onRequestDelete(c)}
+                className="shrink-0 px-3 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
+              >
+                Delete this copy
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+
+      {confirmDelete && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Delete duplicate message"
+          className="p-3.5 rounded-xl border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 space-y-2.5"
+        >
+          <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+            Delete duplicate message in Thread #{confirmDelete.threadId}?
+          </p>
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            This deletes the selected copy ({confirmDelete.vaulted && !unlocked ? 'Vault message' : confirmDelete.sender}, {confirmDelete.attachmentCount}{' '}
+            {confirmDelete.attachmentCount === 1 ? 'attachment' : 'attachments'}) and retries the restore.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onConfirmDelete(confirmDelete)}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg disabled:opacity-50"
+            >
+              Delete and retry restore
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onCancelDelete}
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 rounded-lg"
+            >
+              Keep both
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

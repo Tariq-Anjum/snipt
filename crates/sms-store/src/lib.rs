@@ -38,7 +38,9 @@ pub use platform::{
     Reconciled, SendStatus, SendUpdate,
 };
 pub use query::MessageCursor;
-pub use restore::{RestoreInput, RestoreOutcome};
+pub use restore::{
+    AMBIGUOUS_TRADE_SOURCE, DuplicateCandidate, RestoreInput, RestoreOutcome, UNLOCK_TO_MERGE,
+};
 pub use threads::{ThreadCursor, ThreadPage, ThreadRow};
 pub use vault::VaultMove;
 
@@ -54,6 +56,8 @@ pub enum StoreError {
     FutureSchema(i64),
     #[error("invalid input: {0}")]
     Invalid(&'static str),
+    #[error("{AMBIGUOUS_TRADE_SOURCE}")]
+    AmbiguousTradeSource(Vec<DuplicateCandidate>),
     #[error("database file: {0}")]
     Io(std::io::Error),
 }

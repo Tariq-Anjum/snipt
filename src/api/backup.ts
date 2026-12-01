@@ -1,5 +1,7 @@
-import { call } from './core';
-import type { BackupFile, RestoreReport } from './types';
+import { AmbiguousTradeSourceError, call } from './core';
+import type { BackupFile, DuplicateCandidate, RestoreReport } from './types';
+
+export { AmbiguousTradeSourceError, type DuplicateCandidate };
 
 export const backupCreate = (passphrase: string): Promise<BackupFile> =>
   call('backup_create', { passphrase });
@@ -18,6 +20,7 @@ export interface BackupSaved {
 export interface BackupRestored {
   cancelled: boolean;
   name: string;
+  needsUnlock?: boolean;
   report: RestoreReport | null;
 }
 
@@ -31,6 +34,10 @@ export const backupSave = (passphrase: string): Promise<BackupSaved> =>
 /** Native restore: open-document picker / file dialog, decrypt in the core. */
 export const backupRestorePicked = (passphrase: string): Promise<BackupRestored> =>
   call('backup_restore_picked', { passphrase });
+
+/** Finish (proceed=true) or drop (proceed=false) a held restore after vault unlock or duplicate delete. */
+export const backupRestoreResume = (proceed: boolean): Promise<RestoreReport | null> =>
+  call('backup_restore_resume', { proceed });
 
 /** Dev-browser fallback "save": browser download of the encrypted string. */
 export function downloadText(filename: string, content: string): void {

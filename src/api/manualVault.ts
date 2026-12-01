@@ -1,8 +1,16 @@
-import { messagesPage } from './messages';
+import { AmbiguousTradeSourceError, backupRestoreResume } from './backup';
+import { deleteMessages, messagesPage } from './messages';
 import { getThread, setThreadsVaulted, vaultThreadIds, type VaultMoveOutcome } from './threads';
 import { cleanLegacyTrades } from '../engine/legacyPortfolio';
 import { biometricUnlock, vaultKey, vaultLock, vaultPin, vaultReset } from './telephony';
-import type { AttachmentMeta, Capabilities, ThreadRow } from './types';
+import type {
+  AttachmentMeta,
+  Capabilities,
+  DeleteOutcome,
+  NativeVaultResult,
+  RestoreReport,
+  ThreadRow,
+} from './types';
 
 export interface VaultConversation {
   id: number;
@@ -12,7 +20,7 @@ export interface VaultConversation {
   unavailable?: boolean;
 }
 
-type VaultPlatform = Capabilities['platform'];
+export type VaultPlatform = Capabilities['platform'];
 type VaultMode = 'biometric' | 'pin';
 const STORAGE_KEY = 'snipt-manual-vault-v1';
 
@@ -45,6 +53,73 @@ export async function unlockVault(platform: VaultPlatform, mode: VaultMode, pin:
 }
 
 export const lockNativeVault = (platform: VaultPlatform) => vaultLock(platform);
+
+export interface RestoreUnlockDeps {
+  status: () => Promise<NativeVaultResult>;
+  unlock: typeof unlockVault;
+  resume: (proceed: boolean) => Promise<RestoreReport | null>;
+  lock: (platform: VaultPlatform) => Promise<unknown>;
+}
+
+/** Restore flow (Android): unlock after the backup was picked, finish the held restore, then lock again unless ambiguous-match chooser stays open. */
+export async function unlockAndResumeRestore(
+  pin: string,
+  deps: RestoreUnlockDeps = {
+    status: () => vaultKey('android'),
+    unlock: unlockVault,
+    resume: backupRestoreResume,
+    lock: lockNativeVault,
+  },
+): Promise<RestoreReport | null> {
+  const status = await deps.status();
+  if (!status.configured) throw new Error('Set up the Vault in Vault settings first, then restore again.');
+  let keepUnlocked = false;
+  try {
+    await deps.unlock('android', status.mode === 'pin' ? 'pin' : 'biometric', pin);
+    return await deps.resume(true);
+  } catch (err) {
+    if (err instanceof AmbiguousTradeSourceError) keepUnlocked = true;
+    throw err;
+  } finally {
+    if (!keepUnlocked) await deps.lock('android').catch(() => {});
+  }
+}
+
+/** Lock type to ask for in the restore unlock panel. */
+export const restoreUnlockMode = async (): Promise<'pin' | 'biometric'> =>
+  (await vaultKey('android')).mode === 'pin' ? 'pin' : 'biometric';
+
+export interface DuplicateRetryDeps {
+  deleteMessages: (ids: number[]) => Promise<DeleteOutcome>;
+  resume: (proceed: boolean) => Promise<RestoreReport | null>;
+  lock: (platform: VaultPlatform) => Promise<unknown>;
+}
+
+/** Delete the chosen duplicate message via the existing delete-message path, then retry the held restore. */
+export async function deleteDuplicateAndRetry(
+  messageId: number,
+  unlocked: boolean,
+  deps: DuplicateRetryDeps = {
+    deleteMessages,
+    resume: backupRestoreResume,
+    lock: lockNativeVault,
+  },
+): Promise<RestoreReport | null> {
+  let keepUnlocked = false;
+  try {
+    const outcome = await deps.deleteMessages([messageId]);
+    if (outcome.failedIds.includes(messageId)) {
+      keepUnlocked = unlocked;
+      throw new Error('Could not delete the message from the system SMS store; it is kept. Try again.');
+    }
+    return await deps.resume(true);
+  } catch (err) {
+    if (unlocked && err instanceof AmbiguousTradeSourceError) keepUnlocked = true;
+    throw err;
+  } finally {
+    if (unlocked && !keepUnlocked) await deps.lock('android').catch(() => {});
+  }
+}
 
 export async function copyConversation(thread: ThreadRow): Promise<VaultConversation> {
   const messages: VaultConversation['messages'] = [];

@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadVaultConversations, type VaultConversation } from './manualVault';
-import type { ThreadRow } from './types';
+import { AmbiguousTradeSourceError } from './backup';
+import {
+  deleteDuplicateAndRetry,
+  loadVaultConversations,
+  unlockAndResumeRestore,
+  type VaultConversation,
+} from './manualVault';
+import type { RestoreReport, ThreadRow } from './types';
 
 const load = async (id: number) =>
   id < 3 ? ({ threadId: id, displayName: 'T' + id, sender: 'S' + id }) as ThreadRow : null;
@@ -28,4 +34,110 @@ test('a restored thread with a different key does not prevent opening other thre
   };
   const entries = await loadVaultConversations([1, 2], load, copy);
   assert.deepEqual(entries.map((v) => [v.id, !!v.unavailable]), [[1, true], [2, false]]);
+});
+
+const SAMPLE_REPORT: RestoreReport = {
+  ingest: { inserted: 1, skippedExisting: 2, threadsTouched: 1 },
+  archivedThreads: 0,
+  blockedSenders: 0,
+  remappedMessages: 0,
+};
+
+test('unlockAndResumeRestore unlocks, resumes, locks, and handles errors and ambiguity', async () => {
+  // (a) configured PIN vault: status -> unlock -> resume(true) -> lock
+  const calls: string[] = [];
+  const report = await unlockAndResumeRestore('123456', {
+    status: async () => { calls.push('status'); return { ok: false, configured: true, mode: 'pin' }; },
+    unlock: async (p, m, pin) => { calls.push(`unlock:${p}:${m}:${pin}`); },
+    resume: async (proceed) => { calls.push(`resume:${proceed}`); return SAMPLE_REPORT; },
+    lock: async (p) => { calls.push(`lock:${p}`); },
+  });
+  assert.deepEqual(calls, ['status', 'unlock:android:pin:123456', 'resume:true', 'lock:android']);
+  assert.deepEqual(report, SAMPLE_REPORT);
+
+  // (b) unlock rejects -> resume never called, lock still called, error propagates
+  const callsB: string[] = [];
+  await assert.rejects(
+    unlockAndResumeRestore('123456', {
+      status: async () => { callsB.push('status'); return { ok: false, configured: true, mode: 'pin' }; },
+      unlock: async () => { callsB.push('unlock'); throw new Error('bad pin'); },
+      resume: async () => { callsB.push('resume'); return SAMPLE_REPORT; },
+      lock: async (p) => { callsB.push(`lock:${p}`); },
+    }),
+    /bad pin/,
+  );
+  assert.deepEqual(callsB, ['status', 'unlock', 'lock:android']);
+
+  // (c) resume rejects -> lock still called, error propagates
+  const callsC: string[] = [];
+  await assert.rejects(
+    unlockAndResumeRestore('', {
+      status: async () => { callsC.push('status'); return { ok: false, configured: true, mode: 'biometric' }; },
+      unlock: async (p, m) => { callsC.push(`unlock:${p}:${m}`); },
+      resume: async () => { callsC.push('resume'); throw new Error('resume failed'); },
+      lock: async (p) => { callsC.push(`lock:${p}`); },
+    }),
+    /resume failed/,
+  );
+  assert.deepEqual(callsC, ['status', 'unlock:android:biometric', 'resume', 'lock:android']);
+
+  // (d) status.configured === false -> rejects with "Set up the Vault", unlock/resume not called
+  const callsD: string[] = [];
+  await assert.rejects(
+    unlockAndResumeRestore('123456', {
+      status: async () => { callsD.push('status'); return { ok: false, configured: false }; },
+      unlock: async () => { callsD.push('unlock'); },
+      resume: async () => { callsD.push('resume'); return SAMPLE_REPORT; },
+      lock: async () => { callsD.push('lock'); },
+    }),
+    /Set up the Vault/,
+  );
+  assert.deepEqual(callsD, ['status']);
+
+  // (e) resume resolves null -> returns null, lock called
+  const callsE: string[] = [];
+  const resE = await unlockAndResumeRestore('123456', {
+    status: async () => { callsE.push('status'); return { ok: false, configured: true, mode: 'pin' }; },
+    unlock: async () => { callsE.push('unlock'); },
+    resume: async () => { callsE.push('resume'); return null; },
+    lock: async (p) => { callsE.push(`lock:${p}`); },
+  });
+  assert.equal(resE, null);
+  assert.deepEqual(callsE, ['status', 'unlock', 'resume', 'lock:android']);
+
+  // AmbiguousTradeSourceError keeps restore-scoped unlock open so chooser can show vaulted previews and retry
+  const callsF: string[] = [];
+  await assert.rejects(
+    unlockAndResumeRestore('123456', {
+      status: async () => { callsF.push('status'); return { ok: false, configured: true, mode: 'pin' }; },
+      unlock: async () => { callsF.push('unlock'); },
+      resume: async () => { callsF.push('resume'); throw new AmbiguousTradeSourceError('ambiguous', []); },
+      lock: async () => { callsF.push('lock'); },
+    }),
+    AmbiguousTradeSourceError,
+  );
+  assert.deepEqual(callsF, ['status', 'unlock', 'resume']);
+});
+
+test('deleteDuplicateAndRetry deletes via deleteMessages, retries held restore, and locks after', async () => {
+  const calls: string[] = [];
+  const report = await deleteDuplicateAndRetry(42, true, {
+    deleteMessages: async (ids) => { calls.push(`del:${ids.join(',')}`); return { deleted: 1, failedIds: [] }; },
+    resume: async (proceed) => { calls.push(`resume:${proceed}`); return SAMPLE_REPORT; },
+    lock: async (p) => { calls.push(`lock:${p}`); },
+  });
+  assert.deepEqual(report, SAMPLE_REPORT);
+  assert.deepEqual(calls, ['del:42', 'resume:true', 'lock:android']);
+
+  // Failed provider delete keeps the chooser and unlock active without calling resume
+  const callsFail: string[] = [];
+  await assert.rejects(
+    deleteDuplicateAndRetry(42, true, {
+      deleteMessages: async () => { callsFail.push('del'); return { deleted: 0, failedIds: [42] }; },
+      resume: async () => { callsFail.push('resume'); return SAMPLE_REPORT; },
+      lock: async () => { callsFail.push('lock'); },
+    }),
+    /Could not delete/,
+  );
+  assert.deepEqual(callsFail, ['del']);
 });

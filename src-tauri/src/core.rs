@@ -19,7 +19,7 @@ use sms_store::{
 };
 use sms_types::{BudgetLimits, FinanceSummary, ParsedSms, PaymentCycleConfig};
 
-use crate::error::{CmdError, CmdResult};
+use crate::error::{CmdError, CmdResult, RestoreError};
 
 mod mms;
 mod vault_session;
@@ -46,6 +46,13 @@ const KEY_PERIOD: &str = "budget_period";
 /// Longest a native vault session can stay open without being renewed (matches the Kotlin key timeout).
 const VAULT_SESSION_MAX_MS: u64 = 5 * 60_000;
 
+/// A picked backup refused only because the vault was locked (Android) or an ambiguous trade match needs duplicate cleanup: kept for one resume.
+struct PendingRestore {
+    content: Zeroizing<String>,
+    passphrase: Zeroizing<String>,
+    until: std::time::Instant,
+}
+
 pub struct Core {
     store: Store,
     vault: OtpVault,
@@ -62,6 +69,7 @@ pub struct Core {
     /// Messages whose deletion is in progress (provider row first, then the
     /// store). A send cannot start on them meanwhile (R5 #3).
     deleting: std::collections::HashSet<i64>,
+    pending_restore: Option<PendingRestore>,
 }
 
 /// Shared handle stored in Tauri state.
@@ -116,10 +124,11 @@ impl AppState {
     }
 
     /// Run `f` on a blocking thread with exclusive access to the core.
-    pub async fn run<T, F>(&self, f: F) -> CmdResult<T>
+    pub async fn run_with<T, E, F>(&self, f: F) -> Result<T, E>
     where
         T: Send + 'static,
-        F: FnOnce(&mut Core) -> CmdResult<T> + Send + 'static,
+        E: From<CmdError> + Send + 'static,
+        F: FnOnce(&mut Core) -> Result<T, E> + Send + 'static,
     {
         let me = self.0.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -130,6 +139,15 @@ impl AppState {
         })
         .await
         .map_err(|_| CmdError("background task failed".into()))?
+    }
+
+    /// Run `f` on a blocking thread with exclusive access to the core.
+    pub async fn run<T, F>(&self, f: F) -> CmdResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Core) -> CmdResult<T> + Send + 'static,
+    {
+        self.run_with(f).await
     }
 }
 
@@ -435,6 +453,7 @@ impl Core {
             caps,
             vault_session: None,
             deleting: std::collections::HashSet::new(),
+            pending_restore: None,
         }
     }
 
@@ -1479,9 +1498,13 @@ impl Core {
         })
     }
 
-    pub fn backup_restore(&mut self, content: &str, passphrase: &str) -> CmdResult<RestoreReport> {
+    pub fn backup_restore(
+        &mut self,
+        content: &str,
+        passphrase: &str,
+    ) -> Result<RestoreReport, RestoreError> {
         if content.len() > MAX_BACKUP_BYTES {
-            return Err(CmdError::invalid("backup too large"));
+            return Err(CmdError::invalid("backup too large").into());
         }
         let p = sms_crypto::restore_encrypted_backup(content, passphrase)?;
         let mut settings: Vec<(&str, String)> = Vec::new();
@@ -1517,6 +1540,66 @@ impl Core {
             remapped_messages: o.remapped_messages,
             skipped_portfolio: o.skipped_portfolio,
         })
+    }
+
+    /// Restore; on Android an "unlock first" refusal holds the backup and returns Ok(None).
+    /// An ambiguous-trade refusal also holds the backup for a retry after duplicate deletion.
+    pub fn backup_restore_or_hold(
+        &mut self,
+        content: Zeroizing<String>,
+        passphrase: Zeroizing<String>,
+    ) -> Result<Option<RestoreReport>, RestoreError> {
+        self.pending_restore = None;
+        self.hold_or_restore(
+            content,
+            passphrase,
+            std::time::Instant::now() + std::time::Duration::from_millis(VAULT_SESSION_MAX_MS),
+        )
+    }
+
+    /// `proceed=false` drops the held backup. `proceed=true` runs it once with the session key now open.
+    pub fn backup_restore_resume(
+        &mut self,
+        proceed: bool,
+    ) -> Result<Option<RestoreReport>, RestoreError> {
+        let pending = self.pending_restore.take();
+        if !proceed {
+            return Ok(None);
+        }
+        let p = pending
+            .filter(|p| std::time::Instant::now() < p.until)
+            .ok_or_else(|| CmdError("No restore is waiting. Choose the backup again.".into()))?;
+        self.hold_or_restore(p.content, p.passphrase, p.until)
+    }
+
+    fn hold_or_restore(
+        &mut self,
+        content: Zeroizing<String>,
+        passphrase: Zeroizing<String>,
+        until: std::time::Instant,
+    ) -> Result<Option<RestoreReport>, RestoreError> {
+        match self.backup_restore(&content, &passphrase) {
+            Err(RestoreError::Message { ref message })
+                if self.caps.platform == "android"
+                    && message.contains(sms_store::UNLOCK_TO_MERGE) =>
+            {
+                self.pending_restore = Some(PendingRestore {
+                    content,
+                    passphrase,
+                    until,
+                });
+                Ok(None)
+            }
+            Err(e @ RestoreError::AmbiguousTradeSource { .. }) => {
+                self.pending_restore = Some(PendingRestore {
+                    content,
+                    passphrase,
+                    until,
+                });
+                Err(e)
+            }
+            other => other.map(Some),
+        }
     }
 
     // ---- dev -----------------------------------------------------------

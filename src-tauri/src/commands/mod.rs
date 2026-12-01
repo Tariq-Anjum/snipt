@@ -22,7 +22,7 @@ use crate::core::{
     AppSettings, AppState, BackupFile, Capabilities, MessagesPage, OtpItemView, OutgoingResult,
     RestoreReport,
 };
-use crate::error::{CmdError, CmdResult};
+use crate::error::{CmdError, CmdResult, RestoreError};
 use crate::picker;
 
 #[tauri::command]
@@ -235,16 +235,30 @@ where
     }
 }
 
+fn track_vault_restore(
+    core: &mut crate::core::Core,
+    f: impl FnOnce(&mut crate::core::Core) -> Result<Option<RestoreReport>, RestoreError>,
+) -> Result<Option<(RestoreReport, Vec<i64>, bool)>, RestoreError> {
+    let before: HashSet<i64> = core
+        .vault_thread_ids()
+        .map_err(RestoreError::from)?
+        .into_iter()
+        .collect();
+    let Some(report) = f(core)? else {
+        return Ok(None);
+    };
+    let after = core.vault_thread_ids().map_err(RestoreError::from)?;
+    let vault_changed = after.iter().any(|id| !before.contains(id));
+    Ok(Some((report, after, vault_changed)))
+}
+
 fn backup_restore_tracking_vault(
     core: &mut crate::core::Core,
     content: &str,
     passphrase: &str,
-) -> CmdResult<(RestoreReport, Vec<i64>, bool)> {
-    let before: HashSet<i64> = core.vault_thread_ids()?.into_iter().collect();
-    let report = core.backup_restore(content, passphrase)?;
-    let after = core.vault_thread_ids()?;
-    let vault_changed = after.iter().any(|id| !before.contains(id));
-    Ok((report, after, vault_changed))
+) -> Result<(RestoreReport, Vec<i64>, bool), RestoreError> {
+    Ok(track_vault_restore(core, |c| c.backup_restore(content, passphrase).map(Some))?
+        .expect("Some(report) always yields Some"))
 }
 
 async fn finish_backup_restore<F>(
@@ -268,9 +282,9 @@ async fn run_backup_restore<R: Runtime>(
     state: &State<'_, AppState>,
     content: String,
     passphrase: Zeroizing<String>,
-) -> CmdResult<RestoreReport> {
+) -> Result<RestoreReport, RestoreError> {
     let restored = state
-        .run(move |c| backup_restore_tracking_vault(c, &content, &passphrase))
+        .run_with(move |c| backup_restore_tracking_vault(c, &content, &passphrase))
         .await?;
     Ok(finish_backup_restore(restored, cfg!(target_os = "android"), |thread_ids| {
         cancel_notifications_for_vault(app, thread_ids)
@@ -626,7 +640,7 @@ pub async fn backup_restore<R: Runtime>(
     state: State<'_, AppState>,
     content: String,
     passphrase: String,
-) -> CmdResult<RestoreReport> {
+) -> Result<RestoreReport, RestoreError> {
     let passphrase = Zeroizing::new(passphrase);
     run_backup_restore(&app, &state, content, passphrase).await
 }
@@ -649,6 +663,7 @@ pub struct BackupSaved {
 pub struct BackupRestored {
     pub cancelled: bool,
     pub name: String,
+    pub needs_unlock: bool,
     pub report: Option<RestoreReport>,
 }
 
@@ -683,7 +698,7 @@ pub async fn backup_restore_picked<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, AppState>,
     passphrase: String,
-) -> CmdResult<BackupRestored> {
+) -> Result<BackupRestored, RestoreError> {
     let passphrase = Zeroizing::new(passphrase);
     let picked = native(&app, picker::open)
         .await
@@ -692,15 +707,54 @@ pub async fn backup_restore_picked<R: Runtime>(
         return Ok(BackupRestored {
             cancelled: true,
             name: String::new(),
+            needs_unlock: false,
             report: None,
         });
     };
-    let report = run_backup_restore(&app, &state, content, passphrase).await?;
+    let restored = state
+        .run_with(move |c| {
+            track_vault_restore(c, |c| {
+                c.backup_restore_or_hold(Zeroizing::new(content), passphrase)
+            })
+        })
+        .await?;
+    let report = match restored {
+        Some(res) => Some(
+            finish_backup_restore(res, cfg!(target_os = "android"), |thread_ids| {
+                cancel_notifications_for_vault(&app, thread_ids)
+            })
+            .await,
+        ),
+        None => None,
+    };
     Ok(BackupRestored {
         cancelled: false,
         name,
-        report: Some(report),
+        needs_unlock: report.is_none(),
+        report,
     })
+}
+
+/// Finish (proceed=true) or drop (proceed=false) a restore held for a vault unlock.
+/// Ok(None) = still locked / dropped.
+#[tauri::command]
+pub async fn backup_restore_resume<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    proceed: bool,
+) -> Result<Option<RestoreReport>, RestoreError> {
+    let restored = state
+        .run_with(move |c| track_vault_restore(c, |c| c.backup_restore_resume(proceed)))
+        .await?;
+    match restored {
+        Some(res) => Ok(Some(
+            finish_backup_restore(res, cfg!(target_os = "android"), |thread_ids| {
+                cancel_notifications_for_vault(&app, thread_ids)
+            })
+            .await,
+        )),
+        None => Ok(None),
+    }
 }
 
 /// Build capabilities, updated on Android with the shell's live status
@@ -791,6 +845,7 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         backup_restore,
         backup_save,
         backup_restore_picked,
+        backup_restore_resume,
         capabilities,
         set_back_handler,
         power_state,
@@ -838,6 +893,7 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
         backup_restore,
         backup_save,
         backup_restore_picked,
+        backup_restore_resume,
         capabilities,
         set_back_handler,
         power_state,

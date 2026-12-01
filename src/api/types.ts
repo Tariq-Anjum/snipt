@@ -165,6 +165,16 @@ export interface RestoreReport {
   skippedPortfolio?: number;
 }
 
+export interface DuplicateCandidate {
+  messageId: number;
+  threadId: number;
+  sender: string;
+  timestampMs: number;
+  preview: string;
+  attachmentCount: number;
+  vaulted: boolean;
+}
+
 export interface Capabilities {
   /** `pending` until the native platform answered (fail closed meanwhile). */
   platform: 'android' | 'linux' | 'web' | 'pending';

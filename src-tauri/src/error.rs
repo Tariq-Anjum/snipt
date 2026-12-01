@@ -54,3 +54,68 @@ impl From<sms_crypto::VaultError> for CmdError {
         CmdError(e.to_string())
     }
 }
+
+/// Typed command error for backup restore: carries duplicate candidates when an
+/// ambiguous stock-trade match requires user choice before anything is written.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "code", rename_all = "camelCase")]
+pub enum RestoreError {
+    AmbiguousTradeSource {
+        message: String,
+        candidates: Vec<sms_store::DuplicateCandidate>,
+    },
+    #[serde(rename = "error")]
+    Message { message: String },
+}
+
+impl RestoreError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::AmbiguousTradeSource { message, .. } | Self::Message { message } => message,
+        }
+    }
+}
+
+impl std::fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for RestoreError {}
+
+impl From<CmdError> for RestoreError {
+    fn from(e: CmdError) -> Self {
+        Self::Message { message: e.0 }
+    }
+}
+
+impl From<sms_store::StoreError> for RestoreError {
+    fn from(e: sms_store::StoreError) -> Self {
+        match e {
+            sms_store::StoreError::AmbiguousTradeSource(candidates) => Self::AmbiguousTradeSource {
+                message: sms_store::AMBIGUOUS_TRADE_SOURCE.into(),
+                candidates,
+            },
+            other => Self::Message {
+                message: other.to_string(),
+            },
+        }
+    }
+}
+
+impl From<sms_crypto::BackupError> for RestoreError {
+    fn from(e: sms_crypto::BackupError) -> Self {
+        Self::Message {
+            message: e.to_string(),
+        }
+    }
+}
+
+impl From<sms_crypto::VaultError> for RestoreError {
+    fn from(e: sms_crypto::VaultError) -> Self {
+        Self::Message {
+            message: e.to_string(),
+        }
+    }
+}
