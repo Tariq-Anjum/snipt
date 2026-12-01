@@ -36,7 +36,7 @@ export function FloatingStatusStack({ deleteCount, companionAndroid, onUndo, not
 }) {
   if (!notice && deleteCount <= 0) return null;
   return (
-    <div className="pointer-events-none fixed bottom-[calc(var(--inset-bottom,0px)+5rem)] md:bottom-6 inset-x-4 md:left-auto md:right-6 mx-auto md:mx-0 max-w-md md:w-96 z-50 flex flex-col gap-2">
+    <div className="pointer-events-none fixed bottom-[calc(var(--inset-bottom,0px)+5rem)] inset-x-4 md:left-auto md:right-6 mx-auto md:mx-0 max-w-md md:w-96 z-50 flex flex-col gap-2">
       {notice && (
         <div
           role="status"

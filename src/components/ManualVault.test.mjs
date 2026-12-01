@@ -147,6 +147,20 @@ test('FloatingStatusStack stacks delete notice above the Undo banner without ove
   assert.equal(bothHtml.match(/\bfixed\b/g)?.length, 1);
   assert.equal(bothHtml.match(/\bpointer-events-auto\b/g)?.length, 2);
 
+  for (const html of [
+    bothHtml,
+    renderToStaticMarkup(createElement(FloatingStatusStack, {
+      deleteCount: 1,
+      companionAndroid: false,
+      onUndo() {},
+      notice: null,
+    })),
+  ]) {
+    const rootClasses = html.match(/^<div class="([^"]+)"/)?.[1] ?? '';
+    assert.ok(rootClasses.split(/\s+/).includes('bottom-[calc(var(--inset-bottom,0px)+5rem)]'));
+    assert.doesNotMatch(rootClasses, /(?:^|\s)(?:sm|md|lg|xl|2xl):bottom-/);
+  }
+
   const noticeIdx = bothHtml.indexOf('Message deleted from Snipt.');
   const bannerIdx = bothHtml.indexOf('Deleting 2 conversations');
   const undoIdx = bothHtml.indexOf('>Undo</button>');
