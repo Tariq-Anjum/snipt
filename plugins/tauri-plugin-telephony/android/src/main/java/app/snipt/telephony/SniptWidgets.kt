@@ -126,10 +126,10 @@ object SniptWidgets {
         }
     }
 
-    /** Pushes the store's current vault membership and clears/refreshes all widget previews. */
-    fun syncVaulted(ctx: Context, threadIds: List<Long>): Boolean {
+    /** Pushes vault membership (replace on cold start, union on restore) and clears/refreshes all widget previews. */
+    fun syncVaulted(ctx: Context, threadIds: List<Long>, replace: Boolean = false): Boolean {
         synchronized(this) {
-            val vaultedWritten = replaceVaulted(ctx, threadIds)
+            val vaultedWritten = if (replace) replaceVaulted(ctx, threadIds) else markVaulted(ctx, threadIds, true)
             val cleared = clearPreviews(ctx)
             return vaultedWritten && cleared
         }
@@ -255,6 +255,19 @@ object SniptWidgets {
         return 0
     }
 
+    private fun freshOtpTs(otpTab: JSONObject?, threadId: Long, ts: Long): Long {
+        if (threadId <= 0L || otpTab == null) return 0L
+        val items = otpTab.optJSONArray("items") ?: return 0L
+        for (i in 0 until items.length()) {
+            val prev = items.optJSONObject(i) ?: continue
+            if (prev.optLong("threadId", 0L) != threadId) continue
+            val otpTs = prev.optLong("otpTs", 0L).takeIf { it > 0L }
+                ?: if (prev.optBoolean("otp", false)) prev.optLong("ts", 0L) else 0L
+            return if (otpTs > 0L && otpTs + OTP_WINDOW_MS > ts) otpTs else 0L
+        }
+        return 0L
+    }
+
     /** Called by the SMS receiver after a successful ingest (no UI running). */
     fun noteIncoming(
         ctx: Context,
@@ -287,13 +300,16 @@ object SniptWidgets {
             if (msgId > 0L) item.put("msgId", msgId)
             if (address.isNotEmpty()) item.put("address", address)
             prependItem(snap, "latest", item)
+            val tabsObj = snap.optJSONObject("tabs") ?: JSONObject().also { snap.put("tabs", it) }
+            val activeOtpTs = if (hasOtp) ts else freshOtpTs(tabsObj.optJSONObject("OTP"), threadId, ts)
+            if (activeOtpTs > 0L) item.put("otpTs", activeOtpTs)
             if (hasOtp) snap.put("newestOtpMs", ts)
             val targetTab = when {
                 hasOtp -> "OTP"
+                activeOtpTs > 0L -> "OTP"
                 inboxTab in ALLOWED_TABS && inboxTab != "All" -> inboxTab
                 else -> ""
             }
-            val tabsObj = snap.optJSONObject("tabs") ?: JSONObject().also { snap.put("tabs", it) }
             var movedUnread = 0
             if (threadId > 0L) {
                 for (tab in TAB_ORDER) {

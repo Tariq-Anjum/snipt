@@ -98,6 +98,12 @@ class ThreadIdsArgs {
 }
 
 @InvokeArg
+class SyncWidgetVaultArgs {
+    var threadIds: LongArray = LongArray(0)
+    var replace: Boolean = false
+}
+
+@InvokeArg
 class VaultResetArgs {
     var pin: String = ""
 }
@@ -640,10 +646,10 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         }.start()
     }
 
-    /** Recomputes widget vault membership from the store's current set and clears previews. */
+    /** Syncs widget vault membership (replace on cold start, union on restore) and clears previews. */
     @Command
     fun syncWidgetVault(invoke: Invoke) {
-        val a = invoke.parseArgs(ThreadIdsArgs::class.java)
+        val a = invoke.parseArgs(SyncWidgetVaultArgs::class.java)
         val ctx = activity.applicationContext
         Thread {
             val ids = a.threadIds.toList()
@@ -657,7 +663,7 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
                 }
             }
             val widgets = try {
-                SniptWidgets.syncVaulted(ctx, ids)
+                SniptWidgets.syncVaulted(ctx, ids, a.replace)
             } catch (_: RuntimeException) {
                 false
             }

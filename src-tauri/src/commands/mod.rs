@@ -16,6 +16,8 @@ use tauri::{AppHandle, Runtime, State};
 use tauri_plugin_telephony::TelephonyExt;
 
 use tauri_plugin_telephony::models::{BackRequest, PowerState, ProviderIds, ReadNotification, SendRequest, ThreadIds, VaultPreviewCleanup};
+#[cfg(target_os = "android")]
+use tauri_plugin_telephony::models::WidgetVaultSync;
 use zeroize::Zeroizing;
 
 use crate::core::{
@@ -222,27 +224,36 @@ async fn cancel_notifications_for_vault<R: Runtime>(
 async fn sync_widget_vault<R: Runtime>(
     app: &AppHandle<R>,
     thread_ids: Vec<i64>,
+    replace: bool,
 ) -> Option<VaultPreviewCleanup> {
-    native(app, move |a| a.telephony().sync_widget_vault(ThreadIds { thread_ids }))
-        .await
-        .and_then(Result::ok)
+    native(app, move |a| {
+        a.telephony()
+            .sync_widget_vault(WidgetVaultSync { thread_ids, replace })
+    })
+    .await
+    .and_then(Result::ok)
 }
 
 #[cfg(not(target_os = "android"))]
 async fn sync_widget_vault<R: Runtime>(
     _app: &AppHandle<R>,
     _thread_ids: Vec<i64>,
+    _replace: bool,
 ) -> Option<VaultPreviewCleanup> {
     None
 }
 
 #[cfg(any(target_os = "android", test))]
 fn run_sync_attempts(
-    thread_ids: Vec<i64>,
-    mut attempt: impl FnMut(Vec<i64>) -> Option<VaultPreviewCleanup>,
+    vault_threads: Result<Vec<i64>, CmdError>,
+    mut attempt: impl FnMut(Vec<i64>, bool) -> Option<VaultPreviewCleanup>,
 ) {
+    let (thread_ids, replace) = match vault_threads {
+        Ok(ids) => (ids, true),
+        Err(_) => (Vec::new(), false),
+    };
     for _ in 0..2 {
-        if attempt(thread_ids.clone()).is_some_and(|done| done.widgets_cleared) {
+        if attempt(thread_ids.clone(), replace).is_some_and(|done| done.widgets_cleared) {
             break;
         }
     }
@@ -250,12 +261,9 @@ fn run_sync_attempts(
 
 #[cfg(target_os = "android")]
 pub(crate) fn sync_widget_vault_on_start<R: Runtime>(app: &AppHandle<R>, state: &AppState) {
-    let Ok(thread_ids) = state.with_core(|c| c.vault_thread_ids()) else {
-        return;
-    };
-    run_sync_attempts(thread_ids, |ids| {
+    run_sync_attempts(state.with_core(|c| c.vault_thread_ids()), |thread_ids, replace| {
         app.telephony()
-            .sync_widget_vault(ThreadIds { thread_ids: ids })
+            .sync_widget_vault(WidgetVaultSync { thread_ids, replace })
             .ok()
     });
 }
@@ -298,27 +306,24 @@ async fn finish_restore_sync<T, F>(
     run: RestoreRun<T>,
     run_cleanup: bool,
     android: bool,
-    mut attempt: impl FnMut(Vec<i64>) -> F,
+    mut attempt: impl FnMut(Vec<i64>, bool) -> F,
 ) -> Result<T, RestoreError>
 where
     F: std::future::Future<Output = Option<VaultPreviewCleanup>>,
 {
     let mut widget_error: Option<RestoreError> = None;
     if android && run_cleanup {
-        match run.vault_threads {
-            Ok(vault_threads) => {
-                let cleared = clear_vault_previews(true, || attempt(vault_threads.clone())).await;
-                if !cleared.widgets_cleared {
-                    widget_error = Some(
-                        CmdError("Could not clear home-screen widget previews after restore.".into())
-                            .into(),
-                    );
-                }
-            }
-            Err(e) => {
-                widget_error = Some(e.into());
-            }
-        }
+        let (vault_threads, read_error) = match run.vault_threads {
+            Ok(ids) => (ids, None),
+            Err(e) => (Vec::new(), Some(RestoreError::from(e))),
+        };
+        // Union mode (replace = false) never removes newer vault protection added concurrently.
+        let cleared = clear_vault_previews(true, || attempt(vault_threads.clone(), false)).await;
+        widget_error = read_error.or_else(|| {
+            (!cleared.widgets_cleared).then(|| {
+                CmdError("Could not clear home-screen widget previews after restore.".into()).into()
+            })
+        });
     }
     match run.result {
         Ok(val) => match widget_error {
@@ -342,8 +347,8 @@ async fn run_backup_restore<R: Runtime>(
             }))
         })
         .await?;
-    finish_restore_sync(run, true, cfg!(target_os = "android"), |thread_ids| {
-        sync_widget_vault(app, thread_ids)
+    finish_restore_sync(run, true, cfg!(target_os = "android"), |thread_ids, replace| {
+        sync_widget_vault(app, thread_ids, replace)
     })
     .await
 }
@@ -777,7 +782,7 @@ async fn restore_picked_with<PF, PFut, SF, SFut>(
 where
     PF: FnOnce() -> PFut,
     PFut: std::future::Future<Output = Result<Option<(String, String)>, RestoreError>>,
-    SF: FnMut(Vec<i64>) -> SFut,
+    SF: FnMut(Vec<i64>, bool) -> SFut,
     SFut: std::future::Future<Output = Option<VaultPreviewCleanup>>,
 {
     state
@@ -828,7 +833,7 @@ pub async fn backup_restore_picked<R: Runtime>(
                 .ok_or_else(|| CmdError("backup picker failed".into()))?
                 .map_err(RestoreError::from)
         },
-        |thread_ids| sync_widget_vault(&app, thread_ids),
+        |thread_ids, replace| sync_widget_vault(&app, thread_ids, replace),
     )
     .await
 }
@@ -849,8 +854,8 @@ pub async fn backup_restore_resume<R: Runtime>(
         })
         .await?;
     let run_cleanup = !matches!(run.result, Ok(None));
-    finish_restore_sync(run, run_cleanup, cfg!(target_os = "android"), |thread_ids| {
-        sync_widget_vault(&app, thread_ids)
+    finish_restore_sync(run, run_cleanup, cfg!(target_os = "android"), |thread_ids, replace| {
+        sync_widget_vault(&app, thread_ids, replace)
     })
     .await
 }
@@ -1002,8 +1007,8 @@ pub fn register<R: tauri::Runtime>(b: tauri::Builder<R>) -> tauri::Builder<R> {
 #[cfg(test)]
 mod tests {
     use super::{
-        VaultPreviewCleanup, finish_restore_sync, finish_vault_move, run_restore_collecting_vault,
-        run_sync_attempts,
+        RestoreRun, VaultPreviewCleanup, finish_restore_sync, finish_vault_move,
+        run_restore_collecting_vault, run_sync_attempts,
     };
     use crate::error::{CmdError, RestoreError};
     use sms_store::{IncomingSms, Store};
@@ -1077,18 +1082,18 @@ mod tests {
         });
         assert!(plain_run.result.is_ok());
         assert_eq!(plain_run.vault_threads.as_ref().unwrap(), &Vec::<i64>::new());
-        let mut called = Vec::new();
-        tauri::async_runtime::block_on(finish_restore_sync(plain_run, true, true, |ids| {
-            called.push(ids);
+        let mut called: Vec<(Vec<i64>, bool)> = Vec::new();
+        tauri::async_runtime::block_on(finish_restore_sync(plain_run, true, true, |ids, replace| {
+            called.push((ids, replace));
             std::future::ready(Some(VaultPreviewCleanup {
                 notifications_cleared: true,
                 widgets_cleared: true,
             }))
         }))
         .unwrap();
-        assert_eq!(called, vec![Vec::<i64>::new()]);
+        assert_eq!(called, vec![(Vec::<i64>::new(), false)]);
 
-        // 2. Restoring a backup with a vaulted thread pushes the updated vault set (with retry on failure).
+        // 2. Restoring a backup with a vaulted thread pushes the updated vault set in union mode (with retry).
         let vaulted_run = run_restore_collecting_vault(&mut target, |c| {
             c.backup_restore(&vaulted_backup.content, "correct horse")
         });
@@ -1103,27 +1108,27 @@ mod tests {
             }),
         ]
         .into_iter();
-        tauri::async_runtime::block_on(finish_restore_sync(vaulted_run, true, true, |ids| {
-            called.push(ids);
+        tauri::async_runtime::block_on(finish_restore_sync(vaulted_run, true, true, |ids, replace| {
+            called.push((ids, replace));
             std::future::ready(replies.next().expect("at most two attempts"))
         }))
         .unwrap();
-        assert_eq!(called, vec![expected_ids.clone(), expected_ids.clone()]);
+        assert_eq!(called, vec![(expected_ids.clone(), false), (expected_ids.clone(), false)]);
 
-        // 3. Re-restoring when vault membership is unchanged STILL pushes + clears + refreshes.
+        // 3. Re-restoring when vault membership is unchanged STILL pushes (union) + clears + refreshes.
         let repeat_run = run_restore_collecting_vault(&mut target, |c| {
             c.backup_restore(&vaulted_backup.content, "correct horse")
         });
         called.clear();
-        tauri::async_runtime::block_on(finish_restore_sync(repeat_run, true, true, |ids| {
-            called.push(ids);
+        tauri::async_runtime::block_on(finish_restore_sync(repeat_run, true, true, |ids, replace| {
+            called.push((ids, replace));
             std::future::ready(Some(VaultPreviewCleanup {
                 notifications_cleared: true,
                 widgets_cleared: true,
             }))
         }))
         .unwrap();
-        assert_eq!(called, vec![expected_ids.clone()]);
+        assert_eq!(called, vec![(expected_ids.clone(), false)]);
 
         // 4. Partial failure after commit (e.g. DB cleanup fails after restore commits) STILL runs widget cleanup.
         let mut partial_target = crate::core::Core::new(Store::open_in_memory(0).unwrap());
@@ -1143,8 +1148,8 @@ mod tests {
             partial_run,
             true,
             true,
-            |ids| {
-                called.push(ids);
+            |ids, replace| {
+                called.push((ids, replace));
                 std::future::ready(Some(VaultPreviewCleanup {
                     notifications_cleared: true,
                     widgets_cleared: true,
@@ -1152,7 +1157,7 @@ mod tests {
             },
         ))
         .unwrap_err();
-        assert_eq!(called, vec![partial_ids]);
+        assert_eq!(called, vec![(partial_ids, false)]);
         assert!(partial_err.message().contains("db cleanup failed"));
 
         // 5. If both widget cleanup attempts fail, restore returns an error (not success).
@@ -1164,8 +1169,8 @@ mod tests {
             fail_run,
             true,
             true,
-            |ids| {
-                called.push(ids);
+            |ids, replace| {
+                called.push((ids, replace));
                 std::future::ready(Some(VaultPreviewCleanup {
                     notifications_cleared: true,
                     widgets_cleared: false,
@@ -1173,10 +1178,10 @@ mod tests {
             },
         ))
         .unwrap_err();
-        assert_eq!(called, vec![expected_ids.clone(), expected_ids.clone()]);
+        assert_eq!(called, vec![(expected_ids.clone(), false), (expected_ids.clone(), false)]);
         assert!(widget_err.message().contains("widget"));
 
-        // 6. Startup helper pushes current vault set and retries once if first attempt fails.
+        // 6. Startup helper pushes current vault set in replace mode and retries once if first attempt fails.
         called.clear();
         let mut start_replies = [
             None,
@@ -1186,12 +1191,54 @@ mod tests {
             }),
         ]
         .into_iter();
-        run_sync_attempts(expected_ids.clone(), |ids| {
-            called.push(ids);
+        run_sync_attempts(Ok(expected_ids.clone()), |ids, replace| {
+            called.push((ids, replace));
             start_replies.next().flatten()
         });
-        assert_eq!(called, vec![expected_ids.clone(), expected_ids]);
-        let _ = CmdError("keep import".into());
+        assert_eq!(called, vec![(expected_ids.clone(), true), (expected_ids, true)]);
+    }
+
+    #[test]
+    fn vault_read_failure_still_clears_widget_previews_in_union_mode() {
+        let mut restore_calls = Vec::new();
+        let mut restore_replies = [
+            None,
+            Some(VaultPreviewCleanup {
+                notifications_cleared: true,
+                widgets_cleared: true,
+            }),
+        ]
+        .into_iter();
+        let err = tauri::async_runtime::block_on(finish_restore_sync(
+            RestoreRun {
+                result: Ok(()),
+                vault_threads: Err(CmdError("vault read failed".into())),
+            },
+            true,
+            true,
+            |ids, replace| {
+                restore_calls.push((ids, replace));
+                std::future::ready(restore_replies.next().flatten())
+            },
+        ))
+        .unwrap_err();
+        assert_eq!(restore_calls, vec![(vec![], false), (vec![], false)]);
+        assert!(err.message().contains("vault read failed"));
+
+        let mut startup_calls = Vec::new();
+        let mut startup_replies = [
+            None,
+            Some(VaultPreviewCleanup {
+                notifications_cleared: true,
+                widgets_cleared: true,
+            }),
+        ]
+        .into_iter();
+        run_sync_attempts(Err(CmdError("vault read failed".into())), |ids, replace| {
+            startup_calls.push((ids, replace));
+            startup_replies.next().flatten()
+        });
+        assert_eq!(startup_calls, vec![(vec![], false), (vec![], false)]);
     }
 
     #[test]
@@ -1230,7 +1277,7 @@ mod tests {
             &state,
             Zeroizing::new("pass-a".into()),
             || async { Ok(Some(("a.mysms.enc".into(), backup_a.content))) },
-            |_| std::future::ready(None),
+            |_, _| std::future::ready(None),
         ))
         .unwrap();
         assert!(!first.cancelled);
@@ -1242,7 +1289,7 @@ mod tests {
             &state,
             Zeroizing::new("pass-b".into()),
             || async { Ok(None) },
-            |_| std::future::ready(None),
+            |_, _| std::future::ready(None),
         ))
         .unwrap();
         assert!(second.cancelled);

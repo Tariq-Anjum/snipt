@@ -92,8 +92,8 @@ impl<R: Runtime> Telephony<R> {
         self.call("cancelNotifications", ids)
     }
 
-    pub fn sync_widget_vault(&self, ids: ThreadIds) -> crate::Result<VaultPreviewCleanup> {
-        self.call("syncWidgetVault", ids)
+    pub fn sync_widget_vault(&self, req: WidgetVaultSync) -> crate::Result<VaultPreviewCleanup> {
+        self.call("syncWidgetVault", req)
     }
 
     pub fn provider_mark_read(&self, ids: ProviderIds) -> crate::Result<ProviderResults> {

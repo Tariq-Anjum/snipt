@@ -88,7 +88,7 @@ impl<R: Runtime> Telephony<R> {
         Err(Error::Unsupported)
     }
 
-    pub fn sync_widget_vault(&self, _ids: ThreadIds) -> crate::Result<VaultPreviewCleanup> {
+    pub fn sync_widget_vault(&self, _req: WidgetVaultSync) -> crate::Result<VaultPreviewCleanup> {
         Err(Error::Unsupported)
     }
 

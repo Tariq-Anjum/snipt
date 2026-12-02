@@ -142,6 +142,14 @@ pub struct ThreadIds {
     pub thread_ids: Vec<i64>,
 }
 
+/// Vaulted thread ids pushed to the home-screen widget; `replace = false` unions into the stored set.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetVaultSync {
+    pub thread_ids: Vec<i64>,
+    pub replace: bool,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultPreviewCleanup {

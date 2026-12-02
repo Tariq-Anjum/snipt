@@ -265,16 +265,38 @@ test('background incoming SMS updates per-tab unread count and items using core 
   assert.match(widgets, /if \(tabUnread != null\) \{[\s\S]*obj\.put\("unread", maxOf\(0, tabUnread\.optInt\(tab, 0\)\)\)/);
 });
 
-test('vault/widget consistency: replaceVaulted + syncVaulted push full vault membership on startup and restore', () => {
+test('vault/widget consistency: syncVaulted supports replace (cold start) and union (restore), and read failures still clear previews', () => {
   const widgets = kt('SniptWidgets');
   const plugin = kt('TelephonyPlugin');
   const lib = readFileSync(new URL('../../../../src-tauri/src/lib.rs', import.meta.url), 'utf8');
   const commands = readFileSync(new URL('../../../../src-tauri/src/commands/mod.rs', import.meta.url), 'utf8');
+  const models = readFileSync(new URL('../../src/models.rs', import.meta.url), 'utf8');
   assert.match(widgets, /fun replaceVaulted\(ctx: Context, threadIds: List<Long>\): Boolean/);
-  assert.match(widgets, /fun syncVaulted\(ctx: Context, threadIds: List<Long>\): Boolean[\s\S]*replaceVaulted\(ctx, threadIds\)[\s\S]*clearPreviews\(ctx\)/);
-  assert.match(plugin, /fun syncWidgetVault\(invoke: Invoke\)[\s\S]*SniptWidgets\.syncVaulted\(ctx, ids\)/);
+  assert.match(
+    widgets,
+    /fun syncVaulted\(ctx: Context, threadIds: List<Long>, replace: Boolean = false\): Boolean[\s\S]*synchronized\(this\)[\s\S]*if \(replace\) replaceVaulted\(ctx, threadIds\) else markVaulted\(ctx, threadIds, true\)[\s\S]*clearPreviews\(ctx\)/
+  );
+  assert.match(plugin, /class SyncWidgetVaultArgs \{[\s\S]*var replace: Boolean = false/);
+  assert.match(
+    plugin,
+    /fun syncWidgetVault\(invoke: Invoke\)[\s\S]*invoke\.parseArgs\(SyncWidgetVaultArgs::class\.java\)[\s\S]*SniptWidgets\.syncVaulted\(ctx, ids, a\.replace\)/
+  );
+  assert.match(models, /pub struct WidgetVaultSync \{[\s\S]*pub thread_ids: Vec<i64>,[\s\S]*pub replace: bool,/);
   assert.match(lib, /sync_widget_vault_on_start/);
-  assert.match(commands, /run_restore_collecting_vault[\s\S]*finish_restore_sync/);
+  assert.match(commands, /Ok\(ids\) => \(ids, true\),[\s\S]*Err\(_\) => \(Vec::new\(\), false\)/);
+  assert.match(commands, /run_restore_collecting_vault[\s\S]*finish_restore_sync[\s\S]*attempt\(vault_threads\.clone\(\), false\)/);
+});
+
+test('OTP-stay rule: non-OTP SMS keeps thread in OTP tab with preserved otpTs while within 15-min window and never bumps newestOtpMs', () => {
+  const widgets = kt('SniptWidgets');
+  assert.match(
+    widgets,
+    /private fun freshOtpTs\(otpTab: JSONObject\?, threadId: Long, ts: Long\): Long[\s\S]*prev\.optLong\("otpTs", 0L\)\.takeIf \{ it > 0L \}[\s\S]*if \(prev\.optBoolean\("otp", false\)\) prev\.optLong\("ts", 0L\) else 0L[\s\S]*otpTs > 0L && otpTs \+ OTP_WINDOW_MS > ts/
+  );
+  assert.match(
+    widgets,
+    /val activeOtpTs = if \(hasOtp\) ts else freshOtpTs\(tabsObj\.optJSONObject\("OTP"\), threadId, ts\)[\s\S]*if \(activeOtpTs > 0L\) item\.put\("otpTs", activeOtpTs\)[\s\S]*if \(hasOtp\) snap\.put\("newestOtpMs", ts\)[\s\S]*val targetTab = when \{[\s\S]*hasOtp -> "OTP"[\s\S]*activeOtpTs > 0L -> "OTP"[\s\S]*inboxTab in ALLOWED_TABS && inboxTab != "All" -> inboxTab/
+  );
 });
 
 test('OTP expiry race: renderSms reads snapshot inside synchronized(this) lock and syncs alarm from safeSnap', () => {
