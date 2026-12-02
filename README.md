@@ -10,8 +10,6 @@
 
 </div>
 
-> **Status (`allinone-20261130` branch):** This branch holds the upcoming **v1.2.0** work (not yet released). Pre-built download links above point to the latest published release (**v1.1.3**); build from source below to try v1.2.0 features.
-
 ---
 
 ## Why Snipt
