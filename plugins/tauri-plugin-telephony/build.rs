@@ -32,6 +32,7 @@ const COMMANDS: &[&str] = &[
     "vault_reset",
     "check_update",
     "install_update",
+    "relaunch",
 ];
 
 fn main() {

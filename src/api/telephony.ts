@@ -272,6 +272,8 @@ export type UpdateCheck = { current: string; version?: string; notes: string; si
 export const checkUpdate = (): Promise<UpdateCheck> => call<UpdateCheck>('plugin:telephony|check_update');
 /** Downloads and checks the offered version; Android then asks to install. `false`: Android's "install unknown apps" screen opened first. */
 export const installUpdate = async (): Promise<boolean> => (await call<{ ok: boolean }>('plugin:telephony|install_update')).ok;
+/** Linux: quits and starts the updated Snipt. */
+export const relaunchApp = (): Promise<unknown> => call('plugin:telephony|relaunch');
 
 /** Opens an https link in the phone's browser (native intent). Throws when it cannot. */
 export async function openUrl(platform: Capabilities['platform'], url: string): Promise<void> {

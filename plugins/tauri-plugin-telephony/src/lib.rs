@@ -18,6 +18,8 @@ pub mod models;
 
 #[cfg(not(target_os = "android"))]
 mod desktop;
+#[cfg(not(target_os = "android"))]
+mod desktop_update;
 #[cfg(target_os = "android")]
 mod mobile;
 
@@ -71,6 +73,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::vault_reset,
             commands::check_update,
             commands::install_update,
+            commands::relaunch,
         ])
         .setup(|app, api| {
             #[cfg(target_os = "android")]

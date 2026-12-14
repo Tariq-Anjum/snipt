@@ -392,7 +392,7 @@ export default function App() {
   useEffect(refreshCaps, [refreshCaps]);
 
   const android = useAndroidMessaging(platform, refreshCaps, bump);
-  const update = useAppUpdate(platform === 'android' && isTauri());
+  const update = useAppUpdate(isTauri() && (platform === 'android' || platform === 'linux') ? platform : null);
   const phoneContactsGranted = platform === 'android' ? !!android.status?.contactsGranted : localContactsGranted;
   // Contacts saved inside Snipt stay visible when the phone's contacts permission is denied; the phone's own
   // contacts join them only when it is granted. Name lookups therefore use the merged list (always "readable").
@@ -1483,7 +1483,7 @@ export default function App() {
               onToggleWidgetPreviews={() => patchPrefs({ widgetPreviews: !prefs.widgetPreviews })}
               defaultSmsRole={platform === 'android' ? caps.defaultSmsRole : undefined}
               onRequestRole={openDefaultSmsConfirm}
-              update={platform === 'android' ? update : undefined}
+              update={platform === 'android' || platform === 'linux' ? update : undefined}
               onOpenFinance={(section) => {
                 setFinanceSection(section);
                 setSettingsOpen(false);

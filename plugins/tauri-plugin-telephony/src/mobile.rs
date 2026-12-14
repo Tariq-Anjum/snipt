@@ -119,4 +119,17 @@ impl<R: Runtime> Telephony<R> {
     pub fn saf_open(&self) -> crate::Result<SafOpenResult> {
         self.call("safOpen", ())
     }
+
+    pub fn check_update(&self, _current: &str) -> crate::Result<UpdateCheck> {
+        self.call("checkUpdate", ())
+    }
+
+    pub fn install_update(&self) -> crate::Result<Done> {
+        self.call("installUpdate", ())
+    }
+
+    /// Android restarts the app itself after an update (the "installed" notice).
+    pub fn relaunch(&self) -> crate::Result<()> {
+        Err(crate::Error::Unsupported)
+    }
 }

@@ -34,6 +34,7 @@ Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECU
 - `allow-vault-reset`
 - `allow-check-update`
 - `allow-install-update`
+- `allow-relaunch`
 
 ## Permission Table
 
@@ -378,6 +379,32 @@ Enables the open_url command without any pre-configured scope.
 <td>
 
 Denies the open_url command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-relaunch`
+
+</td>
+<td>
+
+Enables the relaunch command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-relaunch`
+
+</td>
+<td>
+
+Denies the relaunch command without any pre-configured scope.
 
 </td>
 </tr>

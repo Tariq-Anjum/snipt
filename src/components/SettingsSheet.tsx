@@ -50,7 +50,7 @@ interface SettingsSheetProps extends MessagingSettingsProps {
   defaultSmsRole?: boolean;
   onRequestRole: () => void;
   onOpenFinance: (section: 'balances' | 'cycles') => void;
-  /** Android only (undefined hides the Updates section). */
+  /** Android and Linux (undefined hides the Updates section). */
   update?: AppUpdate;
 }
 
@@ -451,10 +451,10 @@ export function SettingsSheet(p: SettingsSheetProps) {
                 <button
                   type="button"
                   disabled={p.update.busy}
-                  onClick={p.update.offer ? p.update.onInstall : p.update.onCheck}
+                  onClick={p.update.installed ? p.update.onRestart : p.update.offer ? p.update.onInstall : p.update.onCheck}
                   className="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-100 disabled:opacity-60"
                 >
-                  {p.update.offer ? `Install ${p.update.offer.version}` : 'Check now'}
+                  {p.update.installed ? 'Restart now' : p.update.offer ? `Install ${p.update.offer.version}` : 'Check now'}
                 </button>
               </Row>
             </Section>

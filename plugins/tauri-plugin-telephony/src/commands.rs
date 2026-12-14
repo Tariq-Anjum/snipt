@@ -301,17 +301,26 @@ pub(crate) async fn vault_reset<R: Runtime>(app: AppHandle<R>, pin: Option<Strin
     .await
 }
 
-/// Android only: Snipt's newest GitHub release, if it is newer than this app.
+/// Snipt's newest GitHub release, if it is newer than this app (Android and Linux).
 #[command]
 pub(crate) async fn check_update<R: Runtime>(app: AppHandle<R>) -> Result<UpdateCheck> {
-    blocking(app, |a| a.telephony().call("checkUpdate", ())).await
+    let current = app.package_info().version.to_string();
+    blocking(app, move |a| a.telephony().check_update(&current)).await
 }
 
-/// Android only: downloads and checks the offered release, then Android asks the user to install it.
-/// `ok: false` means Android's "install unknown apps" screen was opened first.
+/// Downloads and checks the offered release. Android then asks the user to install it (`ok: false`: Android's
+/// "install unknown apps" screen was opened first); Linux installs it for this user and needs a restart.
 #[command]
 pub(crate) async fn install_update<R: Runtime>(app: AppHandle<R>) -> Result<Done> {
-    blocking(app, |a| a.telephony().call("installUpdate", ())).await
+    blocking(app, |a| a.telephony().install_update()).await
+}
+
+/// Linux: quits and starts the updated Snipt.
+#[command]
+pub(crate) async fn relaunch<R: Runtime>(app: AppHandle<R>) -> Result<Done> {
+    app.telephony().relaunch()?;
+    app.exit(0);
+    Ok(Done { ok: true })
 }
 
 #[cfg(test)]

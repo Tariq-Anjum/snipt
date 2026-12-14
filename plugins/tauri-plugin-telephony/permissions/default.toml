@@ -33,4 +33,5 @@ permissions = [
   "allow-vault-reset",
   "allow-check-update",
   "allow-install-update",
+  "allow-relaunch",
 ]

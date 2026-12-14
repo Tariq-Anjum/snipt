@@ -1,6 +1,6 @@
 # Snipt Privacy Policy
 
-**Effective date:** 15 December 2026 (version 1.4.0)
+**Effective date:** 15 December 2026 (version 1.5.0)
 **App:** Snipt (package `app.snipt.sms`) for Android, and the Snipt desktop app for Linux
 **Developer:** Tariq Anjum. Contact: open an issue at https://github.com/Tariq-Anjum/snipt/issues, or use the contact details on the Google Play listing.
 
@@ -34,10 +34,11 @@ Snipt uses your messages only to provide its features **on your device**: sortin
 
 ## App updates
 
-Until Snipt is offered through an app store, the Android app updates itself from its own GitHub releases (https://github.com/Tariq-Anjum/snipt/releases):
+Until Snipt is offered through an app store, the Android app and (since 1.5.0) the Linux app update themselves from Snipt's own GitHub releases (https://github.com/Tariq-Anjum/snipt/releases):
 
 - Each time you open Snipt, and when you tap **Settings → Updates → Check now**, Snipt asks GitHub for the newest release. This request contains no data from Snipt; like any web request, GitHub sees your IP address and that the app is "Snipt". GitHub's privacy statement applies to that request.
 - If a newer version exists, Snipt shows it. Only when you tap **Install** does it download the app file from GitHub, check it against the release's published checksum, check that it is Snipt and newer, and hand it to Android, which asks you to confirm. Android also refuses a file not signed with Snipt's key.
+- On Linux, clicking **Install** downloads the Linux bundle from GitHub, checks it against the same checksum list and installs it for your user only (into ~/.local); your data is not touched. You then restart Snipt.
 - Snipt contacts no other server. The app's screens themselves have no network access.
 
 ## Backups

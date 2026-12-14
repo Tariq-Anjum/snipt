@@ -9,6 +9,9 @@ pub enum Error {
     Unsupported,
     #[error("only plain https links can be opened")]
     InvalidUrl,
+    /// Self-update failure, written for the user.
+    #[error("{0}")]
+    Update(String),
     #[cfg(target_os = "android")]
     #[error(transparent)]
     PluginInvoke(#[from] tauri::plugin::mobile::PluginInvokeError),

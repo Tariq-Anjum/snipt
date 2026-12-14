@@ -4,14 +4,14 @@
 
 ### Your text messages, sorted and private. Now it updates itself.
 
-![Release 1.4.1](https://img.shields.io/badge/release-1.4.1-2563EB?style=for-the-badge)
+![Release 1.5.0](https://img.shields.io/badge/release-1.5.0-2563EB?style=for-the-badge)
 ![Quantum-safe Vault](https://img.shields.io/badge/vault-quantum--safe-06B6D4?style=for-the-badge)
 ![Messages stay on your phone](https://img.shields.io/badge/messages-stay%20on%20your%20phone-12805C?style=for-the-badge)
 ![Android 10+](https://img.shields.io/badge/Android-10%2B-6366F1?style=for-the-badge&logo=android&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-x86--64-D946EF?style=for-the-badge&logo=linux&logoColor=white)
 ![Personal use](https://img.shields.io/badge/license-personal%20use-FB7185?style=for-the-badge)
 
-[**⬇️ Download for Android**](https://github.com/Tariq-Anjum/snipt/releases/latest/download/Snipt-arm64.apk) · [**🐧 Install on Linux**](#-linux-computer) · [**🆕 What's new**](#-whats-new-in-140)
+[**⬇️ Download for Android**](https://github.com/Tariq-Anjum/snipt/releases/latest/download/Snipt-arm64.apk) · [**🐧 Install on Linux**](#-linux-computer) · [**🆕 What's new**](#-whats-new-in-150)
 
 <img src="store/play/screenshots/01-inbox.png" alt="Snipt inbox with tabs for OTP, Personal, Banking and more" width="260"> <img src="store/play/screenshots/02-otp-vault.png" alt="Sign-in codes and the locked Vault" width="260"> <img src="store/play/screenshots/04-finance-budget.png" alt="Monthly budget ring and spending" width="260">
 
@@ -26,6 +26,10 @@ Everything happens **on your phone**. Snipt has no account, no ads and no tracki
 ## 👋 Who is it for?
 
 For anyone whose inbox is full of codes, bank alerts and offers, and who just wants to find the messages that matter. The money and stock tools are made for text alerts from Indian banks, payment apps and brokers.
+
+## 🆕 What's new in 1.5.0
+
+The **Linux app updates itself too**. When you open it, it checks GitHub; if a newer Snipt exists, click **Install now**, then **Restart now**. It installs for your user only (no password), checks the download first, and keeps your data. Settings → Updates checks by hand.
 
 ## 🆕 What's new in 1.4.0
 
@@ -96,9 +100,11 @@ flowchart LR
 3. Open **Snipt** from your apps menu and click **Open Vault & Backup**.
 4. Type your backup password, click **Restore Backup** and pick the file.
 
+From 1.5.0 the Linux app offers new versions by itself (**Settings → Updates**). Older Linux versions: run the line in step 2 again.
+
 ## 📦 Status
 
-[Snipt 1.4.1](https://github.com/Tariq-Anjum/snipt/releases/latest) is out for Android and Linux. See the [release notes](docs/RELEASE-1.4.1.md) and the [known issues](docs/PENDING-ISSUES.md).
+[Snipt 1.5.0](https://github.com/Tariq-Anjum/snipt/releases/latest) is out for Android and Linux. See the [release notes](docs/RELEASE-1.5.0.md) and the [known issues](docs/PENDING-ISSUES.md).
 
 ## 🧭 More help
 

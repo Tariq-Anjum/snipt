@@ -116,4 +116,21 @@ impl<R: Runtime> Telephony<R> {
     pub fn saf_open(&self) -> crate::Result<SafOpenResult> {
         Err(Error::Unsupported)
     }
+
+    fn home() -> crate::Result<std::path::PathBuf> {
+        std::env::var_os("HOME").map(Into::into).ok_or_else(|| Error::Update("HOME is not set".into()))
+    }
+
+    pub fn check_update(&self, current: &str) -> crate::Result<UpdateCheck> {
+        crate::desktop_update::check(current)
+    }
+
+    pub fn install_update(&self) -> crate::Result<Done> {
+        crate::desktop_update::install(&Self::home()?)?;
+        Ok(Done { ok: true })
+    }
+
+    pub fn relaunch(&self) -> crate::Result<()> {
+        crate::desktop_update::relaunch(&Self::home()?)
+    }
 }
