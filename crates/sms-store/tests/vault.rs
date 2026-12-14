@@ -516,7 +516,9 @@ fn upgrade_preserves_an_older_encrypted_trade_batch_without_a_replacement() {
     s.ingest_batch(std::slice::from_ref(&message)).unwrap();
     s.unlock_vault(&key).unwrap();
     s.set_vaulted(&[1], true, &key).unwrap();
-    let mut record = s.vault_archive().unwrap().records[&1].trades.clone().unwrap();
+    let archive = s.vault_archive().unwrap();
+    let mut record = archive.records[&1].trades.clone().unwrap();
+    let pq_public = archive.keys.iter().find(|k| k.public == record.public).unwrap().pq_public.clone();
     let mut aad = b"snipt/vault/record/v1".to_vec();
     aad.extend(record.message_id.to_be_bytes());
     aad.extend(record.thread_id.to_be_bytes());
@@ -526,7 +528,7 @@ fn upgrade_preserves_an_older_encrypted_trade_batch_without_a_replacement() {
     let mut trade = legacy_trade(&message);
     trade["sourceSmsId"] = message.id.into();
     let batch = serde_json::to_vec(&[trade]).unwrap();
-    record.legacy_trade_ciphertext = Some(B64.encode(drop_seal(&record.public, &aad, &batch).unwrap()));
+    record.legacy_trade_ciphertext = Some(B64.encode(drop_seal(&record.public, pq_public.as_deref(), &aad, &batch).unwrap()));
     s.connection().execute("UPDATE messages SET vault_trades = ?1 WHERE id = 1",
         [serde_json::to_string(&record).unwrap()]).unwrap();
     s.connection().execute_batch("PRAGMA user_version = 16;").unwrap();
@@ -1814,4 +1816,37 @@ fn ambiguous_message_without_trade_still_restores() {
     assert_eq!(out.ingest.skipped_existing, 1);
     assert_eq!(out.ingest.inserted, 0);
     assert_vault_invariants(&target);
+}
+
+/// A vault made before hybrid keys (snipt 1.2.0 key, test key [5; 32]) switches to a hybrid
+/// key on unlock; messages sealed under the old key still open.
+#[test]
+fn unlock_upgrades_an_x25519_vault_key_to_hybrid() {
+    let legacy: sms_crypto::message_vault::DropKey = serde_json::from_str(r#"{"public":[188,11,20,59,179,186,190,95,110,61,5,63,178,195,112,76,111,138,32,163,9,238,4,145,218,20,169,43,128,70,215,46],"wrappedPrivate":[37,250,189,148,218,197,126,147,43,225,115,110,36,86,40,12,225,19,189,35,33,236,191,230,237,17,118,226,77,213,55,244,215,18,26,173,77,50,244,104,241,209,116,127,181,33,68,155,215,127,130,152,184,126,95,62,171,245,111,164]}"#).unwrap();
+    let key = [5; 32];
+    let mut s = store();
+    s.connection().execute(
+        "INSERT INTO vault_keys(public, wrapped_private, active) VALUES (?1, ?2, 1)",
+        rusqlite::params![legacy.public.as_slice(), legacy.wrapped_private],
+    ).unwrap();
+    s.connection().execute("INSERT INTO vault_threads(thread_id) VALUES (9)", []).unwrap();
+    s.ingest_batch(&[sms(10, 9, "AX-TESTBK-T", "sealed before the upgrade")]).unwrap();
+    let old = s.vault_archive().unwrap().records[&10].record.clone();
+    assert!(old.drop_box && old.public == legacy.public);
+
+    s.unlock_vault(&key).unwrap();
+    s.unlock_vault(&key).unwrap(); // second unlock keeps the same hybrid key
+    let keys = s.vault_archive().unwrap().keys;
+    assert_eq!(keys.len(), 2);
+    let hybrid = keys.iter().find(|k| k.is_hybrid()).unwrap();
+
+    s.ingest_batch(&[sms(11, 9, "AX-TESTBK-T", "sealed after the upgrade")]).unwrap();
+    let new = s.vault_archive().unwrap().records[&11].record.clone();
+    assert!(new.drop_box && new.public == hybrid.public);
+
+    s.set_vaulted(&[9], false, &key).unwrap();
+    let bodies: Vec<String> = s.all_messages().unwrap().into_iter()
+        .filter(|m| m.thread_id == 9).map(|m| m.body).collect();
+    assert!(bodies.contains(&"sealed before the upgrade".to_string()));
+    assert!(bodies.contains(&"sealed after the upgrade".to_string()));
 }

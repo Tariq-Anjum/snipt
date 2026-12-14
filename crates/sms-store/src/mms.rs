@@ -354,7 +354,7 @@ impl Store {
                 let name = a.name.as_deref().map(|n| clean(n, 128));
                 let record = public.as_ref().map(|p| {
                     let content = PartContent { name: name.clone(), image: data.map(vault::encode_image), thumb: None };
-                    vault::record(&raw, Some(a.seq), p, None, &content)
+                    vault::record(&tx, &raw, Some(a.seq), p, None, &content)
                 }).transpose()?;
                 tx.prepare_cached(
                     "INSERT INTO mms_parts(msg_id, seq, kind, content_type, name, size, data, vault_record)

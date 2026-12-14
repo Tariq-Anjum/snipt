@@ -25,6 +25,7 @@ Snipt uses your messages only to provide its features **on your device**: sortin
 - Messages and the information Snipt derives from them (categories, transactions, budget, settings) are stored in an **app-private database on your phone**. Other apps cannot read it.
 - The conversation Vault encrypts saved message bodies, MMS content and thumbnails, extracted codes, and message text copied into finance or portfolio records. Snipt removes their search index entries. Contact and delivery details stay in the database, along with the amounts, date buckets, and movement types needed for finance totals.
 - Unlocking the Vault gives Snipt temporary access to its key, which is protected by Android Keystore. Unlock once after upgrading to encrypt conversations saved in an older version.
+- Since version 1.3.0, messages that arrive while the Vault is locked use post-quantum encryption (X25519 combined with ML-KEM-768), so copies taken today stay safe from future quantum computers.
 - Google Messages and the Android SMS store can keep their own copies. Use **Open in default SMS app** in the Vault to open the conversation and delete its copies there.
 - Android's automatic cloud backup of app data is **disabled** for Snipt.
 - Home-screen widgets show only what you allow in Settings and never show one-time codes.

@@ -2,119 +2,123 @@
 
 <img src="store/play/feature-graphic-1024x500.png" alt="Snipt banner with a blue message icon" width="640">
 
-# Snipt
+### Your text messages, sorted and private. Now with a quantum-safe Vault.
 
-Snipt sorts your text messages on Android and lets you read saved copies on Linux.
+![Release 1.3.0](https://img.shields.io/badge/release-1.3.0-2563EB?style=for-the-badge)
+![Quantum-safe Vault](https://img.shields.io/badge/vault-quantum--safe-06B6D4?style=for-the-badge)
+![No internet needed](https://img.shields.io/badge/internet-not%20needed-12805C?style=for-the-badge)
+![Android 10+](https://img.shields.io/badge/Android-10%2B-6366F1?style=for-the-badge&logo=android&logoColor=white)
+![Linux](https://img.shields.io/badge/Linux-x86--64-D946EF?style=for-the-badge&logo=linux&logoColor=white)
+![Personal use](https://img.shields.io/badge/license-personal%20use-FB7185?style=for-the-badge)
 
-![Release 1.2.0](https://img.shields.io/badge/release-1.2.0-2563EB?style=for-the-badge)
-![Android 10 or newer](https://img.shields.io/badge/Android-10%2B-12805C?style=for-the-badge&logo=android&logoColor=white)
-![Linux x86-64](https://img.shields.io/badge/Linux-x86--64-7C3AED?style=for-the-badge&logo=linux&logoColor=white)
-![License for personal use](https://img.shields.io/badge/license-personal%20use-B45309?style=for-the-badge)
+[**⬇️ Download for Android**](https://github.com/Tariq-Anjum/snipt/releases/latest/download/Snipt-arm64.apk) · [**🐧 Install on Linux**](#-linux-computer) · [**🆕 What's new**](#-whats-new-in-130)
 
-[Download for Android](https://github.com/Tariq-Anjum/snipt/releases/latest/download/Snipt-arm64.apk) · [Install on Linux](#linux-desktop)
+<img src="store/play/screenshots/01-inbox.png" alt="Snipt inbox with tabs for OTP, Personal, Banking and more" width="260"> <img src="store/play/screenshots/02-otp-vault.png" alt="Sign-in codes and the locked Vault" width="260"> <img src="store/play/screenshots/04-finance-budget.png" alt="Monthly budget ring and spending" width="260">
 
 </div>
 
 ## 💬 What is this?
 
-Snipt is an app for SMS, the regular text messages you get on your phone. On Android, it can work alongside your usual texting app or become your main texting app. On Linux, Snipt opens and searches backups you made on your phone. Use your phone to send texts and unlock your Vault.
+Snipt is a texting app for Android. It sorts your text messages into tidy tabs (codes, personal, bank, shopping) so the important ones are easy to find. On a Linux computer, Snipt opens the backups you make on your phone so you can read and search them there.
 
-The Android app sorts messages on your phone without using the internet. It has no accounts, ads or trackers.
+Everything happens **on your phone**. Snipt has no account, no ads, no tracking, and it does not even ask for internet access.
 
 ## 👋 Who is it for?
 
-Snipt is for people who want to find personal messages and sign-in codes in a busy inbox. Its spending and stock tools are designed around text alerts from Indian banks, payment apps and brokers.
+For anyone whose inbox is full of codes, bank alerts and offers, and who just wants to find the messages that matter. The money and stock tools are made for text alerts from Indian banks, payment apps and brokers.
+
+## 🆕 What's new in 1.3.0
+
+| | |
+| --- | --- |
+| 🛡️ **Quantum-safe Vault** | Messages in your Vault now get a two-layer lock: the trusted lock used before, **plus** a new lock that even future quantum computers can't break. Someone who copies your data today can't open it years later. |
+| 🔁 **Switches by itself** | Nothing to do. The next time you unlock your Vault, it moves to the new lock. Older Vault messages stay readable. |
+| 💾 **Backups too** | New backups carry the new lock. Keep using the same backup password. |
+
+> [!IMPORTANT]
+> Backups made with 1.3.0 can only be restored by Snipt 1.3.0 or newer. Update Snipt on your Linux computer too.
 
 ## ✨ What can it do?
 
-| Feature | What you can do |
+| | |
 | --- | --- |
-| 🔎 Sort and search | Sort and search texts, including personal messages, bank alerts and promotions. |
-| 🔒 Private Vault | Lock private conversations and one-time sign-in codes in a Vault. Open it with your phone's screen lock, a fingerprint or a PIN you choose. |
-| 💳 Spending and stocks | Turn bank, card and UPI payment alerts into a spending list. Set a monthly budget and track stock trades from broker alerts. |
-| 🌐 Translation | Translate supported languages into English without an internet connection. |
-| 🧹 Clean-up and shortcuts | Find expired codes and old promotions in a weekly clean-up. Add shortcuts for messages and your budget to your Android home screen. |
-| 💾 Backups | Save and restore a password-protected backup. Choose where to save it. |
-
-> [!NOTE]
-> Messages in the Vault still need the original Snipt installation to unlock.
+| 🗂️ **Smart tabs** | OTP, Personal, Banking, Transactions, Trading, Loyalty and Promotion. Empty tabs hide themselves. |
+| 🔢 **Sign-in codes** | New codes show at the top for 15 minutes, with a Copy button. |
+| 🔒 **Private Vault** | Lock private chats away. Open them with your screen lock, fingerprint or a Snipt PIN. Vault messages are hidden from search and widgets, and now quantum-safe. |
+| 🤝 **Companion Mode** | Keep Google Messages (and its RCS chats) as your main app. Snipt sorts and replies through notifications. |
+| 💳 **Money** | Bank, card and UPI alerts become a spending list, with a monthly budget, card limits and savings goals. |
+| 📈 **Stocks** | Buy, sell and dividend alerts from brokers become a portfolio with profit, loss and tax estimates. |
+| ⏰ **Reminders** | Bill and due-date reminders pinned above your messages. |
+| 🌐 **Translate** | Turn supported languages into English, without the internet. |
+| 🧹 **Clean-up** | A weekly sweep finds old codes and promotions. |
+| 🏠 **Widgets** | A glass message widget with tabs, and a budget ring. |
+| 💾 **Backups** | Password-protected backups, saved wherever you choose. Read them on Linux. |
 
 ## 🚀 How to start
 
-### Android
+### 📱 Android
 
-1. On a phone running Android 10 or newer with a 64-bit ARM processor (arm64), [download the Android installer][android-download].
-2. Open the downloaded file. If Android asks, allow your browser or Files app to **Install unknown apps**. You can turn that permission off after installing Snipt.
-3. Open Snipt and choose how you want to use it.
-   - **Companion Mode** keeps your current texting app in charge. Allow Snipt to read texts and give it **Notification Access** so it can organize messages and reply through notifications that offer a reply. This keeps RCS, the chat features in apps such as Google Messages, active.
-   - **Set as default** makes Snipt your main texting app for sending, receiving and deleting regular texts. Switching from Google Messages pauses its RCS chats. Snipt can receive picture messages (MMS) in this mode.
+1. On an Android 10 or newer phone, [**download Snipt**](https://github.com/Tariq-Anjum/snipt/releases/latest/download/Snipt-arm64.apk).
+2. Open the file. If Android asks, allow **Install unknown apps** (you can turn it off again afterwards).
+3. Open Snipt and pick how to use it:
+   - **🤝 Companion Mode**: your current texting app stays in charge and keeps RCS. Give Snipt **Notification Access** when asked.
+   - **⭐ Set as default**: Snipt becomes your main texting app. This pauses Google Messages' RCS chats.
 
-> [!WARNING]
-> In Companion Mode, your usual texting app can still keep its own copies of messages you lock or delete in Snipt.
+Already have Snipt? Install the new version over the old one. Your messages stay.
 
 > [!TIP]
-> If you see **Restricted setting** when granting access, open **Settings → Apps → Snipt**. Tap the three-dot menu and choose **Allow restricted settings**, then try again.
+> If you see **Restricted setting**, open **Settings → Apps → Snipt**, tap **⋮** and choose **Allow restricted settings**, then try again.
 
-[android-download]: https://github.com/Tariq-Anjum/snipt/releases/latest/download/Snipt-arm64.apk
+> [!WARNING]
+> In Companion Mode, your usual texting app can still keep its own copy of messages you lock or delete in Snipt.
 
-### Linux desktop
+### 🐧 Linux computer
 
 ```mermaid
 flowchart LR
-    A["Save a backup on Android"] --> B["Copy it to your computer"]
-    B --> C["Restore it in Snipt on Linux"]
-    C --> D["Read and search your texts"]
+    A["📱 Save a backup on your phone"] --> B["📂 Copy it to your computer"]
+    B --> C["🔓 Restore it in Snipt"]
+    C --> D["🔎 Read and search"]
 ```
 
-1. Use a 64-bit Intel or AMD Linux computer (x86-64) with the `webkit2gtk-4.1` and `gtk3` packages. These packages help Snipt display its window.
-2. Open Terminal, paste this line and press Enter. It downloads and checks the release files, then installs Snipt for your user account.
+1. You need a 64-bit Intel or AMD computer with the `webkit2gtk-4.1` and `gtk3` packages.
+2. Open Terminal, paste this line and press Enter. It downloads, checks and installs Snipt for your user:
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/Tariq-Anjum/snipt/main/install.sh | bash
    ```
 
-3. Open **Snipt** from your apps menu. In the empty inbox, click **Open Vault & Backup**.
-4. Enter the password you chose when you made the backup on your phone. Click **Restore Backup** and select the backup file you copied to your computer.
+3. Open **Snipt** from your apps menu and click **Open Vault & Backup**.
+4. Type your backup password, click **Restore Backup** and pick the file.
 
-## 📦 Current status
+## 📦 Status
 
-[Snipt 1.2.0](https://github.com/Tariq-Anjum/snipt/releases/latest) is available for Android and Linux. Testing on Android phones is ongoing. The [release notes](docs/RELEASE-1.2.0.md) list what changed, and the [known issues](docs/PENDING-ISSUES.md) cover features still being tested.
+[Snipt 1.3.0](https://github.com/Tariq-Anjum/snipt/releases/latest) is out for Android and Linux. See the [release notes](docs/RELEASE-1.3.0.md) and the [known issues](docs/PENDING-ISSUES.md).
 
-## 🧭 Need more detail?
+## 🧭 More help
 
-- [Android installation notes](docs/INSTALL-ANDROID.md)
-- [Privacy policy and backup details](PRIVACY.md)
-
-<a id="for-developers"></a>
+- [📱 Android install notes](docs/INSTALL-ANDROID.md)
+- [🔐 Privacy and backups](PRIVACY.md)
 
 <details>
-<summary>For developers</summary>
+<summary>🛠️ For developers</summary>
 
-Snipt shares a Rust core across Android and Linux using Tauri. The interface uses React, and Android messaging uses a Kotlin plugin. Tests compare the Rust message engine with fixtures generated from the TypeScript engine. See the [architecture notes](docs/ARCHITECTURE.md) and [Android development notes](docs/ANDROID-NOTES.md).
+Snipt shares one Rust core between Android and Linux using Tauri. The screens use React; Android messaging uses a Kotlin plugin. See the [architecture notes](docs/ARCHITECTURE.md) and [Android notes](docs/ANDROID-NOTES.md).
 
-Building from source requires [Rust](rust-toolchain.toml) and Node.js 22 or newer. Linux also needs `webkit2gtk-4.1`. Android needs JDK 21 and the Android SDK and NDK.
+**Vault encryption:** locked delivery seals each record to a hybrid drop key: X25519 + ML-KEM-768 (FIPS 203), both secrets combined in HKDF-SHA256, then AES-256-GCM. X25519-only keys from 1.2.x still open; unlocking replaces the active key with a hybrid one.
+
+You need [Rust](rust-toolchain.toml) and Node.js 22 or newer. Linux also needs `webkit2gtk-4.1`; Android needs JDK 21 and the Android SDK and NDK.
 
 ```bash
 npm ci
 cargo test --workspace --release --locked
 TZ=Asia/Kolkata npx tsx --test src/engine/*.test.ts
 npm run lint
+bash scripts/build-linux.sh                       # Linux
+source scripts/env.sh && npx tauri android build --apk --target aarch64   # Android
 ```
 
-Build for Linux with [the build script](scripts/build-linux.sh).
-
-```bash
-bash scripts/build-linux.sh
-```
-
-For the Android build, adjust [the environment script](scripts/env.sh) for your machine first.
-
-```bash
-source scripts/env.sh
-npx tauri android build --apk --target aarch64
-```
-
-To install on a phone over USB, enable USB debugging and use the Android command-line tool `adb`.
+Install on a phone with USB debugging on:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Tariq-Anjum/snipt/main/install.sh | bash -s -- --android
@@ -124,4 +128,4 @@ curl -fsSL https://raw.githubusercontent.com/Tariq-Anjum/snipt/main/install.sh |
 
 ## 📄 License
 
-You can read the code and install Snipt on your own devices for personal use. Sharing copies, publishing modified versions or using it commercially requires written permission. See the [license](LICENSE) for the full terms.
+You can read the code and install Snipt on your own devices for personal use. Sharing copies, publishing changed versions or commercial use needs written permission. See the [license](LICENSE).

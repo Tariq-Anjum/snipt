@@ -91,13 +91,14 @@ pub(crate) fn write_public(conn: &Connection, thread: i64) -> Result<Option<Key>
 
 fn read_drop_key(conn: &Connection, public: &Key) -> Result<DropKey> {
     Ok(conn.query_row(
-        "SELECT wrapped_private, wrapped_data_key FROM vault_keys WHERE public = ?1",
+        "SELECT wrapped_private, wrapped_data_key, pq_public FROM vault_keys WHERE public = ?1",
         [public.as_slice()],
         |r| {
             Ok(DropKey {
                 public: *public,
                 wrapped_private: r.get(0)?,
                 wrapped_data_key: r.get(1)?,
+                pq_public: r.get(2)?,
             })
         },
     )?)
@@ -105,10 +106,33 @@ fn read_drop_key(conn: &Connection, public: &Key) -> Result<DropKey> {
 
 fn add_key(conn: &Connection, key: &DropKey, active: bool) -> Result<()> {
     conn.execute(
-        "INSERT OR IGNORE INTO vault_keys(public, wrapped_private, wrapped_data_key, active) VALUES (?1, ?2, ?3, ?4)",
-        params![key.public.as_slice(), key.wrapped_private, key.wrapped_data_key, active],
+        "INSERT OR IGNORE INTO vault_keys(public, wrapped_private, wrapped_data_key, active, pq_public) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![key.public.as_slice(), key.wrapped_private, key.wrapped_data_key, active, key.pq_public],
     )?;
     Ok(())
+}
+
+/// Seals to the drop key `public`, hybrid when that key has an ML-KEM part.
+fn drop_seal(conn: &Connection, public: &Key, aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    let pq_public: Option<Vec<u8>> = conn.query_row(
+        "SELECT pq_public FROM vault_keys WHERE public = ?1",
+        [public.as_slice()],
+        |r| r.get(0),
+    )?;
+    Ok(crypto::drop_seal(public, pq_public.as_deref(), aad, data)?)
+}
+
+/// Replaces an X25519-only active drop key with a hybrid one; the old key stays for reading.
+fn upgrade_active_key(conn: &Connection, public: Key, key: &Key) -> Result<Key> {
+    let old = read_drop_key(conn, &public)?;
+    if old.is_hybrid() {
+        return Ok(public);
+    }
+    let mut new = DropKey::new(key)?;
+    new.wrapped_data_key = old.wrapped_data_key;
+    conn.execute("UPDATE vault_keys SET active = 0 WHERE public = ?1", [public.as_slice()])?;
+    add_key(conn, &new, true)?;
+    Ok(new.public)
 }
 
 fn aad(message: i64, thread: i64, part: Option<u32>) -> Vec<u8> {
@@ -122,16 +146,18 @@ fn aad(message: i64, thread: i64, part: Option<u32>) -> Vec<u8> {
 }
 
 pub(crate) fn record(
+    conn: &Connection,
     sms: &RawSms,
     part: Option<u32>,
     public: &Key,
     key: Option<&Key>,
     content: &impl Serialize,
 ) -> Result<String> {
-    record_at((sms.id, sms.thread_id), part, public, key, content)
+    record_at(conn, (sms.id, sms.thread_id), part, public, key, content)
 }
 
 fn record_at(
+    conn: &Connection,
     origin: (i64, i64),
     part: Option<u32>,
     public: &Key,
@@ -148,11 +174,12 @@ fn record_at(
         legacy_trade_batches: Vec::new(),
         merged: Vec::new(),
     };
-    seal_record(&mut record, &aad(origin.0, origin.1, part), key, content)?;
+    seal_record(conn, &mut record, &aad(origin.0, origin.1, part), key, content)?;
     Ok(serde_json::to_string(&record)?)
 }
 
 fn seal_record(
+    conn: &Connection,
     record: &mut VaultRecord,
     aad: &[u8],
     key: Option<&Key>,
@@ -161,7 +188,7 @@ fn seal_record(
     let data = Zeroizing::new(serde_json::to_vec(content)?);
     let sealed = match key {
         Some(key) => crypto::seal(key, aad, &data)?,
-        None => crypto::drop_seal(&record.public, aad, &data)?,
+        None => drop_seal(conn, &record.public, aad, &data)?,
     };
     record.drop_box = key.is_none();
     record.ciphertext = B64.encode(sealed);
@@ -275,7 +302,7 @@ pub(crate) fn import_sealed_legacy_trades(conn: &Connection, id: i64, trades: &[
     let mut aad = trade_aad(&record);
     aad.extend(b"/legacy");
     let data = Zeroizing::new(serde_json::to_vec(trades)?);
-    let sealed = crypto::drop_seal(&record.public, &aad, &data)?;
+    let sealed = drop_seal(conn, &record.public, &aad, &data)?;
     record.legacy_trade_batches.push(B64.encode(sealed));
     conn.execute("UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
         params![id, serde_json::to_string(&record)?])?;
@@ -293,7 +320,7 @@ fn save_sealed_trades(
     record.legacy_trade_ciphertext = None;
     record.legacy_trade_batches.clear();
     record.merged.clear();
-    seal_record(&mut record, &aad, key, &trades)?;
+    seal_record(conn, &mut record, &aad, key, &trades)?;
     conn.execute("UPDATE messages SET vault_trades = ?2 WHERE id = ?1",
         params![id, serde_json::to_string(&record)?])?;
     Ok(())
@@ -520,7 +547,7 @@ fn seal_message(tx: &Transaction<'_>, id: i64, public: &Key, key: Option<&Key>) 
         search_extra,
         raw_copies: Vec::new(),
     };
-    let encrypted = record(&row.sms, None, public, key, &content)?;
+    let encrypted = record(tx, &row.sms, None, public, key, &content)?;
     tx.execute(
         "UPDATE messages SET body = '', rcs_card_json = NULL, otp_json = NULL, reminder_json = NULL,
             txn_json = ?2, search_extra = '', vault_record = ?3 WHERE id = ?1",
@@ -556,7 +583,7 @@ fn seal_parts(tx: &Transaction<'_>, sms: &RawSms, public: &Key, key: Option<&Key
             image: data.as_deref().map(encode_image),
             thumb: thumb.as_deref().map(encode_image),
         };
-        let encrypted = record(sms, Some(seq), public, key, &content)?;
+        let encrypted = record(tx, sms, Some(seq), public, key, &content)?;
         tx.execute(
             "UPDATE mms_parts SET name = NULL, data = NULL, thumb = NULL, vault_record = ?2 WHERE part_id = ?1",
             params![id, encrypted],
@@ -675,6 +702,7 @@ impl Store {
                 }
             }
         };
+        let public = upgrade_active_key(&tx, public, key)?;
         if let Some(wrapped) = native_wrap {
             tx.execute(
                 "UPDATE vault_keys SET wrapped_data_key = ?2 WHERE public = ?1",
@@ -840,13 +868,14 @@ impl Store {
 fn keys(conn: &Connection) -> Result<Vec<DropKey>> {
     Ok(conn
         .prepare_cached(
-            "SELECT public, wrapped_private, wrapped_data_key FROM vault_keys ORDER BY public",
+            "SELECT public, wrapped_private, wrapped_data_key, pq_public FROM vault_keys ORDER BY public",
         )?
         .query_map([], |r| {
             Ok(DropKey {
                 public: r.get(0)?,
                 wrapped_private: r.get(1)?,
                 wrapped_data_key: r.get(2)?,
+                pq_public: r.get(3)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -867,7 +896,8 @@ pub(crate) fn write_thumbnail(tx: &Transaction<'_>, part: i64, bytes: &[u8]) -> 
             part_record.thread_id,
             Some(seq ^ (1 << 31)),
         );
-        let sealed = crypto::drop_seal(
+        let sealed = drop_seal(
+            tx,
             &public,
             &aad,
             &Zeroizing::new(serde_json::to_vec(&encode_image(bytes))?),
@@ -1009,7 +1039,12 @@ pub(crate) fn validate_archive(
     let invalid = StoreError::Invalid("invalid encrypted vault archive");
     if publics.len() != vault.keys.len()
         || vault.keys.iter().any(|k| {
-            k.wrapped_private.len() != 60
+            k.wrapped_private.len()
+                != match &k.pq_public {
+                    None => crypto::WRAPPED_X25519_LEN,
+                    Some(pq) if pq.len() == crypto::PQ_PUBLIC_LEN => crypto::WRAPPED_HYBRID_LEN,
+                    Some(_) => 0,
+                }
                 || k.wrapped_data_key
                     .as_ref()
                     .is_some_and(|wrap| wrap.len() > 4096)
@@ -1158,7 +1193,7 @@ pub(crate) fn reconcile_restored_parts(
             )?;
             content.thumb = Some(thumb);
         }
-        let rec = record_at(origin, Some(p.seq), &public, None, &content)?;
+        let rec = record_at(tx, origin, Some(p.seq), &public, None, &content)?;
         tx.execute(
             "INSERT INTO mms_parts(msg_id, seq, kind, content_type, size, display_ok, vault_record)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -1239,6 +1274,7 @@ mod tests {
             serde_json::from_str(&message_record(&s.conn, 1).unwrap().unwrap()).unwrap();
         let mut incoming = anchor.clone();
         seal_record(
+            &s.conn,
             &mut incoming,
             &trade_aad(&anchor),
             Some(&key),
@@ -1268,7 +1304,7 @@ mod tests {
         let anchor: VaultRecord =
             serde_json::from_str(&message_record(&s.conn, 1).unwrap().unwrap()).unwrap();
         let mut root = anchor.clone();
-        seal_record(&mut root, &trade_aad(&anchor), Some(&key), &Vec::<StockTrade>::new()).unwrap();
+        seal_record(&s.conn, &mut root, &trade_aad(&anchor), Some(&key), &Vec::<StockTrade>::new()).unwrap();
         let mut bad = root.clone();
         bad.thread_id = 999;
         root.merged.push(bad);
@@ -1290,6 +1326,7 @@ mod tests {
         let mut trades_rec = archive.records[&1].record.clone();
         let aad = trade_aad(&trades_rec);
         seal_record(
+            &s.conn,
             &mut trades_rec,
             &aad,
             Some(&key),

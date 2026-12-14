@@ -96,7 +96,7 @@ pub(crate) fn insert_analyzed(
 ) -> Result<bool> {
     let record = match (public, restored) {
         (_, Some(v)) => Some(serde_json::to_string(&v.record)?),
-        (Some(public), None) => Some(vault::record(sms, None, public, None, &vault::Content::new(sms, a))?),
+        (Some(public), None) => Some(vault::record(tx, sms, None, public, None, &vault::Content::new(sms, a))?),
         (None, None) => None,
     };
     let clear = record.is_none();

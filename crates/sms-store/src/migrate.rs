@@ -41,7 +41,19 @@ const MIGRATIONS: &[Step] = &[
     Step::SqlThen("SELECT 1;", remove_legacy_sms_trades),
     Step::Sql(schema::SCHEMA_V18),
     Step::SqlThen("SELECT 1;", retire_unlinked_trades),
+    // v21: ML-KEM-768 half of hybrid (post-quantum) drop keys; NULL for X25519-only keys.
+    Step::SqlThen("SELECT 1;", add_pq_public),
 ];
+
+fn add_pq_public(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let present = tx
+        .prepare("SELECT 1 FROM pragma_table_info('vault_keys') WHERE name = 'pq_public'")?
+        .exists([])?;
+    if !present {
+        tx.execute_batch("ALTER TABLE vault_keys ADD COLUMN pq_public BLOB;")?;
+    }
+    Ok(())
+}
 
 fn retire_unlinked_trades(tx: &Transaction<'_>) -> Result<(), StoreError> {
     let payloads: Vec<String> = tx
