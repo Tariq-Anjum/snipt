@@ -277,6 +277,26 @@ object Notifier {
         }
     }
 
+    /** After a self-update Android does not let Snipt reopen by itself: a tap on this opens it. */
+    fun updated(ctx: Context) {
+        val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+        val channel = "snipt_update"
+        manager.createNotificationChannel(NotificationChannel(channel, "App updates", NotificationManager.IMPORTANCE_HIGH))
+        val version = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Exception) { null }
+        val notification = NotificationCompat.Builder(ctx, channel)
+            .setSmallIcon(R.drawable.ic_snipt_stat)
+            .setContentTitle(if (version == null) "Snipt is updated" else "Snipt $version is installed")
+            .setContentText("Tap to open Snipt.")
+            .setAutoCancel(true)
+            .setTimeoutAfter(10 * 60_000L)
+        launchIntent(ctx)?.let(notification::setContentIntent)
+        try {
+            manager.notify(channel, 0, notification.build())
+        } catch (_: SecurityException) {
+            // Notifications are off: the user opens Snipt from the home screen.
+        }
+    }
+
     /** Unique identity of one notification action (see class docs). */
     fun actionUri(action: String, msgId: Long, threadId: Long): android.net.Uri =
         android.net.Uri.Builder()

@@ -164,3 +164,7 @@ Installed over the S14 build: v1 DB migrated to schema v2 (`user_version=2`, `id
 Supersedes the "No INTERNET" notes above. The plugin manifest now adds INTERNET and REQUEST_INSTALL_PACKAGES for `AppUpdate.kt` (check `releases/latest`, download on Install, SHA256SUMS + package + versionCode checks, PackageInstaller session) and `UpdateDone` (shows Android's confirm screen, toasts failures). Commands: `check_update`, `install_update`; UI: `src/components/AppUpdate.tsx`, Settings → Updates. Same scheme as LiQuiD 1.4.
 Without "Install unknown apps" for Snipt, `install_update` opens that settings page and returns `ok: false`.
 Phone check (vivo V2309, Android 16, test build 1.2.9/versionCode 8 against GitHub v1.3.0): offer shown at start; Install opened the unknown-apps page; after allowing, the 18 MB download passed the checksum and was refused as "not newer" by versionCode, as designed.
+
+## 1.4.1 follow-up (2026-12-15)
+- 1.4.0 updated itself on the vivo (Android 16) without any confirm screen: Android 12+ lets an app that holds REQUEST_INSTALL_PACKAGES update itself silently. 1.4.1 sets `USER_ACTION_REQUIRED` (API 31+) so the user always confirms.
+- After the update Snipt's window is gone. Starting the activity from `MY_PACKAGE_REPLACED` is blocked (background activity start; nothing opened on the phone), so `UpdateDone` posts a "Snipt X is installed. Tap to open Snipt." notification (channel `snipt_update`, auto-cancel, 10 min timeout). Checked with `adb install -r`: the notice appeared and tapping it opened Snipt.

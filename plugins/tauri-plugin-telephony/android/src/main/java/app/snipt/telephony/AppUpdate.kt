@@ -132,6 +132,8 @@ internal object AppUpdate {
         val installer = c.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(c.packageName)
+        // Android 12+ would update an app that updates itself without asking; Snipt always lets the user confirm.
+        if (android.os.Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
         val id = installer.createSession(params)
         try {
             installer.openSession(id).use { session ->

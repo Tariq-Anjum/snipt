@@ -118,10 +118,15 @@
             android:name="app.snipt.telephony.NotificationActionReceiver"
             android:exported="false" />
 
-        <!-- Result of a self-update install (our own explicit PendingIntent only). -->
+        <!-- Result of a self-update install (our own explicit PendingIntent only),
+             and MY_PACKAGE_REPLACED (system, only for our own package) to offer reopening Snipt. -->
         <receiver
             android:name="app.snipt.telephony.UpdateDone"
-            android:exported="false" />
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- S15: result of downloadMultimediaMessage / sendMultimediaMessage
              (our own explicit PendingIntents only). -->

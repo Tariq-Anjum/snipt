@@ -7,9 +7,17 @@ import android.content.pm.PackageInstaller
 import android.os.Build
 import android.widget.Toast
 
-/** Android's answer to an update: it wants the user to confirm, or reports a failure. */
+/**
+ * Android's answer to an update: it wants the user to confirm, or reports a failure.
+ * Right after Snipt is replaced its window is gone, and Android does not let it reopen from the background:
+ * a notification offers to open it.
+ */
 class UpdateDone : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            Notifier.updated(c)
+            return
+        }
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirm = if (Build.VERSION.SDK_INT >= 33) {

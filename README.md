@@ -4,7 +4,7 @@
 
 ### Your text messages, sorted and private. Now it updates itself.
 
-![Release 1.4.0](https://img.shields.io/badge/release-1.4.0-2563EB?style=for-the-badge)
+![Release 1.4.1](https://img.shields.io/badge/release-1.4.1-2563EB?style=for-the-badge)
 ![Quantum-safe Vault](https://img.shields.io/badge/vault-quantum--safe-06B6D4?style=for-the-badge)
 ![Messages stay on your phone](https://img.shields.io/badge/messages-stay%20on%20your%20phone-12805C?style=for-the-badge)
 ![Android 10+](https://img.shields.io/badge/Android-10%2B-6366F1?style=for-the-badge&logo=android&logoColor=white)
@@ -37,6 +37,7 @@ For anyone whose inbox is full of codes, bank alerts and offers, and who just wa
 
 > [!NOTE]
 > The first time, Android asks you to allow Snipt to **install unknown apps**. Allow it, go back, and tap **Install now** again. Your messages and settings stay.
+> After an update, tap the notice **Snipt is installed** to open it again (1.4.1).
 
 This lasts until Snipt is in an app store; then the store does the updating.
 
@@ -97,7 +98,7 @@ flowchart LR
 
 ## 📦 Status
 
-[Snipt 1.4.0](https://github.com/Tariq-Anjum/snipt/releases/latest) is out for Android and Linux. See the [release notes](docs/RELEASE-1.4.0.md) and the [known issues](docs/PENDING-ISSUES.md).
+[Snipt 1.4.1](https://github.com/Tariq-Anjum/snipt/releases/latest) is out for Android and Linux. See the [release notes](docs/RELEASE-1.4.1.md) and the [known issues](docs/PENDING-ISSUES.md).
 
 ## 🧭 More help
 

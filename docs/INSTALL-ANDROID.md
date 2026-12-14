@@ -1,6 +1,6 @@
 # Installing Snipt on Android (arm64)
 
-Artifact: `dist/release/Snipt-arm64.apk` (app.snipt.sms, versionName 1.4.0, versionCode 9, minSdk 29, arm64-v8a only, v2-signed with the owner's release key). Check the checksum first: `(cd dist/release && sha256sum -c SHA256SUMS)`.
+Artifact: `dist/release/Snipt-arm64.apk` (app.snipt.sms, versionName 1.4.1, versionCode 11, minSdk 29, arm64-v8a only, v2-signed with the owner's release key). Check the checksum first: `(cd dist/release && sha256sum -c SHA256SUMS)`.
 
 ## Install
 Option A (USB, adb): enable Developer options and USB debugging on the phone, then
