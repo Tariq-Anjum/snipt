@@ -1,7 +1,7 @@
 [package]
 name = "snipt"
 version.workspace = true
-description = "Snipt: offline SMS organiser (Tauri shell over the sms-* crates)."
+description = "Snipt: on-device SMS organiser (Tauri shell over the sms-* crates)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

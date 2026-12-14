@@ -267,6 +267,12 @@ export async function openAppNotificationSettings(platform: Capabilities['platfo
   if (onAndroid(platform)) await call('plugin:telephony|open_app_notification_settings', { package: packageName });
 }
 
+/** Snipt's newest GitHub release (Android); `version` is set only when it is newer. Throws with a readable message. */
+export type UpdateCheck = { current: string; version?: string; notes: string; size: number };
+export const checkUpdate = (): Promise<UpdateCheck> => call<UpdateCheck>('plugin:telephony|check_update');
+/** Downloads and checks the offered version; Android then asks to install. `false`: Android's "install unknown apps" screen opened first. */
+export const installUpdate = async (): Promise<boolean> => (await call<{ ok: boolean }>('plugin:telephony|install_update')).ok;
+
 /** Opens an https link in the phone's browser (native intent). Throws when it cannot. */
 export async function openUrl(platform: Capabilities['platform'], url: string): Promise<void> {
   if (!onAndroid(platform)) throw new Error('Opening links requires the Android app.');

@@ -321,3 +321,17 @@ mod tests {
         assert!(empty.get("threadId").is_none());
     }
 }
+
+/// Self-update check (Android): `version` is set only when a newer release exists.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheck {
+    pub current: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+    /// Download size in bytes.
+    #[serde(default)]
+    pub size: u64,
+}

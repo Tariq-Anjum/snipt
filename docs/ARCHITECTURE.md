@@ -161,7 +161,8 @@ Permissions: `RECEIVE_SMS, READ_SMS, SEND_SMS, RECEIVE_MMS, RECEIVE_WAP_PUSH, RE
 - Verify: `apksigner verify --print-certs dist/mySMS-arm64.apk`.
 
 ## 10. Security and privacy
-- Zero network: CSP `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src ipc: http://ipc.localhost`. No INTERNET permission in the Android manifest unless Tauri's template requires it for dev [U: check in S11; strip from release if possible].
+- WebView has zero network: CSP `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src ipc: http://ipc.localhost`.
+- Self-update (since 1.4.0, owner decision 2026-12-15, until Snipt is in an app store): the Android app holds INTERNET and REQUEST_INSTALL_PACKAGES for `plugins/tauri-plugin-telephony/android/.../AppUpdate.kt` only. It reads `api.github.com/repos/Tariq-Anjum/snipt/releases/latest`, and on Install downloads `Snipt-arm64.apk` (https, GitHub hosts only, each redirect checked), verifies it against `SHA256SUMS`, package name and a higher versionCode, then commits a PackageInstaller session; Android asks the user and enforces the signing key. No app data is sent. A Play Store build must drop the updater (Play forbids self-updates).
 - Remove `@google/genai`, `express`, `dotenv` from package.json (not imported anywhere [F grep]); remove Google Fonts `<link>` from index.html (network leak) → self-hosted fonts.
 - Tauri capabilities: least privilege per platform (`core:default`, `dialog:allow-open/save` on Linux, `telephony:*` on Android). No shell, no fs scope beyond app data.
 - No logs of message bodies or OTPs (`tracing` off in release; debug logs redact).

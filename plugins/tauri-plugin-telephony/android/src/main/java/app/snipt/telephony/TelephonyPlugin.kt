@@ -431,6 +431,50 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         openSettings(invoke, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg))
     }
 
+    /** Looks at Snipt's newest GitHub release; "version" is set only when it is newer than this app. */
+    @Command
+    fun checkUpdate(invoke: Invoke) {
+        val ctx = activity.applicationContext
+        Thread {
+            try {
+                val found = AppUpdate.check(ctx)
+                invoke.resolve(JSObject().apply {
+                    put("current", AppUpdate.version(ctx))
+                    if (found != null) {
+                        put("version", found.version)
+                        put("notes", found.notes)
+                        put("size", found.size)
+                    }
+                })
+            } catch (e: UpdateError) {
+                invoke.reject(e.message)
+            } catch (_: Exception) {
+                invoke.reject("GitHub could not be reached. Check the internet connection.")
+            }
+        }.start()
+    }
+
+    /** Downloads and checks the offered version, then Android asks the user to confirm. */
+    @Command
+    fun installUpdate(invoke: Invoke) {
+        val ctx = activity.applicationContext
+        if (!ctx.packageManager.canRequestPackageInstalls()) {
+            // Android asks once per app: "Allow from this source". The user comes back and taps Install again.
+            openSettings(invoke, Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName)), false)
+            return
+        }
+        Thread {
+            try {
+                AppUpdate.install(ctx)
+                invoke.resolve(JSObject().put("ok", true))
+            } catch (e: UpdateError) {
+                invoke.reject(e.message)
+            } catch (_: Exception) {
+                invoke.reject("The update could not be downloaded. Check the internet connection and try again.")
+            }
+        }.start()
+    }
+
     /** Opens a plain https link in the phone's browser; the UI decides which sites are trusted. */
     @Command
     fun openUrl(invoke: Invoke) {
@@ -442,11 +486,11 @@ class TelephonyPlugin(private val activity: Activity) : Plugin(activity) {
         openSettings(invoke, Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
     }
 
-    private fun openSettings(invoke: Invoke, intent: Intent) {
+    private fun openSettings(invoke: Invoke, intent: Intent, ok: Boolean = true) {
         activity.runOnUiThread {
             try {
                 activity.startActivity(intent)
-                invoke.resolve(JSObject().put("ok", true))
+                invoke.resolve(JSObject().put("ok", ok))
             } catch (_: Exception) {
                 invoke.reject("Android settings are unavailable")
             }

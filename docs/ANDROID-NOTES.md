@@ -158,3 +158,9 @@ Installed over the S14 build: v1 DB migrated to schema v2 (`user_version=2`, `id
 - Delete racing a real hand-off, refused `bindSend`, out-of-order callbacks, interrupted hand-off recovery: unit tests only (`crates/sms-store/tests/r4.rs`); not reproducible with adb timing.
 - "Import missing messages" button on the device (the shell cannot write `content://sms` to create a missed row); store logic unit-tested.
 - Pending-capabilities window on the device (the native answer arrives before a human can tap); covered by `src/api/telephony.test.ts`.
+
+# 1.4.0 — self-update from GitHub releases (2026-12-15)
+
+Supersedes the "No INTERNET" notes above. The plugin manifest now adds INTERNET and REQUEST_INSTALL_PACKAGES for `AppUpdate.kt` (check `releases/latest`, download on Install, SHA256SUMS + package + versionCode checks, PackageInstaller session) and `UpdateDone` (shows Android's confirm screen, toasts failures). Commands: `check_update`, `install_update`; UI: `src/components/AppUpdate.tsx`, Settings → Updates. Same scheme as LiQuiD 1.4.
+Without "Install unknown apps" for Snipt, `install_update` opens that settings page and returns `ok: false`.
+Phone check (vivo V2309, Android 16, test build 1.2.9/versionCode 8 against GitHub v1.3.0): offer shown at start; Install opened the unknown-apps page; after allowing, the 18 MB download passed the checksum and was refused as "not newer" by versionCode, as designed.

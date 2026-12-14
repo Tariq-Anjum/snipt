@@ -86,6 +86,7 @@ import { FinanceView } from './components/FinanceView';
 import { InboxView } from './components/InboxView';
 import { NewMessageModal } from './components/NewMessageModal';
 import { NotificationBanner } from './components/NotificationBanner';
+import { UpdateOffer, useAppUpdate } from './components/AppUpdate';
 import { RemindersView } from './components/RemindersView';
 import { StocksView } from './components/StocksView';
 import {
@@ -391,6 +392,7 @@ export default function App() {
   useEffect(refreshCaps, [refreshCaps]);
 
   const android = useAndroidMessaging(platform, refreshCaps, bump);
+  const update = useAppUpdate(platform === 'android' && isTauri());
   const phoneContactsGranted = platform === 'android' ? !!android.status?.contactsGranted : localContactsGranted;
   // Contacts saved inside Snipt stay visible when the phone's contacts permission is denied; the phone's own
   // contacts join them only when it is granted. Name lookups therefore use the merged list (always "readable").
@@ -1481,6 +1483,7 @@ export default function App() {
               onToggleWidgetPreviews={() => patchPrefs({ widgetPreviews: !prefs.widgetPreviews })}
               defaultSmsRole={platform === 'android' ? caps.defaultSmsRole : undefined}
               onRequestRole={openDefaultSmsConfirm}
+              update={platform === 'android' ? update : undefined}
               onOpenFinance={(section) => {
                 setFinanceSection(section);
                 setSettingsOpen(false);
@@ -1489,6 +1492,8 @@ export default function App() {
               }}
             />
           )}
+
+          {update.offerOpen && !settingsOpen && <UpdateOffer update={update} />}
 
           {confirmDefaultModal && (
             <ConfirmDefaultSmsModal

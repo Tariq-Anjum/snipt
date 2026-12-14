@@ -1,6 +1,6 @@
 ## Default Permission
 
-Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECURE, display boost, system-bar icon style, home-screen widget snapshot, first-run provider import and the SENDTO draft hand-off.
+Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECURE, display boost, system-bar icon style, home-screen widget snapshot, first-run provider import, the SENDTO draft hand-off and the self-update from GitHub releases.
 
 #### This default permission set includes the following:
 
@@ -32,6 +32,8 @@ Snipt Android shell: default-SMS role request, status, sensitive copy, FLAG_SECU
 - `allow-vault-restore-begin`
 - `allow-vault-restore-abort`
 - `allow-vault-reset`
+- `allow-check-update`
+- `allow-install-update`
 
 ## Permission Table
 
@@ -64,6 +66,32 @@ Enables the biometric_unlock command without any pre-configured scope.
 <td>
 
 Denies the biometric_unlock command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-check-update`
+
+</td>
+<td>
+
+Enables the check_update command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-check-update`
+
+</td>
+<td>
+
+Denies the check_update command without any pre-configured scope.
 
 </td>
 </tr>
@@ -168,6 +196,32 @@ Enables the import_inbox command without any pre-configured scope.
 <td>
 
 Denies the import_inbox command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:allow-install-update`
+
+</td>
+<td>
+
+Enables the install_update command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`telephony:deny-install-update`
+
+</td>
+<td>
+
+Denies the install_update command without any pre-configured scope.
 
 </td>
 </tr>

@@ -69,6 +69,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::vault_restore_begin,
             commands::vault_restore_abort,
             commands::vault_reset,
+            commands::check_update,
+            commands::install_update,
         ])
         .setup(|app, api| {
             #[cfg(target_os = "android")]

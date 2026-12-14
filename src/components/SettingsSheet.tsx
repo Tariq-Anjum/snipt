@@ -7,6 +7,7 @@ import {
   setTextScale,
   useTextScale,
 } from '../utils/textScale';
+import type { AppUpdate } from './AppUpdate';
 import type { ColorPalette, DesignStyle } from './TopBar';
 import { InboxMessagingFields, NotificationSettings, PermissionSettings, ReminderSettings, VaultSettings, type MessagingSettingsProps } from './MessagingSettings';
 
@@ -49,6 +50,8 @@ interface SettingsSheetProps extends MessagingSettingsProps {
   defaultSmsRole?: boolean;
   onRequestRole: () => void;
   onOpenFinance: (section: 'balances' | 'cycles') => void;
+  /** Android only (undefined hides the Updates section). */
+  update?: AppUpdate;
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -439,9 +442,27 @@ export function SettingsSheet(p: SettingsSheetProps) {
               )}
           </Section>
 
+          {p.update && (
+            <Section title="Updates">
+              <Row
+                label={p.update.current ? `Snipt ${p.update.current}` : 'Snipt updates'}
+                hint={p.update.status || 'Checked on GitHub after each start'}
+              >
+                <button
+                  type="button"
+                  disabled={p.update.busy}
+                  onClick={p.update.offer ? p.update.onInstall : p.update.onCheck}
+                  className="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-100 disabled:opacity-60"
+                >
+                  {p.update.offer ? `Install ${p.update.offer.version}` : 'Check now'}
+                </button>
+              </Row>
+            </Section>
+          )}
+
           <p className="px-1 text-center text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center justify-center gap-1.5 w-full">
             <Users className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>snipt works 100% offline. Zero cloud accounts or internet permission.</span>
+            <span>Your messages stay on this device. No accounts. Snipt goes online only to check GitHub for its own updates.</span>
           </p>
         </div>
       </div>

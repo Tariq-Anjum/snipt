@@ -30,6 +30,8 @@ const COMMANDS: &[&str] = &[
     "vault_restore_begin",
     "vault_restore_abort",
     "vault_reset",
+    "check_update",
+    "install_update",
 ];
 
 fn main() {

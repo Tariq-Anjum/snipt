@@ -2,16 +2,16 @@
 
 <img src="store/play/feature-graphic-1024x500.png" alt="Snipt banner with a blue message icon" width="640">
 
-### Your text messages, sorted and private. Now with a quantum-safe Vault.
+### Your text messages, sorted and private. Now it updates itself.
 
-![Release 1.3.0](https://img.shields.io/badge/release-1.3.0-2563EB?style=for-the-badge)
+![Release 1.4.0](https://img.shields.io/badge/release-1.4.0-2563EB?style=for-the-badge)
 ![Quantum-safe Vault](https://img.shields.io/badge/vault-quantum--safe-06B6D4?style=for-the-badge)
-![No internet needed](https://img.shields.io/badge/internet-not%20needed-12805C?style=for-the-badge)
+![Messages stay on your phone](https://img.shields.io/badge/messages-stay%20on%20your%20phone-12805C?style=for-the-badge)
 ![Android 10+](https://img.shields.io/badge/Android-10%2B-6366F1?style=for-the-badge&logo=android&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-x86--64-D946EF?style=for-the-badge&logo=linux&logoColor=white)
 ![Personal use](https://img.shields.io/badge/license-personal%20use-FB7185?style=for-the-badge)
 
-[**⬇️ Download for Android**](https://github.com/Tariq-Anjum/snipt/releases/latest/download/Snipt-arm64.apk) · [**🐧 Install on Linux**](#-linux-computer) · [**🆕 What's new**](#-whats-new-in-130)
+[**⬇️ Download for Android**](https://github.com/Tariq-Anjum/snipt/releases/latest/download/Snipt-arm64.apk) · [**🐧 Install on Linux**](#-linux-computer) · [**🆕 What's new**](#-whats-new-in-140)
 
 <img src="store/play/screenshots/01-inbox.png" alt="Snipt inbox with tabs for OTP, Personal, Banking and more" width="260"> <img src="store/play/screenshots/02-otp-vault.png" alt="Sign-in codes and the locked Vault" width="260"> <img src="store/play/screenshots/04-finance-budget.png" alt="Monthly budget ring and spending" width="260">
 
@@ -21,22 +21,26 @@
 
 Snipt is a texting app for Android. It sorts your text messages into tidy tabs (codes, personal, bank, shopping) so the important ones are easy to find. On a Linux computer, Snipt opens the backups you make on your phone so you can read and search them there.
 
-Everything happens **on your phone**. Snipt has no account, no ads, no tracking, and it does not even ask for internet access.
+Everything happens **on your phone**. Snipt has no account, no ads and no tracking. It uses the internet for one thing only: asking GitHub whether a newer Snipt exists, and downloading it when you say so. Your messages never leave your phone.
 
 ## 👋 Who is it for?
 
 For anyone whose inbox is full of codes, bank alerts and offers, and who just wants to find the messages that matter. The money and stock tools are made for text alerts from Indian banks, payment apps and brokers.
 
-## 🆕 What's new in 1.3.0
+## 🆕 What's new in 1.4.0
 
 | | |
 | --- | --- |
-| 🛡️ **Quantum-safe Vault** | Messages in your Vault now get a two-layer lock: the trusted lock used before, **plus** a new lock that even future quantum computers can't break. Someone who copies your data today can't open it years later. |
-| 🔁 **Switches by itself** | Nothing to do. The next time you unlock your Vault, it moves to the new lock. Older Vault messages stay readable. |
-| 💾 **Backups too** | New backups carry the new lock. Keep using the same backup password. |
+| ⬆️ **Updates itself** | Each time you open Snipt, it asks GitHub whether a newer version exists. If one does, Snipt shows what's new and offers **Install now**. You can also look yourself in **Settings → Updates → Check now**. |
+| 🔐 **Checked before install** | Snipt downloads the new version only after you tap Install, checks that the file is complete and really is Snipt, and Android asks you once more. Android also refuses any copy that we did not sign. |
+| 🌐 **Internet for updates only** | To do this, Snipt now has internet access. It talks only to GitHub and sends nothing about you or your messages. |
 
-> [!IMPORTANT]
-> Backups made with 1.3.0 can only be restored by Snipt 1.3.0 or newer. Update Snipt on your Linux computer too.
+> [!NOTE]
+> The first time, Android asks you to allow Snipt to **install unknown apps**. Allow it, go back, and tap **Install now** again. Your messages and settings stay.
+
+This lasts until Snipt is in an app store; then the store does the updating.
+
+1.3.0 brought the quantum-safe Vault: see the [1.3.0 notes](docs/RELEASE-1.3.0.md). Backups made with 1.3.0 or newer need Snipt 1.3.0 or newer to restore.
 
 ## ✨ What can it do?
 
@@ -64,7 +68,7 @@ For anyone whose inbox is full of codes, bank alerts and offers, and who just wa
    - **🤝 Companion Mode**: your current texting app stays in charge and keeps RCS. Give Snipt **Notification Access** when asked.
    - **⭐ Set as default**: Snipt becomes your main texting app. This pauses Google Messages' RCS chats.
 
-Already have Snipt? Install the new version over the old one. Your messages stay.
+Already have Snipt? From 1.4.0 on, Snipt offers new versions by itself (**Settings → Updates**). On older versions, install the new one over the old one. Your messages stay.
 
 > [!TIP]
 > If you see **Restricted setting**, open **Settings → Apps → Snipt**, tap **⋮** and choose **Allow restricted settings**, then try again.
@@ -93,7 +97,7 @@ flowchart LR
 
 ## 📦 Status
 
-[Snipt 1.3.0](https://github.com/Tariq-Anjum/snipt/releases/latest) is out for Android and Linux. See the [release notes](docs/RELEASE-1.3.0.md) and the [known issues](docs/PENDING-ISSUES.md).
+[Snipt 1.4.0](https://github.com/Tariq-Anjum/snipt/releases/latest) is out for Android and Linux. See the [release notes](docs/RELEASE-1.4.0.md) and the [known issues](docs/PENDING-ISSUES.md).
 
 ## 🧭 More help
 

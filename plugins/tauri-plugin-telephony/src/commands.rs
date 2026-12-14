@@ -301,6 +301,19 @@ pub(crate) async fn vault_reset<R: Runtime>(app: AppHandle<R>, pin: Option<Strin
     .await
 }
 
+/// Android only: Snipt's newest GitHub release, if it is newer than this app.
+#[command]
+pub(crate) async fn check_update<R: Runtime>(app: AppHandle<R>) -> Result<UpdateCheck> {
+    blocking(app, |a| a.telephony().call("checkUpdate", ())).await
+}
+
+/// Android only: downloads and checks the offered release, then Android asks the user to install it.
+/// `ok: false` means Android's "install unknown apps" screen was opened first.
+#[command]
+pub(crate) async fn install_update<R: Runtime>(app: AppHandle<R>) -> Result<Done> {
+    blocking(app, |a| a.telephony().call("installUpdate", ())).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::plain_https_url;

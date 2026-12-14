@@ -1,5 +1,7 @@
 # Snipt — Google Play Console answers (copy-paste)
 
+> **Before any Play submission:** Play forbids apps that update themselves outside Play. Build the Play version without the GitHub self-updater (`AppUpdate.kt`, `UpdateDone`, the INTERNET and REQUEST_INSTALL_PACKAGES permissions, Settings → Updates), and re-check the Data safety answers below.
+
 Package: `app.snipt.sms` · Version 1.1.3 (versionCode 5) · AAB: `dist/Snipt-v1.1.3.aab`
 Privacy policy URL: `https://github.com/Tariq-Anjum/snipt/blob/main/PRIVACY.md`
 
@@ -69,7 +71,7 @@ BEAUTIFUL AND FAST
 • Smooth on 90 Hz and 120 Hz displays
 
 PRIVATE BY DESIGN
-• No internet permission, no accounts, no ads, no analytics
+• No accounts, no ads, no analytics
 • Your messages never leave your phone unless you export an encrypted backup yourself
 
 Note: Snipt must be your default SMS app to receive and send messages. RCS chats are not available to third-party SMS apps.
@@ -92,7 +94,7 @@ Note: Snipt must be your default SMS app to receive and send messages. RCS chats
 
 **Description of use (paste):**
 ```
-Snipt is a full replacement SMS app. It asks the user to make it the default SMS app (RoleManager.ROLE_SMS) before any SMS feature works, and requests the SMS permissions only as the default SMS handler. As the default handler it receives SMS/MMS (SMS_DELIVER, WAP_PUSH_DELIVER), writes them to the system SMS provider, shows conversations, sends replies, marks messages read and deletes them, as required of a default SMS app. All processing happens on the device; the app has no INTERNET permission and transmits no SMS data. Additional on-device features (categorisation, OTP vault, expense ledger from bank alerts, budget, offline translation) operate on messages the default SMS app already holds.
+Snipt is a full replacement SMS app. It asks the user to make it the default SMS app (RoleManager.ROLE_SMS) before any SMS feature works, and requests the SMS permissions only as the default SMS handler. As the default handler it receives SMS/MMS (SMS_DELIVER, WAP_PUSH_DELIVER), writes them to the system SMS provider, shows conversations, sends replies, marks messages read and deletes them, as required of a default SMS app. All processing happens on the device; the app transmits no SMS data. Additional on-device features (categorisation, OTP vault, expense ledger from bank alerts, budget, offline translation) operate on messages the default SMS app already holds.
 ```
 
 **Demo video:** Play may ask for a short video showing the default-SMS prompt and the app working as the messaging app. Record on the phone: open Snipt → "Set as default" → system dialog → inbox → open a conversation → send a reply. Upload to YouTube as *Unlisted* and paste the link.
@@ -104,7 +106,7 @@ Snipt is a full replacement SMS app. It asks the user to make it the default SMS
 ## 3. Data safety (App content → Data safety)
 
 - **Does your app collect or share any of the required user data types?** → **No.**
-  Rationale (Play's definition): data processed only on the device and not transmitted off it is not "collected". Snipt has no INTERNET permission. Encrypted backups are written by the user to a location they pick through the system file picker; the developer never receives them.
+  Rationale (Play's definition): data processed only on the device and not transmitted off it is not "collected". Snipt transmits no user data. Encrypted backups are written by the user to a location they pick through the system file picker; the developer never receives them.
 - **Is all of the user data collected by your app encrypted in transit?** → not applicable (nothing collected).
 - **Do you provide a way for users to request that their data is deleted?** → not applicable / "No data collected". (Users delete data in the app or by uninstalling.)
 - Security practices you may state in the description: data stays on device; OTP codes encrypted with Android Keystore; encrypted backups.
