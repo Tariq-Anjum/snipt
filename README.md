@@ -11,7 +11,7 @@
 ![Linux](https://img.shields.io/badge/Linux-x86--64-D946EF?style=for-the-badge&logo=linux&logoColor=white)
 ![Personal use](https://img.shields.io/badge/license-personal%20use-FB7185?style=for-the-badge)
 
-[**⬇️ Download for Android**](https://github.com/Tariq-Anjum/snipt/releases/latest/download/Snipt-arm64.apk) · [**🐧 Install on Linux**](#-linux-computer) · [**🆕 What's new**](#-whats-new-in-150)
+[**⬇️ Download for Android**](https://github.com/Tariq-Anjum/snipt/releases/latest/download/Snipt-arm64.apk) · [**🐧 Install on Linux**](#-linux-computer) · [**🆕 What's new**](#-whats-new)
 
 <img src="store/play/screenshots/01-inbox.png" alt="Snipt inbox with tabs for OTP, Personal, Banking and more" width="260"> <img src="store/play/screenshots/02-otp-vault.png" alt="Sign-in codes and the locked Vault" width="260"> <img src="store/play/screenshots/04-finance-budget.png" alt="Monthly budget ring and spending" width="260">
 
@@ -27,25 +27,20 @@ Everything happens **on your phone**. Snipt has no account, no ads and no tracki
 
 For anyone whose inbox is full of codes, bank alerts and offers, and who just wants to find the messages that matter. The money and stock tools are made for text alerts from Indian banks, payment apps and brokers.
 
-## 🆕 What's new in 1.5.0
-
-The **Linux app updates itself too**. When you open it, it checks GitHub; if a newer Snipt exists, click **Install now**, then **Restart now**. It installs for your user only (no password), checks the download first, and keeps your data. Settings → Updates checks by hand.
-
-## 🆕 What's new in 1.4.0
+## 🆕 What's new
 
 | | |
 | --- | --- |
-| ⬆️ **Updates itself** | Each time you open Snipt, it asks GitHub whether a newer version exists. If one does, Snipt shows what's new and offers **Install now**. You can also look yourself in **Settings → Updates → Check now**. |
-| 🔐 **Checked before install** | Snipt downloads the new version only after you tap Install, checks that the file is complete and really is Snipt, and Android asks you once more. Android also refuses any copy that we did not sign. |
-| 🌐 **Internet for updates only** | To do this, Snipt now has internet access. It talks only to GitHub and sends nothing about you or your messages. |
+| 🐧 **Linux updates itself** (1.5) | When you open it, the Linux app checks GitHub. If a newer Snipt exists, click **Install now**, then **Restart now**. It installs for your user only (no password), checks the download first and keeps your data. |
+| ⬆️ **Android updates itself** (1.4) | Each time you open Snipt, it asks GitHub whether a newer version exists, shows what's new and offers **Install now**. Or look yourself: **Settings → Updates → Check now**. |
+| 🔐 **Checked before install** | The new version downloads only after you tap Install, and is checked to be complete and really Snipt. Android asks once more, and refuses any copy we did not sign. |
+| 🌐 **Internet for updates only** | Snipt talks only to GitHub, and sends nothing about you or your messages. |
+| 🛡️ **Quantum-safe Vault** (1.3) | Locked chats use encryption made to resist future quantum computers. See the [1.3.0 notes](docs/RELEASE-1.3.0.md). Backups made with 1.3.0 or newer need Snipt 1.3.0 or newer to restore. |
 
 > [!NOTE]
-> The first time, Android asks you to allow Snipt to **install unknown apps**. Allow it, go back, and tap **Install now** again. Your messages and settings stay.
-> After an update, tap the notice **Snipt is installed** to open it again (1.4.1).
+> The first time, Android asks you to allow Snipt to **install unknown apps**. Allow it, go back, and tap **Install now** again. Your messages and settings stay. After an update, tap the notice **Snipt is installed** to open it again.
 
-This lasts until Snipt is in an app store; then the store does the updating.
-
-1.3.0 brought the quantum-safe Vault: see the [1.3.0 notes](docs/RELEASE-1.3.0.md). Backups made with 1.3.0 or newer need Snipt 1.3.0 or newer to restore.
+Self-updating lasts until Snipt is in an app store; then the store does the updating.
 
 ## ✨ What can it do?
 
@@ -101,6 +96,25 @@ flowchart LR
 4. Type your backup password, click **Restore Backup** and pick the file.
 
 From 1.5.0 the Linux app offers new versions by itself (**Settings → Updates**). Older Linux versions: run the line in step 2 again.
+
+### 🤖 Let an AI agent do it
+
+Turn on **USB debugging** on your phone, plug it into your computer, then paste this into an AI agent that can run commands there, such as Claude Code or Codex. It needs `adb` (Android platform-tools) on the computer:
+
+```text
+Install Snipt on my Android phone over USB.
+Follow https://github.com/Tariq-Anjum/snipt: run its install.sh with --android, then tell me when it is done.
+```
+
+## 🔄 Update or remove
+
+Snipt offers new versions by itself (**Settings → Updates**) on both Android and Linux. To remove the Linux app (your data stays):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Tariq-Anjum/snipt/main/install.sh | bash -s -- --uninstall
+```
+
+On Android, remove it like any app. If Snipt was your default texting app, pick your old one again first.
 
 ## 📦 Status
 
