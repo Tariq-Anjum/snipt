@@ -137,6 +137,10 @@ curl -fsSL https://raw.githubusercontent.com/Tariq-Anjum/snipt/main/install.sh |
 
 </details>
 
+## 💬 Questions, ideas or problems?
+
+[Open an issue](https://github.com/Tariq-Anjum/snipt/issues) to report a problem or ask for a feature. snipt is made and looked after by one person, so only the owner changes the code; pull requests are switched off, and good ideas from issues are added with credit.
+
 ## 📄 License
 
 You can read the code and install Snipt on your own devices for personal use. Sharing copies, publishing changed versions or commercial use needs written permission. See the [license](LICENSE).
